@@ -17,11 +17,11 @@ inline void header(QHeaderView* view) {
         "border:none; border-bottom:1px solid %3; padding:0px 4px; }")
         .arg(theme::raised().name(), theme::text3().name(), theme::divider().name()));
 }
-inline void apply(QTableView* table) {
+inline void apply(QTableView* table, int rowHeight = 22) {
     auto* rows = table->verticalHeader();
-    rows->setMinimumSectionSize(22);
-    rows->setMaximumSectionSize(22);
-    rows->setDefaultSectionSize(22);
+    rows->setMinimumSectionSize(rowHeight);
+    rows->setMaximumSectionSize(rowHeight);
+    rows->setDefaultSectionSize(rowHeight);
     rows->setSectionResizeMode(QHeaderView::Fixed);
     header(table->horizontalHeader());
 }

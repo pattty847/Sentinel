@@ -38,6 +38,7 @@ class ChartLookSettings : public QObject {
     Q_PROPERTY(QColor volumeUpColor READ volumeUpColor NOTIFY candleAppearanceChanged)
     Q_PROPERTY(QColor volumeDownColor READ volumeDownColor NOTIFY candleAppearanceChanged)
     Q_PROPERTY(double volumeBodyFraction READ volumeBodyFraction NOTIFY candleAppearanceChanged)
+    Q_PROPERTY(bool volumeConnected READ volumeConnected NOTIFY candleAppearanceChanged)
     Q_PROPERTY(int volumeMaxBodyPx READ volumeMaxBodyPx NOTIFY candleAppearanceChanged)
     Q_PROPERTY(bool showVolumeBars READ showVolumeBars NOTIFY candleAppearanceChanged)
     Q_PROPERTY(QString volumePlacement READ volumePlacement NOTIFY candleAppearanceChanged)
@@ -79,6 +80,7 @@ public:
     QColor volumeUpColor() const { return volumeUpColor_; }
     QColor volumeDownColor() const { return volumeDownColor_; }
     double volumeBodyFraction() const { return volumeBodyFraction_; }
+    bool volumeConnected() const { return volumeConnected_; }
     int volumeMaxBodyPx() const { return volumeMaxBodyPx_; }
     bool showVolumeBars() const { return showVolumeBars_; }
     QString volumePlacement() const { return volumePlacement_; }
@@ -115,7 +117,6 @@ public:
 signals:
     void candleStyleChanged();
     void candleAppearanceChanged();
-    void paneHeightsRequested(int volumePx, int cvdPx);
     void heatmapGammaChanged();
     void heatmapContrastChanged();
     void heatmapShaderFloorChanged();
@@ -142,6 +143,7 @@ private:
     QColor volumeUpColor_ = candleUpColor_;
     QColor volumeDownColor_ = candleDownColor_;
     double volumeBodyFraction_ = candleBodyFraction_;
+    bool volumeConnected_ = true;
     int volumeMaxBodyPx_ = candleMaxBodyPx_;
     bool showVolumeBars_ = true;
     QString volumePlacement_ = QStringLiteral("overlay");

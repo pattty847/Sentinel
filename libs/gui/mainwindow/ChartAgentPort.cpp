@@ -125,6 +125,21 @@ void ChartAgentPort::bindFootprintRows(heatmap::HeatmapSettingsModel* model) con
 chart::FootprintSelection ChartAgentPort::footprintRows() const {
     return flow_ ? flow_->rowSelection() : chart::FootprintSelection{};
 }
+std::vector<chart::FootprintStep> ChartAgentPort::manualFootprintSteps() const {
+    return flow_ ? flow_->manualRowSteps() : std::vector<chart::FootprintStep>{};
+}
+QString ChartAgentPort::selectFootprintStep(heatmap::HeatmapSettingsModel& model, const chart::FootprintSelection& shown,
+                                           chart::FootprintStep step) const {
+    if (!step.units) return applyFootprintPatch(model, {{"footprintRowMode", "auto"}}, &shown);
+    if (!view_ || shown.symbol != view_->session().symbol || shown.timeframeMs != view_->session().timeframeMs ||
+        !footprintRows().matches(shown)) return QStringLiteral("Footprint selection changed. Reopen the menu");
+    const auto choices = manualFootprintSteps();
+    if (std::find(choices.begin(), choices.end(), step) == choices.end())
+        return QStringLiteral("The visible trades no longer support this price per row");
+    const auto error = model.applyFootprintRows(shown.symbol, shown.timeframeMs, step, {});
+    if (error.isEmpty()) flow_->refreshRows();
+    return error;
+}
 QString ChartAgentPort::applyFootprintPatch(heatmap::HeatmapSettingsModel& model, QJsonObject patch,
                                            const chart::FootprintSelection* shown) const {
     const auto mode = patch.take("footprintRowMode");

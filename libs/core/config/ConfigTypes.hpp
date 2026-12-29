@@ -157,9 +157,9 @@ inline std::string recordingSourceProblem(const ServerConfig& config) {
 struct ClientHeatmapConfig {
     int crossfadeMs = 150;
     bool showBandEdges = false;
-    std::string palettePreset = "Electric";
-    std::vector<std::pair<double, std::string>> bidGradient{{0, "#000000"}, {1, "#00ffff"}};
-    std::vector<std::pair<double, std::string>> askGradient{{0, "#000000"}, {1, "#ffc800"}};
+    std::string palettePreset = "Tide";
+    std::vector<std::pair<double, std::string>> bidGradient{{0, "#00000000"}, {1, "#5ad5ef"}};
+    std::vector<std::pair<double, std::string>> askGradient{{0, "#00000000"}, {1, "#ffae78"}};
     double opacity = 1;
     uint64_t gpuCapBytes = 320ull << 20, uploadBudgetBytes = 8ull << 20;
     uint64_t decodedChunkBytes = 512ull << 20, spanSourceBytes = 256ull << 20, cpuCeilingBytes = 1024ull << 20;

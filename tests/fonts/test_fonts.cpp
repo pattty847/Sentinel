@@ -80,6 +80,33 @@ TEST(FontWidgets, SavedUncuratedFamilyAndCloseRemainLiveSaved) {
     EXPECT_EQ(disk.value("ui/fontFamily").toString(), savedInstalledFamily);
 }
 
+TEST(FontWidgets, LiveMarketSampleAndRevertRespectEachOpening) {
+    ASSERT_GE(testFamilies.size(), 2);
+    for (int i : {0, 1}) {
+        ASSERT_TRUE(FontManager::instance().applyFontFamily(testFamilies[i], qApp));
+        FontSettingsDialog dialog;
+        dialog.show(); settle();
+        auto* combo = dialog.findChild<QComboBox*>("uiFontFamily");
+        auto* sample = dialog.findChild<QLabel*>("uiFontPreview");
+        auto* revert = dialog.findChild<QPushButton*>("uiFontRevert");
+        ASSERT_TRUE(combo && sample && revert);
+        EXPECT_TRUE(sample->text().contains("BTC-USD"));
+        EXPECT_TRUE(sample->text().contains("84,062.50"));
+        EXPECT_FALSE(revert->isEnabled());
+        ASSERT_GE(combo->count(), 2);
+        const auto next = combo->itemText(combo->currentIndex() == 0 ? 1 : 0);
+        combo->setCurrentText(next); settle();
+        EXPECT_TRUE(revert->isEnabled());
+        EXPECT_EQ(QFontInfo(sample->font()).family(), QFontInfo(QFont(next)).family());
+        EXPECT_GE(sample->width(), sample->minimumSizeHint().width());
+        revert->click(); settle();
+        EXPECT_EQ(FontManager::instance().currentFontFamily(), testFamilies[i]);
+        EXPECT_EQ(combo->currentText(), testFamilies[i]);
+        EXPECT_FALSE(revert->isEnabled());
+    }
+    ASSERT_TRUE(FontManager::instance().applyFontFamily(savedInstalledFamily, qApp));
+}
+
 TEST(FontWidgets, TwoInstalledFamiliesReachExistingHiddenAndRecreatedWidgets) {
     ASSERT_GE(testFamilies.size(), 2) << "Two installed fonts are required to exercise propagation";
     StatusBar status;

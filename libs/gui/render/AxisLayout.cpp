@@ -82,6 +82,8 @@ int measurePriceAxisWidthPx(const ChartTextAtlas& atlas,
         static_cast<int>(std::ceil(maxWidth)) + 12,
         kPriceAxisMinWidthPx,
         kPriceAxisMaxWidthPx);
+    // Never let the dead band consume the snap allowance at either edge.
+    if (currentPx < target - 2) return target;
     return applyDimensionHysteresis(currentPx, target);
 }
 

@@ -67,7 +67,7 @@ void VolumeFeed::publish(const CandleSeriesBuffer* buffer, const QString& symbol
     for (const auto& bar : slice_) {
         if (!usable(bar) || !overlaps(bar, window, equity)) continue;
         if (!mapping.viewportColumns && bar.timeStartMs < mapping.actualDataStartMs) continue;
-        out.bars.push_back({bar.timeStartMs, bar.volume, bar.close >= bar.open});
+        out.bars.push_back({bar.timeStartMs, bar.volume, bar.close >= bar.open, equity ? bar.timeEndMs : 0});
         out.maximum = std::max(out.maximum, bar.volume);
     }
 }

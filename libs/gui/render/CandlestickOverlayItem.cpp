@@ -267,7 +267,7 @@ void CandlestickOverlayItem::updatePolish() {
         return;
     }
     m_volumeLink->state->style = {m_upColor, m_downColor, m_bodyFraction, double(m_maxBodyPx),
-                                 m_volumeBandPercent, m_volumeOpacity};
+                                 m_volumeBandPercent, m_volumeOpacity, m_volumeConnected};
     // currentFrameContext() on a chart still describes the previous sync.
     // Use the same camera as the next frame, including a drag or glide.
     TimeAxisMapping mapping;
@@ -380,6 +380,12 @@ void CandlestickOverlayItem::setVolumeBandPercent(double value) {
     value = std::clamp(value, 10.0, 40.0);
     if (m_volumeBandPercent == value) return;
     m_volumeBandPercent = value; markGeometryDirty(); emit appearanceChanged();
+}
+void CandlestickOverlayItem::setVolumeConnected(bool value) {
+    if (m_volumeConnected == value) return;
+    m_volumeConnected = value;
+    markGeometryDirty();
+    emit appearanceChanged();
 }
 void CandlestickOverlayItem::setVolumeOpacity(double value) {
     if (!std::isfinite(value)) return;
@@ -784,18 +790,11 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
             const int pixel = candle_pixels::columnPixel(double(c.timeStartMs), mapping, dpr);
             body.x = {float(pixel / dpr), float((pixel + 1) / dpr)};
         }
-        if (spine) body.x = candle_pixels::footprintSpine(x);
+        if (spine) body.x = candle_pixels::footprintSpine(x, dpr, snap.x);
         const float bodyX0 = body.x.lo, bodyX1 = body.x.hi;
         const float bodyY0 = body.y.lo, bodyY1 = body.y.hi;
         const float bodyWidth = bodyX1 - bodyX0;
-        const double centerX = (double(bodyX0) + bodyX1) * 0.5;
-
-        // An even body and odd wick cannot share an exact device-pixel
-        // centre. stroke() resolves that half-pixel tie to the right.
-        const auto wickSpan = aggregate ? body.x : spine ? candle_pixels::Span{float(centerX - .75), float(centerX + .75)} : !snap.x
-            ? candle_pixels::Span{float(centerX - wickWidth * 0.5 / dpr),
-                                  float(centerX + wickWidth * 0.5 / dpr)}
-            : candle_pixels::stroke(centerX, wickWidth, dpr);
+        const auto wickSpan = aggregate ? body.x : candle_pixels::wick(body.x, wickWidth, dpr, snap.x);
         const float wickX0 = wickSpan.lo;
         const float wickX1 = wickSpan.hi;
         const float yHighF = static_cast<float>(mapping.priceToScreenY(c.high));

@@ -1,4 +1,5 @@
 #include "chart/core/PaneLayout.hpp"
+#include "chart/core/PaneArrangement.hpp"
 #include "chart/core/PaneCamera.hpp"
 #include <gtest/gtest.h>
 #include <limits>
@@ -328,4 +329,93 @@ TEST(PaneLayout, RsiStacksUnderCvdAndItsDividerMovesOnlyThoseTwo) {
 TEST(PaneLayout, WithoutRsiTheStackIsTheOneBefore) {
     for (double height = 60; height < 900; height += 7.5)
         EXPECT_EQ(PaneLayout::flowLayout(height, 96, true, 64, 0).panes(), PaneLayout::flowLayout(height, 96, true, 64).panes());
+}
+
+TEST(PaneArrangement, MoveTradesOnlyVisibleSlotsAndPreservesSizesAndFooter) {
+    const PaneArrangement start;
+    auto layout = PaneLayout::flowLayout(800, 0, true, 64, 120);
+    EXPECT_FALSE(start.moved(layout, PaneLayout::kCvd, -1));
+    EXPECT_FALSE(start.moved(layout, PaneLayout::kVolume, -1));
+    EXPECT_FALSE(start.moved(layout, PaneLayout::kFooter, 1));
+    EXPECT_FALSE(start.moved(layout, PaneLayout::kPrice, 1));
+    const auto moved = start.moved(layout, PaneLayout::kRsi, -1);
+    ASSERT_TRUE(moved);
+    EXPECT_EQ(moved->encoded(), "rsi,cvd,volume");
+    EXPECT_FALSE(moved->apply(layout, 800));
+    const auto panes = layout.layout(800);
+    ASSERT_EQ(panes.size(), 4u);
+    EXPECT_EQ(panes[0].id, PaneLayout::kPrice);
+    EXPECT_EQ(panes[1].id, PaneLayout::kFooter);
+    EXPECT_EQ(panes[2].id, PaneLayout::kRsi);
+    EXPECT_EQ(panes[2].height, 120);
+    EXPECT_EQ(panes[3].id, PaneLayout::kVolume);
+    EXPECT_EQ(panes[3].height, 64);
+    EXPECT_EQ(layout.resizeDivider(1, 8, 800), 8);
+    EXPECT_EQ(layout.layout(800)[2].height, 112);
+    EXPECT_EQ(layout.layout(800)[3].height, 64);
+    const auto restored = moved->moved(layout, PaneLayout::kRsi, 1);
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(restored->encoded(), start.encoded());
+}
+
+TEST(PaneArrangement, EveryOrderSurvivesCompressionAndRestorationWithoutMovingTime) {
+    for (const auto* order : {"volume,cvd,rsi", "volume,rsi,cvd", "rsi,volume,cvd",
+                             "rsi,cvd,volume", "cvd,volume,rsi", "cvd,rsi,volume"}) {
+        const PaneArrangement saved(order);
+        SCOPED_TRACE(order);
+        ASSERT_EQ(saved.encoded(), order);
+        for (double height : {900., 295., 184.5, 108., 79., 900.}) {
+            auto layout = PaneLayout::flowLayout(height, 120, true, 80, 140);
+            const auto price = layout.layout(height).front().height;
+            EXPECT_FALSE(saved.apply(layout, height));
+            const auto visible = layout.layout(height);
+            EXPECT_EQ(visible.front().id, PaneLayout::kPrice);
+            EXPECT_NEAR(visible.front().height, price, 1e-9);
+            EXPECT_NEAR(visible.back().top + visible.back().height, height, 1e-9);
+            if (height < 900) continue;
+            const auto id = [](uint64_t id) {
+                return id == PaneLayout::kVolume ? "volume" : id == PaneLayout::kCvd ? "cvd" : "rsi";
+            };
+            ASSERT_EQ(visible.size(), 5u);
+            EXPECT_EQ(std::string(id(visible[2].id)) + ',' + id(visible[3].id) + ',' + id(visible[4].id), order);
+        }
+    }
+    EXPECT_EQ(PaneArrangement("cvd,volume,volume").encoded(), "volume,cvd,rsi");
+    EXPECT_EQ(PaneArrangement("footer,rsi,cvd").encoded(), "volume,cvd,rsi");
+}
+
+TEST(PaneArrangement, MaximizeTemporarilyUsesAllSpaceBelowPriceAndCannotCommitItsSize) {
+    const PaneArrangement order("cvd,rsi,volume");
+    for (const auto id : PaneArrangement::kDefault) {
+        auto layout = PaneLayout::flowLayout(900, 110, true, 70, 90);
+        ASSERT_TRUE(order.apply(layout, 900, id));
+        auto enlarged = layout.layout(900);
+        ASSERT_EQ(enlarged.size(), 2u);
+        EXPECT_EQ(enlarged[0].height, PaneLayout::kPriceMinimum);
+        EXPECT_EQ(enlarged[1].id, id);
+        EXPECT_EQ(enlarged[1].height, 819);
+        EXPECT_FALSE(layout.dividerAt(80, 900));
+        EXPECT_EQ(layout.resizeDivider(0, -1, 900), 0);
+        auto shortHost = PaneLayout::flowLayout(85, 110, true, 70, 90);
+        EXPECT_FALSE(order.apply(shortHost, 85, id));
+        EXPECT_EQ(shortHost.layout(85).front().height, 80);
+    }
+    auto layout = PaneLayout::flowLayout(900, 0, true, 70, 90);
+    EXPECT_FALSE(order.apply(layout, 900, PaneLayout::kCvd));
+    EXPECT_FALSE(order.apply(layout, 900, PaneLayout::kFooter));
+}
+
+TEST(PaneArrangement, FractionalResizesRoundDividersInTheirCurrentVisualOrder) {
+    const double height = 264.47;
+    auto layout = PaneLayout::flowLayout(height, 96, false, 96, 96);
+    const PaneArrangement order("rsi,volume,cvd");
+    order.apply(layout, height);
+    PaneResize drag{1, 0};
+    ASSERT_TRUE(drag.move(layout, 1, height));
+    const auto extents = layout.layout(height);
+    ASSERT_EQ(extents.size(), 4u);
+    const auto result = drag.result(layout);
+    EXPECT_EQ(result.rsi, std::round(extents[1].height));
+    EXPECT_EQ(result.rsi + result.volume, std::round(extents[1].height + extents[2].height));
+    EXPECT_EQ(result.rsi + result.volume + result.cvd, 181);
 }

@@ -227,4 +227,24 @@ void PaneFurniture::addAxisLabels(const ChartTextAtlas& atlas) {
 }
 
 void PaneFurniture::submit(ChartTextRenderer& text) { text.submitGlyphs(glyphs_, ChartTextRenderer::Priority::High); }
+
+void PaneFurniture::volumeLabels(const QRectF& strip, const QRectF& gutter, const PaneValueMap& map,
+                                 ChartTextRenderer& text, const ChartTextAtlas& atlas) {
+    glyphs_.clear();
+    if (!map.valid() || !atlas.isBuilt() || atlas.fontPx() <= 0 || gutter.width() <= 0) return;
+    scene_ = {strip, gutter, {}, map, {}, {}, {}, {}, true};
+    const double row = scene_.style.labelRowPx;
+    scene_.ticks = PaneTicks::forVolume(map, row, scene_.style.paddingPx);
+    if (!reserved_) reserved_ = text.reserve(pane_colors::quiet(), kGlyphs);
+    addAxisLabels(atlas);
+    // At the minimum height the only graduated ticks may be the two
+    // unlabelled endpoints. Give the centre of the band one compact reading.
+    if (glyphs_.empty() && strip.height() >= row + 2 * scene_.style.paddingPx) {
+        char value[24];
+        const double y = (map.top + map.bottom) * .5;
+        formatChartNumber(map.value(y), value);
+        addLabel(value, {gutter.left() + 4, y - row / 2, gutter.width() - 8, row}, atlas, pane_colors::quiet());
+    }
+    submit(text);
+}
 } // namespace chart

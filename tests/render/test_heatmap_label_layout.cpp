@@ -391,7 +391,11 @@ TEST(HeatmapLayer, VisibleCellGateSkipsLayoutAndRestoresLabels) {
                         HeatmapTileStats::Segment::Span, 0, 1, 0, spanContentId(span)});
             }
             draw(narrow);
-            if (gpu.tickUnits() == 100 && !layer.labelGlyphs().empty()) return true;
+            // A valid older result may be drawn while a newer span snapshot
+            // is in flight. Start the cache identity check only once the
+            // *current* request supplied the glyphs we just submitted.
+            if (gpu.tickUnits() == 100 && !layer.labelGlyphs().empty() &&
+                layer.labelSerial() == gpu.postedLabelRequest().serial) return true;
         }
         return false;
     };
@@ -881,6 +885,59 @@ TEST_F(LabelLayout, CompactFormForEveryLabelBeforeHiding) {
     EXPECT_EQ(layout.stats().labels, 4u);
 }
 
+// One wheel notch crossed the fit threshold. Returning to exactly the same 36 or
+// 44 px column used to keep every label hidden, or keep the shorter spelling.
+TEST_F(LabelLayout, OneStepBackRestoresTheSameVisibleFormAndSize) {
+    auto cells = window(4, 1, 20000);
+    for (auto &cell : cells->cells) {
+        cell.value = 12.4;
+        formatLabelCell(cell, 100'000); // 1.24M or 1.2M
+    }
+    for (const double dpr : {1.0, 1.5, 2.0}) {
+        const auto frame = [&](int width) {
+            layout.layout(cells, atlas(), fit(QRectF(0, 0, 4 * width, 20), 4, 1), dpr, style(), glyphs);
+        };
+        for (int target : {36, 44}) {
+            SCOPED_TRACE(target);
+            layout.reset();
+            frame(60);
+            frame(target);
+            const auto initial = layout.stats();
+            ASSERT_EQ(initial.labels, 4u);
+            ASSERT_EQ(initial.form, target == 36 ? 1 : 0);
+            const auto before = labels(glyphs);
+            auto transition = style();
+            transition.zoomTransition = true;
+            for (int width = target - 1; width > 29; --width)
+                layout.layout(cells, atlas(), fit(QRectF(0, 0, 4 * width, 20), 4, 1), dpr, transition, glyphs);
+            frame(29);
+            EXPECT_EQ(layout.stats().labels, 0u);
+            for (int width = 30; width < target; ++width)
+                layout.layout(cells, atlas(), fit(QRectF(0, 0, 4 * width, 20), 4, 1), dpr, transition, glyphs);
+            frame(target);
+            EXPECT_EQ(layout.stats().labels, initial.labels);
+            EXPECT_EQ(layout.stats().form, initial.form);
+            EXPECT_EQ(layout.stats().sizePx, initial.sizePx);
+            EXPECT_EQ(labels(glyphs), before);
+        }
+    }
+}
+
+TEST_F(LabelLayout, MiddleLuminanceChoosesTheHigherContrastInk) {
+    auto cells = window(2, 1);
+    auto s = style();
+    PaletteGradients gray;
+    gray.bid = gray.ask = {{0, 128, 128, 128}, {1, 128, 128, 128}};
+    s.palette = makePalette(gray, {});
+    layout.layout(cells, atlas(), fit(QRectF(0, 0, 360, 40), 2, 1), 1, s, glyphs);
+    ASSERT_FALSE(glyphs.empty());
+    EXPECT_EQ(glyphs.front().color.rgba(), HeatmapLabelLayout::kDarkText);
+    s.opacity = .25f;
+    layout.layout(cells, atlas(), fit(QRectF(0, 0, 360, 40), 2, 1), 1, s, glyphs);
+    ASSERT_FALSE(glyphs.empty());
+    EXPECT_EQ(glyphs.front().color.rgba(), HeatmapLabelLayout::kLightText);
+}
+
 // Hysteresis across frames: zooming back and forth inside the band never flips the text.
 TEST_F(LabelLayout, NoFlipWhileZoomingInsideTheHysteresisBand) {
     auto cells = window(6, 4);
@@ -1094,6 +1151,10 @@ TEST_F(LabelLayout, TheGlyphBudgetIsAllOrNone) {
     EXPECT_EQ(one.stats().form, 1);
     EXPECT_EQ(one.stats().droppedBudget, 0u);
     s.maxGlyphs = compact - 1;
+    layout.layout(cells, atlas(), fit(QRectF(0, 0, 20 * 20, 20 * 30), 20, 20), 1.0, s, glyphs);
+    layout.layout(cells, atlas(), camera, 1.0, s, glyphs);
+    EXPECT_TRUE(glyphs.empty()) << "restoring a visible fit must revalidate the current budget";
+    EXPECT_EQ(layout.stats().hidden, 400u);
     HeatmapLabelLayout none;
     none.layout(cells, atlas(), camera, 1.0, s, glyphs);
     EXPECT_EQ(none.stats().labels, 0u);

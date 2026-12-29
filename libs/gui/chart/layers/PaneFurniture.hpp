@@ -67,6 +67,8 @@ public:
     };
     void addTitle(const Title&, const ChartTextAtlas&);
     void addAxisLabels(const ChartTextAtlas&);
+    void volumeLabels(const QRectF& strip, const QRectF& gutter, const PaneValueMap& map,
+                      ChartTextRenderer& text, const ChartTextAtlas& atlas);
     void submit(ChartTextRenderer&);
 
     std::span<const ChartGlyphInstance> glyphs() const { return glyphs_; }

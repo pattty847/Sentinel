@@ -14,8 +14,9 @@
 namespace {
 using namespace heatmap::gpu;
 TEST(HeatmapPalette, BuiltInsFadeToTheChartOnBothSides) {
-    for (const auto name : {"Electric", "Fire", "Ocean", "Monochrome", "Matrix"}) {
+    for (const auto name : {"Tide", "Electric", "Fire", "Ocean", "Monochrome", "Matrix"}) {
         SCOPED_TRACE(name);
+        ASSERT_TRUE(presetGradients(name).has_value());
         const auto g = presetGradients(name).value();
         const auto pixels = paletteTexels(g);
         const auto opaque = paletteTexels({g.bid, g.ask, g.gamma});
@@ -45,9 +46,49 @@ TEST(HeatmapPalette, BuiltInsFadeToTheChartOnBothSides) {
     }
 }
 
+TEST(HeatmapPalette, TideSeparatesSidesAndOrdersLightOverTheDarkChart) {
+    heatmap::HeatmapChartSettings settings;
+    ASSERT_EQ(settings.palettePreset, "Tide");
+    const auto palette = makePalette(gradientsFor(settings), {});
+    constexpr std::array<double, 3> background{15, 17, 20};
+    for (const int side : {0, 0x8000}) {
+        double previous = 0;
+        for (int code = 0; code <= 256; ++code) {
+            auto sample = legacyRecordingColor(side | code, {0, 256}, *palette);
+            if (code == 0) EXPECT_EQ(sample, (std::array<float, 4>{}));
+            if (code == 48) EXPECT_GT(sample[3], 0.01f);
+            if (code == 256) EXPECT_GT((side ? 1 : -1) * (sample[0] - sample[2]), 0.35f);
+            auto linear = [&](size_t i) {
+                const double x = sample[i] + (1.0 - sample[3]) * background[i] / 255;
+                return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+            };
+            const double light = 0.2126 * linear(0) + 0.7152 * linear(1) + 0.0722 * linear(2);
+            EXPECT_GE(light + 1e-6, previous) << side << " at " << code;
+            previous = light;
+        }
+    }
+}
+
+TEST(HeatmapPalette, TransparentCustomLowFollowsTheChartWithoutDarkeningTheOtherSide) {
+    heatmap::HeatmapChartSettings settings;
+    settings.palettePreset = "Custom";
+    settings.bidGradient = {{0, "#00000000"}, {.25, "#60bfe0"}, {1, "#e0f8ff"}};
+    settings.askGradient = {{0, "#443322"}, {1, "#ffaa77"}};
+    const auto px = paletteTexels(gradientsFor(settings));
+    EXPECT_EQ(px[3], 0);
+    EXPECT_EQ(px[256 * 4 + 3], 255);
+    EXPECT_EQ(px[256 * 4], 0x44);
+    EXPECT_NEAR(px[64 * 4 + 3], 64, 1);
+    EXPECT_EQ(px[64 * 4], 0x60);
+    EXPECT_EQ(px[64 * 4 + 1], 0xbf);
+    EXPECT_EQ(px[64 * 4 + 2], 0xe0);
+}
+
 TEST(HeatmapPalette, CustomBlackAndLegacyGradientsStayOpaque) {
     heatmap::HeatmapChartSettings settings;
     settings.palettePreset = "Custom";
+    settings.bidGradient = {{0, "#000000"}, {1, "#00ffff"}};
+    settings.askGradient = {{0, "#000000"}, {1, "#ffc800"}};
     const auto custom = paletteTexels(gradientsFor(settings));
     const auto legacy = paletteTexels(legacyDefaultGradients());
     for (int i = 0; i < kPaletteWidth; ++i) {
@@ -79,7 +120,7 @@ TEST(HeatmapPalette, ProductDisplayScaleKeepsGradientsAcrossPresetsAndTones) {
         std::set<uint16_t> codes;
         for (double size : sizes) codes.insert(recording::encodeSize(size, scale));
         EXPECT_EQ(codes.size(), sizes.size());
-        for (const auto preset : {"Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"}) {
+        for (const auto preset : {"Tide", "Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"}) {
             heatmap::HeatmapChartSettings settings;
             settings.palettePreset = preset;
             const auto gradients = gradientsFor(settings);

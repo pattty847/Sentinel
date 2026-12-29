@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include "ResearchFixture.hpp"
 #include "widgets/StockChartDock.hpp"
 #include "config/TooltipHelp.hpp"
 #include "widgets/SecFilingDock.hpp"
@@ -8,6 +9,8 @@
 #include "themes/FontManager.hpp"
 #include <QSettings>
 #include <QApplication>
+#include <QPlainTextEdit>
+#include <QTableWidget>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSignalSpy>
@@ -41,15 +44,6 @@
 #include <sys/sysctl.h>
 #endif
 
-class FixtureProvider : public ResearchProcess {
-public:
-    struct Request { quint64 id; QString script; QStringList args; };
-    QList<Request> requests;
-    int cancellations = 0;
-    void run(quint64 id, const QString& script, const QStringList& args) override { requests.append({id, script, args}); }
-    void cancel() override { ++cancellations; }
-    void reply(int index, const QByteArray& data, const QString& error = {}) { emit completed(requests.at(index).id, data, error); }
-};
 static QByteArray candles(const QString& symbol, const QString& period = "5y") {
     QJsonObject c{{"date", "2026-09-30"}, {"ts_ms", 1790726400000.0}, {"open", 10}, {"high", 12}, {"low", 9}, {"close", 11}, {"volume", 100}};
     return "OHLCV_DATA:" + QJsonDocument(QJsonObject{{"ticker", symbol}, {"period", period}, {"candles", QJsonArray{c}}}).toJson(QJsonDocument::Compact) + '\n';
@@ -121,6 +115,29 @@ TEST(StockResearch, ClearsOldCandlesAndRejectsOldRequestsIncludingSameTickerRetr
     EXPECT_TRUE(root->property("statusMsg").toString().contains("fixture unavailable"));
     EXPECT_EQ(root->property("asOf").toString(), "Unknown");
 }
+TEST(StockResearch, FailedCandleProcessShowsBoundedLocalReasonUnlessProviderHasAnError) {
+    FixtureProvider provider, sec;
+    StockChartDock dock(nullptr, &provider, &sec);
+    auto* root = dock.qquickView()->rootObject();
+    ASSERT_NE(root, nullptr);
+    dock.loadSymbol("AAPL");
+    provider.reply(0, {}, "Research process failed (2)",
+                   "uv: missing local project " + QDir::homePath() + "/Example\n" + QString(2000, 'x') + "tail");
+    const auto failure = root->property("statusMsg").toString();
+    EXPECT_TRUE(failure.contains("Research process failed (2)"));
+    EXPECT_TRUE(failure.contains("uv: missing local project ~/Example"));
+    EXPECT_FALSE(failure.contains(QDir::homePath()));
+    EXPECT_FALSE(failure.contains("tail"));
+    EXPECT_LE(failure.size(), 560);
+    dock.loadSymbol("AAPL");
+    provider.reply(1, R"(ERROR_DATA:{"error":"Ticker not found"})", "Research process failed (1)", "unused detail");
+    EXPECT_EQ(root->property("statusMsg").toString(), "Unavailable: Ticker not found");
+    dock.loadSymbol("AAPL");
+    provider.reply(2, candles("AAPL"), {}, "warning only");
+    EXPECT_EQ(count(root), 1);
+    EXPECT_TRUE(root->property("statusMsg").toString().isEmpty());
+}
+
 TEST(StockResearch, SignalCardNoteIsLearningModeHelp) {
     // W-0188: the zero-value explanation in the signal card shows only in learning mode,
     // and follows the menu toggle on an open dock.
@@ -158,10 +175,19 @@ TEST(StockResearch, RejectsWrongPayloadIdentityAndIncompletePricesAndSeparatesSe
     EXPECT_EQ(count(root), 0);
     EXPECT_EQ(root->property("asOf").toString(), "Unknown");
     dock.loadSymbol("AAPL"); provider.reply(3, candles("AAPL"));
-    sec.reply(3, {}, "SEC fixture down");
+    sec.reply(3, {}, "SEC fixture down", "End of SEC fixture diagnostic");
     EXPECT_EQ(count(root), 1);
     EXPECT_TRUE(root->property("statusMsg").toString().isEmpty());
     EXPECT_TRUE(root->property("secStatus").toString().contains("SEC fixture down"));
+    auto* show = dock.findChild<QPushButton*>("secShowDetails");
+    auto* details = dock.findChild<QPlainTextEdit*>("secDetails");
+    ASSERT_TRUE(show && details);
+    show->click();
+    EXPECT_TRUE(details->toPlainText().contains("End of SEC fixture diagnostic"));
+    EXPECT_TRUE(details->isReadOnly());
+    EXPECT_EQ(count(root), 1);
+    dock.loadSymbol("MSFT");
+    EXPECT_TRUE(details->toPlainText().isEmpty());
 }
 TEST(StockResearch, PeriodChangeAndTypedTickerClearAndHiddenResultsRemainCorrect) {
     FixtureProvider provider, sec;
@@ -263,20 +289,36 @@ TEST(SecResearch, FinancialHistoriesDisplayActualObservationWithoutInventingUnit
     dock.onSymbolChanged("AAPL");
     QMetaObject::invokeMethod(&dock, "fetchFinancialSummary");
     provider.reply(0, financials());
-    auto* display = dock.findChild<QTextEdit*>("secFinancials"); ASSERT_NE(display, nullptr);
-    const auto text = display->toPlainText();
-    EXPECT_TRUE(text.contains("revenue: 1234 [quarterly · 2026Q2 · 2026-06-30 · unit: Unknown]"));
-    EXPECT_TRUE(text.contains("net_income: 0 [quarterly · 2026Q3 · 2026-09-30"));
-    EXPECT_TRUE(text.contains("assets: 20 [annual · 2026 · 2026-09-30"));
-    EXPECT_TRUE(text.contains("earnings_per_share: Unknown"));
-    EXPECT_TRUE(text.contains("debt: Unknown"));
-    EXPECT_TRUE(text.contains("shares: Unknown [quarterly · 2026Q2 · 2026-06-30"));
-    EXPECT_FALSE(text.contains("USD")); EXPECT_FALSE(text.contains("$"));
-    EXPECT_TRUE(display->isReadOnly());
+    auto* display = dock.findChild<QTableWidget*>("secLatestCompact");
+    ASSERT_TRUE(display);
+    auto value = [display](const QString& name, int column) {
+        for (int row = 0; row < display->rowCount(); ++row)
+            if (display->item(row, 0)->text() == name) return display->item(row, column)->text();
+        return QString();
+    };
+    EXPECT_EQ(value("Revenue", 1), "1234");
+    EXPECT_EQ(value("Revenue", 2), "2026-06-30");
+    EXPECT_EQ(value("Net income", 1), "0");
+    EXPECT_EQ(value("Net income", 2), "2026-09-30");
+    EXPECT_EQ(value("Assets", 1), "20");
+    EXPECT_EQ(value("Assets", 2), "2026-09-30");
+    EXPECT_EQ(value("Earnings per share", 1), "—");
+    EXPECT_EQ(value("Debt", 1), "—");
+    EXPECT_EQ(value("Shares", 1), "—");
+    EXPECT_EQ(value("Shares", 2), "2026-06-30");
+    EXPECT_EQ(display->editTriggers(), QAbstractItemView::NoEditTriggers);
+    dock.findChild<QPushButton*>("secComparePeriods")->click();
+    auto* details = dock.findChild<QTableWidget*>("secLatestValues");
+    ASSERT_TRUE(details);
+    for (int row = 0; row < details->rowCount(); ++row) {
+        EXPECT_EQ(details->item(row, 3)->text(), "Unknown");
+        EXPECT_FALSE(details->item(row, 1)->text().contains("$"));
+        EXPECT_FALSE(details->item(row, 1)->text().contains("USD"));
+    }
     dock.onSymbolChanged("MSFT");
-    EXPECT_TRUE(display->toPlainText().isEmpty());
+    EXPECT_FALSE(dock.findChild<QTableWidget*>("secLatestCompact"));
     provider.reply(0, financials());
-    EXPECT_TRUE(display->toPlainText().isEmpty());
+    EXPECT_FALSE(dock.findChild<QTableWidget*>("secLatestCompact"));
 }
 TEST(SecResearch, UnsupportedPairsNeverStartAndStaleSwitchRetryResultsAreRejected) {
     FixtureProvider provider;
@@ -285,13 +327,14 @@ TEST(SecResearch, UnsupportedPairsNeverStartAndStaleSwitchRetryResultsAreRejecte
     for (const auto& symbol : {"BTC-USD", "ETH-USDT", "DOGE/USD"}) client.fetchFilings(symbol);
     EXPECT_TRUE(provider.requests.isEmpty()); EXPECT_EQ(errors.count(), 3);
     client.fetchFilings("BRK-B"); ASSERT_EQ(provider.requests.size(), 1);
+    const auto msftPage = QByteArray(filingPage).replace("AAPL", "MSFT");
     client.fetchFilings("MSFT");
-    provider.reply(0, "FILINGS_DATA:[]\n"); EXPECT_EQ(results.count(), 0);
+    provider.reply(0, msftPage); EXPECT_EQ(results.count(), 0);
     client.fetchFilings("MSFT");
-    provider.reply(1, "FILINGS_DATA:[]\n"); EXPECT_EQ(results.count(), 0);
-    provider.reply(2, "FILINGS_DATA:[]\n"); EXPECT_EQ(results.count(), 1);
+    provider.reply(1, msftPage); EXPECT_EQ(results.count(), 0);
+    provider.reply(2, msftPage); EXPECT_EQ(results.count(), 1);
     EXPECT_TRUE(client.retrievedAt().isValid());
-    client.cancel(); provider.reply(2, "FILINGS_DATA:[]\n"); EXPECT_EQ(results.count(), 1);
+    client.cancel(); provider.reply(2, msftPage); EXPECT_EQ(results.count(), 1);
 }
 TEST(SecResearch, SwitchClearsResultsAndNumericCellsAreReadOnlyWithUnknownMissingValues) {
     FixtureProvider provider;
@@ -401,7 +444,7 @@ TEST(SecResearch, EmptyResultsSayWhatToFetch) {
     EXPECT_TRUE(empty->findChild<QLabel*>()->text().contains("Fetch Filings"));
     EXPECT_TRUE(dock.findChild<QTextEdit*>("secFinancials")->placeholderText().contains("Fetch Financials"));
     QMetaObject::invokeMethod(&dock, "fetchFilings");
-    provider.reply(0, "FILINGS_DATA:[{\"filingDate\":\"2026-09-30\",\"form\":\"10-K\",\"description\":\"Annual\"}]\n");
+    provider.reply(0, filingPage);
     ASSERT_EQ(filings->model()->rowCount(), 1);
     EXPECT_FALSE(empty->isVisible());
     dock.onSymbolChanged("BTC-USD");
@@ -546,6 +589,51 @@ TEST(ResearchProcess, OversizedStderrFailsOnceWithoutReturningPartialData) {
     GTEST_SKIP() << "Unix process-tree fixture; Windows job runtime requires a Windows runner";
 #endif
 }
+
+TEST(ResearchProcess, CompleteStderrSurvivesFailedExitWithinBudget) {
+#ifdef Q_OS_UNIX
+    QTemporaryDir directory;
+    QFile uv(directory.filePath("uv")); ASSERT_TRUE(uv.open(QIODevice::WriteOnly));
+    uv.write("#!/bin/sh\n[ -z \"$SEC_API_USER_AGENT\" ] || exit 9\nprintf '%0800d\\nfinal context\\n' 1 >&2\nexit 1\n");
+    uv.close();
+    uv.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    const auto oldPath = qgetenv("PATH");
+    const auto restorePath = qScopeGuard([&] { qputenv("PATH", oldPath); });
+    qputenv("PATH", directory.path().toUtf8() + ':' + oldPath);
+    ResearchProcess runner;
+    QSignalSpy completed(&runner, &ResearchProcess::completed);
+    runner.run(1, "fixture", {});
+    ASSERT_TRUE(waitUntil([&] { return completed.count() == 1; }, kProcessHangMs));
+    EXPECT_TRUE(completed[0].value(3).toString().contains("final context"));
+    EXPECT_FALSE(completed[0][2].toString().contains("0000000"));
+#else
+    GTEST_SKIP() << "Unix shell fixture";
+#endif
+}
+TEST(StockResearch, OffscreenSecErrorKeepsChartVisible) {
+    const auto output = qEnvironmentVariable("SENTINEL_SEC_SHOTS");
+    if (output.isEmpty() || QGuiApplication::platformName() != "offscreen")
+        GTEST_SKIP() << "Opt-in offscreen SEC fixtures only";
+    ASSERT_TRUE(QDir().mkpath(output));
+    FixtureProvider prices, sec;
+    StockChartDock dock(nullptr, &prices, &sec);
+    dock.resize(530, 410);
+    dock.show();
+    dock.loadSymbol("AAPL", "Fixture company");
+    prices.reply(0, candles("AAPL"));
+    sec.reply(0, R"(ERROR_DATA:{"error":"SEC denied access (HTTP 403). Check your SEC contact.","details":"GET https://www.sec.gov/files/company_tickers.json"})",
+              "Research process failed (1)");
+    ASSERT_NE(dock.findChild<QPushButton*>("secShowDetails"), nullptr);
+    dock.findChild<QPushButton*>("secShowDetails")->click();
+    QCoreApplication::processEvents();
+    QImage chart;
+    ASSERT_TRUE(QTest::qWaitFor([&] { chart = dock.qquickView()->grabWindow(); return !chart.isNull(); }));
+    auto pixmap = dock.grab();
+    QPainter painter(&pixmap);
+    painter.drawImage(QRect(dock.qmlContainer()->mapTo(&dock, QPoint()), dock.qmlContainer()->size()), chart);
+    painter.end();
+    ASSERT_TRUE(pixmap.save(QDir(output).filePath("sec-stock-error.png")));
+}
 TEST(ResearchUi, VisualFixtures) {
     const QString output = qEnvironmentVariable("SENTINEL_RESEARCH_SHOTS");
     if (output.isEmpty()) GTEST_SKIP() << "Opt-in fixture screenshots require an authorized GUI host slot";
@@ -594,6 +682,8 @@ TEST(ResearchUi, VisualFixtures) {
     ASSERT_TRUE(sec.grab().save(QDir(output).filePath("sec-crypto-unavailable-narrow-fixture.png")));
 }
 int main(int argc, char** argv) {
+    // Never read the user's SEC identity. Every SEC provider here is an offline fixture.
+    qputenv(userAgentKey, fixtureContact);
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     if (qgetenv("QT_QPA_PLATFORM") == "offscreen") QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
     QApplication app(argc, argv);

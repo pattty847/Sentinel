@@ -3,6 +3,7 @@
 #include <QDialog>
 #include <QComboBox>
 #include <QLabel>
+class QPushButton;
 
 class FontSettingsDialog : public QDialog {
     Q_OBJECT
@@ -17,5 +18,6 @@ private:
     void refreshFonts();
 
     QComboBox* m_fontCombo = nullptr;
-    QLabel* m_previewLabel = nullptr;
+    QPushButton* m_revert = nullptr;
+    QString m_initialFamily;
 };

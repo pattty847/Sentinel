@@ -47,17 +47,17 @@ public:
     static constexpr double kThresholdPx = 3;  // a click, or the jitter of one, takes nothing over
     static constexpr double kPxPerE = 100;     // the span changes by e over this travel
     static constexpr double kMinSpan = 1e-3, kMaxSpan = 1e15;
-    bool automatic() const { return !held_; }
+    bool automatic() const { return !held_ && !pendingVolume_; }
     uint64_t revision() const { return revision_; }
     PaneValueRange range(PaneValueRange fitted) const { return held_.value_or(fitted); }
     void publish(const PaneValueMap& drawn) { drawn_ = drawn; }
     const PaneValueMap& drawn() const { return drawn_; }
 
-    // The value under the press stays under the press row. Up zooms in, as on the price axis.
-    bool begin(double y) {
+    // Volume keeps its baseline at zero. Other scales anchor at the press.
+    bool begin(double y, bool zeroBased = false) {
         drag_.reset();
         if (!drawn_.valid() || !std::isfinite(y)) return false;
-        drag_ = Drag{drawn_.range, drawn_.value(y), y};
+        drag_ = Drag{drawn_.range, zeroBased ? 0 : drawn_.value(y), y};
         return true;
     }
     bool drag(double y) {
@@ -68,33 +68,78 @@ public:
             drag_->y = y; // no jump at the threshold
             return false;
         }
-        const auto& from = drag_->from;
+        return scale(drag_->from, drag_->anchor, std::exp((y - drag_->y) / kPxPerE));
+    }
+    bool step(bool zoomIn, bool zeroBased = false) {
+        if (drag_ || !drawn_.valid()) return false;
+        const auto from = range(drawn_.range);
+        return scale(from, zeroBased ? 0 : (from.min + from.max) * .5, zoomIn ? .8 : 1.25);
+    }
+    void end() { drag_.reset(); }
+    bool reset() {
+        drag_.reset();
+        if (automatic()) return false;
+        held_.reset();
+        pendingVolume_.reset();
+        ++revision_;
+        return true;
+    }
+    // Only a bounded oscillator has a fixed domain. For Volume remember the
+    // zoom relative to the peak at release, never yesterday's raw quantity.
+    // CVD's changing zero makes either form unsuitable across restarts.
+    PaneValueRange remembered(bool volume) const {
+        if (!held_ || (volume && !(peak_ > 0))) return {};
+        const auto saved = volume ? PaneValueRange{0, held_->max / peak_} : *held_;
+        return reusable(saved, volume) ? saved : PaneValueRange{};
+    }
+    void restore(PaneValueRange saved, bool volume) {
+        held_.reset();
+        pendingVolume_.reset();
+        drag_.reset();
+        drawn_ = {};
+        peak_ = 0;
+        ++revision_;
+        if (!reusable(saved, volume)) return;
+        if (volume) pendingVolume_ = saved.max;
+        else held_ = saved;
+    }
+    // Sync only. Resolve a remembered zoom once data arrives, then hold the
+    // ceiling fixed during pan and live updates like the other value axes.
+    PaneValueMap volumeMap(double peak, double top, double bottom) {
+        if (!(peak > 0) || !std::isfinite(peak) || !(bottom > top)) return {};
+        peak_ = peak;
+        if (pendingVolume_) {
+            const PaneValueRange restored{0, peak * *pendingVolume_};
+            if (restored.valid()) held_ = restored;
+            pendingVolume_.reset();
+        }
+        return {range({0, peak}), top, bottom};
+    }
+private:
+    static bool reusable(PaneValueRange saved, bool volume) {
+        if (!saved.valid()) return false;
+        if (volume) return saved.min == 0 && saved.max >= .25 && saved.max <= 4;
+        const double visible = std::min(100., saved.max) - std::max(0., saved.min);
+        return visible >= 5 && saved.max - saved.min <= 400;
+    }
+    bool scale(const PaneValueRange& from, double anchor, double multiplier) {
         const double span = from.max - from.min;
         const double least = std::max(kMinSpan, std::max(std::abs(from.min), std::abs(from.max)) * 1e-6);
-        const double factor = std::clamp(std::exp((y - drag_->y) / kPxPerE), std::min(1.0, least / span),
-                                         std::max(1.0, kMaxSpan / span));
-        const PaneValueRange next{drag_->anchor - (drag_->anchor - from.min) * factor,
-                                  drag_->anchor + (from.max - drag_->anchor) * factor};
+        const double factor = std::clamp(multiplier, std::min(1.0, least / span), std::max(1.0, kMaxSpan / span));
+        const PaneValueRange next{anchor - (anchor - from.min) * factor, anchor + (from.max - anchor) * factor};
         if (!next.valid()) return false;
         held_ = next;
         ++revision_;
         return true;
     }
-    void end() { drag_.reset(); }
-    bool reset() {
-        drag_.reset();
-        if (!held_) return false;
-        held_.reset();
-        ++revision_;
-        return true;
-    }
-private:
     struct Drag {
         PaneValueRange from;
         double anchor = 0, y = 0;
         bool moving = false;
     };
     std::optional<PaneValueRange> held_;
+    std::optional<double> pendingVolume_;
+    double peak_ = 0;
     std::optional<Drag> drag_;
     PaneValueMap drawn_;
     uint64_t revision_ = 0;
@@ -141,6 +186,14 @@ struct PaneTicks {
         while (out.unit > 0 && decimalsFor(out.step / scaleOf(out.unit)) > 2) --out.unit;
         out.decimals = decimalsFor(out.step / scaleOf(out.unit));
         return out;
+    }
+    // Volume starts at zero, whose label straddles the baseline. When the
+    // second positive tick would also cross the pane edge, try closer ticks
+    // with a full row and its padding still clear between centres.
+    static PaneTicks forVolume(const PaneValueMap& map, double row, double padding) {
+        const auto ticks = of(map, row * kSpacingRows);
+        if (ticks.count >= 3 && map.y(ticks.values[2]) >= map.top + row * .5) return ticks;
+        return of(map, row + padding);
     }
     // Puts a fixed level (an oscillator's 30 or 70) among the ticks, in place of any graduated tick
     // closer than `clearPx`. A level outside the range changes nothing.

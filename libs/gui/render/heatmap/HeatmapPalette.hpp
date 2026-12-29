@@ -27,6 +27,7 @@ namespace heatmap::gpu {
 struct PaletteStop {
     float position = 0;
     int r = 0, g = 0, b = 0;
+    int alpha = 255;
 };
 struct PaletteGradients {
     std::vector<PaletteStop> bid, ask;
@@ -47,11 +48,10 @@ struct HeatmapPalette {
 
 // The gradients the legacy renderer draws before any preset is chosen.
 PaletteGradients legacyDefaultGradients();
-// The five legacy presets (Electric, Fire, Ocean, Monochrome, Matrix); nullopt otherwise.
+// Tide and the five legacy presets. Unknown names return nullopt.
 std::optional<PaletteGradients> presetGradients(std::string_view name);
-// A chart's palette: its preset, or Custom from its bid/ask gradients (gamma 2,
-// as the legacy renderer's default; #RRGGBBAA alpha is ignored). An unknown
-// preset or an unparsable custom gradient falls back to Electric.
+// Custom uses gamma 2 and the optional trailing alpha in #RRGGBBAA.
+// Keep the historical Electric fallback for invalid saved palettes.
 PaletteGradients gradientsFor(const HeatmapChartSettings &settings);
 // Straight RGBA. The shader premultiplies after sampling.
 PaletteTexels paletteTexels(const PaletteGradients &gradients);

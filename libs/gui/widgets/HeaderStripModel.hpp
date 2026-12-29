@@ -8,20 +8,26 @@
 //   setLiquidityRange, setProfileState, setCandleStyle, setPalettePreset,
 //   setFootprintOptions, setSymbolText, ...) never emit an intent signal; only user
 //   actions do.
-// - Menus stay native QMenus, popped up under the strip control that opens them: the
-//   gear (chart menu), layouts, timeframes, each layer's options menu (the chevron right
-//   of its icon: Candles, Heatmap, Footprint, MP) and the complete keyboard menu
-//   (Shift+F10). A layer's options are live while the layer is off.
-// - The tick is one submenu shared by the Heatmap and Footprint menus and the complete
-//   menu. Locking Footprint rows is a separate choice inside the Footprint menu.
+// - Menus stay native QMenus (HeaderMenu), popped up under the strip control that opens
+//   them: the gear (chart menu), layouts, timeframes, each layer's options menu (the
+//   chevron right of its icon: Candles, Heatmap, Footprint, MP) and the complete keyboard
+//   menu (Shift+F10), which reaches every one of them. A layer's options are live while the
+//   layer is off.
+// - Every menu follows one form: a check mark switches one thing, a dot is one choice of
+//   several, a submenu's row shows the current choice with its unit, and the last entry opens
+//   that feature's section of the settings (settingsSectionRequested).
+// - Heatmap and the complete menu share a heatmap tick. The Footprint tick is
+//   the effective price per row, either Adaptive or an exact manual price.
 // - The liquidity range (the Heatmap menu's slider row) keeps LiquidityRangeScale's
 //   values, log mapping and drag and keyboard rules; the slider works in 0..1 track
 //   positions through liquidityPress/Move/Release/Cancel/Step.
 #include "models/ChartHeaderRules.hpp"
 #include "models/LiquidityRangeScale.hpp"
+#include <QColor>
 #include <QObject>
 #include <QFuture>
 #include <functional>
+#include <initializer_list>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
@@ -68,10 +74,17 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(QString tickWarning READ tickWarning NOTIFY tickChanged)
     Q_PROPERTY(QString heatmapMenuTip READ heatmapMenuTip NOTIFY optionsChanged)
     Q_PROPERTY(QString footprintMenuTip READ footprintMenuTip NOTIFY optionsChanged)
+    Q_PROPERTY(QString footprintStatus READ footprintStatus NOTIFY optionsChanged)
+    Q_PROPERTY(QString liquidityStatus READ liquidityStatus NOTIFY optionsChanged)
+    Q_PROPERTY(bool showDepthScale READ showDepthScale NOTIFY optionsChanged)
+    Q_PROPERTY(QColor bidTint READ bidTint NOTIFY optionsChanged)
+    Q_PROPERTY(QColor askTint READ askTint NOTIFY optionsChanged)
     Q_PROPERTY(bool fullscreen READ fullscreen NOTIFY fullscreenChanged)
     Q_PROPERTY(QString fullscreenToolTip READ fullscreenToolTip NOTIFY fullscreenChanged)
     // The pointer mode: true the crosshair, false the regular arrow (the crosshair setting).
     Q_PROPERTY(bool crosshair READ crosshair NOTIFY crosshairChanged)
+    // The menu open under a strip control, by its openMenu name (empty: none): its chevron shows it.
+    Q_PROPERTY(QString openMenuName READ openMenuName NOTIFY openMenuChanged)
 public:
     using TickSelectorState = chartheader::TickSelectorState;
     using ModeState = chartheader::ModeState;
@@ -203,13 +216,32 @@ public:
     QString palettePreset() const { return m_palette; }
     void setPalettePreset(const QString &preset);
     void setFootprintOptions(const QString &fill, const QString &intensity, const QString &candle, double dustNotional, bool numbers);
-    void setFootprintRows(const chart::FootprintGrouping &rows, const QString &price, const QString &reason, bool opening);
+    struct RowChoice { qint64 units, scale; QString price; };
+    void setFootprintRows(const chart::FootprintGrouping &rows, const QString &price, const QString &reason, bool opening,
+                          const std::vector<RowChoice> &choices = {});
     QString heatmapMenuTip() const;
     QString footprintMenuTip() const;
+    QString footprintStatus() const;
+
+    struct DepthScale {
+        QString notice;
+        QColor bid, ask;
+        double factor = 1;
+        bool manual = false, fitted = false;
+        bool operator==(const DepthScale &) const = default;
+    };
+    void setDepthScale(const DepthScale &scale);
+    QString liquidityStatus() const;
+    bool showDepthScale() const { return m_depthScale.notice.isEmpty(); }
+    QColor bidTint() const { return m_depthScale.bid; }
+    QColor askTint() const { return m_depthScale.ask; }
 
     // ---- liquidity range (base-asset sizes)
     void setLiquidityRange(double domainLo, double domainHi, double low, double high);
     void setBaseAssetSymbol(const QString &symbol);
+    // The units of sizes and of notional amounts ("BTC", "USD"; "quote" when the symbol names none).
+    QString baseAsset() const { return m_baseAsset; }
+    QString quoteAsset() const;
     const LiquidityRangeScale &liquidityRange() const { return m_range; }
     qreal liqLow() const { return m_range.positionOf(m_range.low()); }
     qreal liqHigh() const { return m_range.positionOf(m_range.high()); }
@@ -261,6 +293,7 @@ public:
     // Opens a menu under the strip control that asked: "chart", "layouts", "timeframes",
     // or a layer menu ("candles", "heatmap", "footprint", "profile").
     Q_INVOKABLE void openMenu(const QString &which, QQuickItem *anchor);
+    QString openMenuName() const { return m_openMenuName; }
     // The complete keyboard menu at the strip's right edge.
     void showControlsMenu();
     void showLayoutsMenu();
@@ -285,9 +318,11 @@ signals:
     // A footprint option and its new value.
     void footprintOptionSelected(const QString &key, const QVariant &value);
     void footprintRowsOpening();
-    void footprintRowsToggled(bool locked);
+    void footprintStepRequested(qint64 units, qint64 scale);
     void layoutsRequested();
     void liquidityRangeSettingsRequested();
+    // A menu's settings entry: "Candles", "Volume", "Heatmap", "Footprint" or "TPO".
+    void settingsSectionRequested(const QString &section);
     void volumeSettingsRequested(QQuickItem *anchor);
     void fullscreenToggled();
     void screenshotRequested();
@@ -314,22 +349,33 @@ signals:
     void optionsChanged(); // a heatmap or footprint option, the tick or the range: the menu tooltips
     void fullscreenChanged();
     void crosshairChanged();
+    void openMenuChanged();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void buildControlsMenu();
+    void buildProfileMenus();
     void buildLayerMenus();
+    void buildFootprintMenu();
+    void refreshFootprintSteps(const chart::FootprintGrouping &rows, const QString &step, const std::vector<RowChoice> &choices);
     void addRangeRow();
     void refreshControlsMenu();
     void refreshLayerMenus();
     void refreshTickMenu();
     void refreshTickEntry();
     void refreshGearCommands();
+    void refreshRangeRow();
+    QString rangeMode() const;
+    QString dustText(double quote) const;
+    void addSettingsEntry(QMenu *menu, const QString &text, const char *name, const QString &section);
+    void shareGearEntries(QMenu *into, std::initializer_list<const char *> names);
     void prepareControlsMenu(QMenu *menu);
     void prepareControlsEditor(QWidget *editor);
-    void popup(QMenu *menu, QQuickItem *anchor, bool alignRight);
+    void popup(const QString &name, QMenu *menu, QQuickItem *anchor, bool alignRight);
+    void setOpenMenu(const QString &name);
+    static void handKeyboardTo(QMenu *menu);
     void emitRangeEdit(bool final);
     void emitLayer(int field, bool on);
     void emitFootprint(const char *key, const QVariant &value);
@@ -355,13 +401,16 @@ private:
     bool m_tickSet = false;
     int m_candleStyle = 0;
     bool m_heatmapExtend = false;
-    QString m_palette = QStringLiteral("Electric");
+    QString m_palette = QStringLiteral("Tide");
     QString m_footprintFill = QStringLiteral("brightness");
     QString m_footprintIntensity = QStringLiteral("bar");
     QString m_footprintCandle = QStringLiteral("spine");
     double m_footprintDust = 2500;
     bool m_footprintNumbers = true;
     QString m_footprintRowsTip;
+    QString m_footprintRowsText;
+    bool m_footprintRowsAvailable = false;
+    DepthScale m_depthScale;
     bool m_profiles = false;
     QString m_profileMeasure = QStringLiteral("time");
     QString m_profileSquares = QStringLiteral("15m");
@@ -372,6 +421,7 @@ private:
     QString m_baseAsset = QStringLiteral("BTC");
     bool m_fullscreen = false;
     bool m_crosshair = true;
+    QString m_openMenuName;
 
     QMenu *m_chartMenu = nullptr;
     QMenu *m_profileMenu = nullptr;
@@ -382,6 +432,7 @@ private:
     QMenu *m_tickMenu = nullptr;
     QMenu *m_paletteMenu = nullptr;
     QMenu *m_dustMenu = nullptr;
+    QMenu *m_overlaysMenu = nullptr;
     QMenu *m_labelsMenu = nullptr;
     QMenu *m_layoutsMenu = nullptr;
     QMenu *m_timeframesMenu = nullptr;
@@ -397,6 +448,7 @@ private:
     QAction *m_rangeMenuAction = nullptr;
     QWidgetAction *m_rangeRow = nullptr;
     QPointer<LiquidityRangeSlider> m_rangeSlider;
+    QPointer<QLabel> m_rangeTitle;
     QPointer<QLabel> m_rangeLabel;
     bool m_gearRefreshPending = false;
     bool m_dispatchingEditorKey = false;

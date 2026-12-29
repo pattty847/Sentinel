@@ -25,7 +25,6 @@
 #include <QApplication>
 #include <QMenu>
 #include <QPainter>
-#include <QTabWidget>
 #include <QUuid>
 
 AgentApiFacade::AgentApiFacade(Context context)
@@ -259,9 +258,10 @@ void AgentApiFacade::setupGuiApiServer() {
             if (error) *error = "settings_unavailable";
             return {};
         }
-        if (target.startsWith("settings:"))
-            for (int i = 0; i < dialog->tabs()->count(); ++i)
-                if (dialog->tabs()->tabText(i) == target.mid(9)) dialog->tabs()->setCurrentIndex(i);
+        if (target.startsWith("settings:") && !dialog->selectSection(target.mid(9))) {
+            if (error) *error = "settings_section_unavailable";
+            return {};
+        }
         return dialog->grab().toImage();
     });
     if (!m_guiApiServer->start(static_cast<quint16>(port), screenshotDir)) {

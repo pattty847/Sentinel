@@ -137,7 +137,8 @@ TEST(DomModel, SameBucketUniqueBestAskStableEmptyRowsAndAlignment) {
     EXPECT_EQ(rowAt(model, 2000), row);
     EXPECT_EQ(reset.count(), 0);
     EXPECT_TRUE(model.summary().contains("Bucketed spread <0.1 USD")) << model.summary().toStdString();
-    EXPECT_EQ(model.summary(true), "Spr <0.1"); // one bucket: under a tick, never "0.0"
+    EXPECT_EQ(model.summary(DomModel::Summary::Spread), "Spread <0.1 USD");
+    EXPECT_EQ(model.summary(DomModel::Summary::Short), "Spr <0.1"); // one bucket, never "0.0"
     EXPECT_TRUE(model.aggregation().contains("0.1 USD"));
     EXPECT_TRUE(model.headerData(DomModel::Bid, Qt::Horizontal, Qt::ToolTipRole).toString().contains("BTC"));
 }
@@ -1193,6 +1194,7 @@ struct DomDock : testing::Test {
 
 TEST_F(DomDock, NarrowLadderFitsWithoutScrollingAndRestoresExecutionColumns) {
     LearningMode learning;
+    model->setSizeFormat(DomModel::SizeFormat::Compact); // the compact ladder fits Delta at 260
     show();
     for (int width : {650, 260, 200, 180, 650}) {
         dock.resize(width, 600);
@@ -1221,6 +1223,27 @@ TEST_F(DomDock, NarrowLadderFitsWithoutScrollingAndRestoresExecutionColumns) {
         EXPECT_TRUE(table->horizontalHeader()->toolTip().contains("last 60 s by trade time"));
         EXPECT_TRUE(table->horizontalHeader()->toolTip().contains("unknown"));
     }
+}
+
+TEST_F(DomDock, EightPlaceSizesHavePriorityOverExtraColumnsInANarrowBook) {
+    QFont font(QStringLiteral("Menlo"));
+    font.setPixelSize(10);
+    table->setFont(font);
+    model->setSizeFormat(DomModel::SizeFormat::Adaptive);
+    source.update({{true, 200, 0.00020982}, {false, 200.1, 0.00020982}});
+    dock.resize(242, 600);
+    show();
+    const int digits = QFontMetrics(font).horizontalAdvance("0.00020982");
+    ASSERT_GE(model->centerRow(), 0);
+    ASSERT_GE(table->viewport()->width(), (digits + 6) * 2 + 54);
+    for (int col : {DomModel::Bid, DomModel::Ask})
+        EXPECT_GE(table->columnWidth(col), digits + 6);
+    EXPECT_LE(table->horizontalHeader()->length(), table->viewport()->width());
+    dock.resize(650, 600);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(table->isColumnHidden(DomModel::Delta));
+    EXPECT_FALSE(table->isColumnHidden(DomModel::Buys));
+    EXPECT_FALSE(table->isColumnHidden(DomModel::Sells));
 }
 
 TEST_F(DomDock, EveryHeaderTextFitsItsSectionAtTheDefaultFontAndWidths) {
@@ -1273,16 +1296,16 @@ TEST_F(DomDock, EveryHeaderTextFitsItsSectionAtTheDefaultFontAndWidths) {
 }
 
 TEST(DomDelegate, HeatmapRampPriceDigitsAndSizeTextTint) {
-    // Samples of the heatmap's own default palette image (Electric): no invented colours.
+    // The order book samples the same cool and warm ramps as a fresh chart.
     const auto texels = heatmap::gpu::paletteTexels(heatmap::gpu::gradientsFor(heatmap::HeatmapChartSettings{}));
     const auto texel = [&](int i) { return QColor(texels[i * 4], texels[i * 4 + 1], texels[i * 4 + 2]); };
     EXPECT_EQ(DomBarDelegate::barColor(true, 1), texel(255));
     EXPECT_EQ(DomBarDelegate::barColor(false, 1), texel(511));
     EXPECT_EQ(DomBarDelegate::barColor(true, 0), texel(140));
     EXPECT_EQ(DomBarDelegate::barColor(false, 0), texel(396));
-    EXPECT_EQ(DomBarDelegate::barColor(false, 1), QColor(255, 200, 0));
+    EXPECT_EQ(DomBarDelegate::barColor(false, 1), QColor(255, 174, 120));
     const QColor lowBid = DomBarDelegate::barColor(true, 0), midBid = DomBarDelegate::barColor(true, .5);
-    EXPECT_EQ(lowBid.red(), 0);
+    EXPECT_LT(lowBid.red(), lowBid.green());
     EXPECT_GT(lowBid.blue(), lowBid.green()); // navy
     EXPECT_GT(lowBid.blue(), 0);
     EXPECT_LT(lowBid.blue(), midBid.blue());
@@ -1324,6 +1347,40 @@ TEST_F(DomDock, HiddenIngestsAllTradesButDoesNoModelOrReplicaReadWork) {
     show();
     EXPECT_EQ(vol(*model, rowAt(*model, 2000), DomModel::Sells), 1);
     EXPECT_DOUBLE_EQ(model->index(rowAt(*model, 2000), DomModel::Bid).data(DomModel::QuantityRole).toDouble(), 9999);
+}
+
+TEST_F(DomDock, FollowingAQuietBookRemainsCentredAfterATallViewportOpens) {
+    source.update({{true, 200, 1}, {false, 200.1, 1}});
+    dock.resize(260, 225);
+    show();
+    ASSERT_GE(model->centerRow(), 0);
+    const auto center = [&] {
+        return table->visualRect(model->index(model->centerRow(), DomModel::Price)).center().y();
+    };
+    ASSERT_NEAR(center(), table->viewport()->height() / 2, 22);
+    dock.resize(260, 960);
+    QCoreApplication::processEvents();
+    EXPECT_NEAR(center(), table->viewport()->height() / 2, 22);
+    QTest::qWait(90);
+    EXPECT_NEAR(center(), table->viewport()->height() / 2, 22);
+}
+
+TEST_F(DomDock, FollowShowsWholePriceLevelsAtEitherEdgeIncludingAfterResize) {
+    source.update({{true, 200, 1}, {false, 200.1, 1}});
+    show();
+    for (int height : {989, 965, 953, 273, 469, 660}) {
+        SCOPED_TRACE(height);
+        dock.resize(260, height);
+        QCoreApplication::processEvents();
+        const int pixels = table->viewport()->height();
+        const int first = table->rowAt(0), last = table->rowAt(pixels - 1);
+        ASSERT_GE(first, 0);
+        ASSERT_GT(last, first);
+        EXPECT_EQ(table->rowViewportPosition(first), 0);
+        EXPECT_EQ(table->rowViewportPosition(last) + table->rowHeight(last), pixels);
+        EXPECT_NEAR(table->visualRect(model->index(model->centerRow(), DomModel::Price)).center().y(),
+                    pixels / 2, table->rowHeight(first));
+    }
 }
 
 TEST_F(DomDock, ScrollPinsPriceAndPositionThenButtonRestoresFollow) {
@@ -1516,6 +1573,13 @@ TEST_F(DomDock, CumulativeToggleSwitchesTheSizeColumnsAndPersists) {
     EXPECT_FALSE(reopened.findChild<QToolButton*>("domCumulative")->isChecked());
 }
 
+// visualRect and the delegate use logical pixels. grab() retains the screen's
+// device resolution, so sample the centre of the requested logical pixel.
+static QColor widgetPixel(const QImage& image, int x, int y) {
+    const auto dpr = image.devicePixelRatio();
+    return image.pixelColor(int((x + .5) * dpr), int((y + .5) * dpr));
+}
+
 TEST_F(DomDock, BestCellsFillInTheSideColourAndBarsUseTheRamp) {
     // An 800 wall 500 ticks down, far outside the viewport, must not shrink the visible bars.
     source.update({{true, 200, 8}, {true, 199.9, 2}, {true, 150, 800}, {false, 200.1, 5}});
@@ -1524,7 +1588,7 @@ TEST_F(DomDock, BestCellsFillInTheSideColourAndBarsUseTheRamp) {
     const QImage image = table->viewport()->grab().toImage();
     const auto pixel = [&](int row, int col, double x) {
         const QRect cell = table->visualRect(model->index(row, col));
-        return image.pixelColor(cell.left() + int(cell.width() * x), cell.center().y());
+        return widgetPixel(image, cell.left() + int(cell.width() * x), cell.center().y());
     };
     const int best = rowAt(*model, 2000), next = rowAt(*model, 1999), ask = rowAt(*model, 2001);
     EXPECT_DOUBLE_EQ(model->scaleMax(true, false), 8);
@@ -1555,8 +1619,8 @@ TEST_F(DomDock, DepthLineRunsUnderTheSizeTextAtThirtyFivePercent) {
     const int x = area.right() - int(std::lround(model->barFraction(model->size(row, true, true), true, true) * (area.width() - 1)));
     ASSERT_GE(x, text.left() + 1);
     ASSERT_LE(x, text.right() - 1);
-    EXPECT_NE(image.pixelColor(x, opt.rect.top()), image.pixelColor(x - 2, opt.rect.top())); // drawn above the text
-    EXPECT_EQ(image.pixelColor(x, text.top()), image.pixelColor(x - 2, text.top()));         // stopped at the digits
+    EXPECT_NE(widgetPixel(image, x, opt.rect.top()), widgetPixel(image, x - 2, opt.rect.top())); // drawn above the text
+    EXPECT_EQ(widgetPixel(image, x, text.top()), widgetPixel(image, x - 2, text.top()));         // stopped at the digits
     EXPECT_EQ(DomBarDelegate::DepthLineAlpha, 89);
 }
 
@@ -1569,12 +1633,12 @@ TEST_F(DomDock, RowsHaveHorizontalHairlinesAndNoVerticalRules) {
     const QRect bid = table->visualRect(model->index(row, DomModel::Bid));
     const QRect price = table->visualRect(model->index(row, DomModel::Price));
     ASSERT_TRUE(QRect(QPoint(), table->viewport()->size()).contains(bid));
-    const QColor ground = image.pixelColor(bid.center().x(), bid.center().y());
+    const QColor ground = widgetPixel(image, bid.center().x(), bid.center().y());
     // Between two cells of the row: plain background, no vertical rule.
-    EXPECT_EQ(image.pixelColor(bid.right(), bid.center().y()), ground);
-    EXPECT_EQ(image.pixelColor(price.left(), price.center().y()), ground);
+    EXPECT_EQ(widgetPixel(image, bid.right(), bid.center().y()), ground);
+    EXPECT_EQ(widgetPixel(image, price.left(), price.center().y()), ground);
     // The row's bottom pixel row: the line token at 50% over the background.
-    const QColor rule = image.pixelColor(bid.center().x(), bid.bottom());
+    const QColor rule = widgetPixel(image, bid.center().x(), bid.bottom());
     const QColor expected = DomBarDelegate::over(DomBarDelegate::rowRule(), ground);
     EXPECT_NEAR(rule.red(), expected.red(), 2);
     EXPECT_NEAR(rule.green(), expected.green(), 2);
@@ -1708,7 +1772,7 @@ TEST_F(DomPulseDock, FlashesPaintInTheirColours) {
     const QImage image = table->viewport()->grab().toImage();
     const auto pixel = [&](qint64 key, int col, double x, double y = 0.5) {
         const QRect cell = table->visualRect(model->index(rowAt(*model, key), col));
-        return image.pixelColor(cell.left() + int(cell.width() * x), cell.top() + int(cell.height() * y));
+        return widgetPixel(image, cell.left() + int(cell.width() * x), cell.top() + int(cell.height() * y));
     };
     // Eaten ask row: a buyer's flash (up green at 25%, brief DOM-12) across the row, the price cell included.
     const QColor eaten = pixel(2001, DomModel::Price, 0.1);
@@ -1725,11 +1789,11 @@ TEST_F(DomPulseDock, FlashesPaintInTheirColours) {
     // Its top edge is dashed grey; the same pixels of an untouched row are plain background.
     const QRect cell = table->visualRect(model->index(rowAt(*model, 1999), DomModel::Bid));
     const QRect plain = table->visualRect(model->index(rowAt(*model, 1990), DomModel::Bid));
-    ASSERT_TRUE(image.rect().contains(plain));
+    ASSERT_TRUE(QRectF(QPointF(), image.deviceIndependentSize()).contains(plain));
     int dashes = 0;
     for (int x = cell.right() - 6; x > cell.right() - 60; --x) {
-        const QColor c = image.pixelColor(x, cell.top() + 2);
-        dashes += c != image.pixelColor(x, plain.top() + 2) && std::abs(c.red() - c.blue()) < 20 && c.red() > 90;
+        const QColor c = widgetPixel(image, x, cell.top() + 2);
+        dashes += c != widgetPixel(image, x, plain.top() + 2) && std::abs(c.red() - c.blue()) < 20 && c.red() > 90;
     }
     EXPECT_GT(dashes, 15);
     EXPECT_LT(dashes, 45);
@@ -1737,8 +1801,8 @@ TEST_F(DomPulseDock, FlashesPaintInTheirColours) {
     int ink = 0;
     for (int x = cell.left() + 3; x < cell.left() + 30; ++x)
         for (int y = cell.top() + 4; y < cell.bottom() - 4; ++y) {
-            const QColor c = image.pixelColor(x, y);
-            ink += c != image.pixelColor(x, plain.top() + (y - cell.top())) && std::abs(c.red() - c.blue()) < 20;
+            const QColor c = widgetPixel(image, x, y);
+            ink += c != widgetPixel(image, x, plain.top() + (y - cell.top())) && std::abs(c.red() - c.blue()) < 20;
         }
     EXPECT_GT(ink, 8);
 }
@@ -1758,16 +1822,16 @@ TEST_F(DomPulseDock, SizeTextWinsOverPulseMarks) {
     const QRect text = DomBarDelegate::sizeTextRect(opt, model->index(row, DomModel::Ask).data().toString());
     ASSERT_FALSE(text.isEmpty());
     // Above the digits, inside the text box: the dark backing, not the bright segment.
-    EXPECT_EQ(image.pixelColor(text.center().x(), text.top()), DomBarDelegate::textBacking());
+    EXPECT_EQ(widgetPixel(image, text.center().x(), text.top()), DomBarDelegate::textBacking());
     // Beside the box the segment still shows: the mark is kept, only the digits win.
-    const QColor segment = image.pixelColor(text.left() - 5, text.top());
+    const QColor segment = widgetPixel(image, text.left() - 5, text.top());
     EXPECT_NE(segment, DomBarDelegate::textBacking());
     EXPECT_GT(segment.lightness(), 100);
     // An unflashed size of the same column has no backing.
     const QRect plain = DomBarDelegate::sizeTextRect(QStyleOptionViewItem([&] {
         QStyleOptionViewItem o(opt); o.rect = table->visualRect(model->index(rowAt(*model, 2001), DomModel::Ask)); return o; }()),
         model->index(rowAt(*model, 2001), DomModel::Ask).data().toString());
-    EXPECT_NE(image.pixelColor(plain.center().x(), plain.top()), DomBarDelegate::textBacking());
+    EXPECT_NE(widgetPixel(image, plain.center().x(), plain.top()), DomBarDelegate::textBacking());
     const QString directory = qEnvironmentVariable("DOM_LEAN_SHOT_DIR"); // optional diagnostic artifact
     if (!directory.isEmpty()) EXPECT_TRUE(dock.grab().save(directory + "/dom-pulse-synthetic.png"));
 }
@@ -1806,12 +1870,12 @@ TEST_F(DomPulseDock, ExponentTagsRenderEveryGlyph) {
     const QImage image = table->viewport()->grab().toImage();
     const QRect cell = table->visualRect(model->index(row, DomModel::Bid));
     const QRect plain = table->visualRect(model->index(rowAt(*model, 1990), DomModel::Bid));
-    ASSERT_TRUE(image.rect().contains(plain));
+    ASSERT_TRUE(QRectF(QPointF(), image.deviceIndependentSize()).contains(plain));
     const int expected = QFontMetrics(table->font()).horizontalAdvance(model->pulseTag(row, true, false));
     int right = -1;
     for (int x = cell.left() + 3; x < std::min(cell.right(), cell.left() + 3 + expected + 12); ++x)
         for (int y = cell.top() + 4; y < cell.bottom() - 4; ++y)
-            if (image.pixelColor(x, y) != image.pixelColor(x, plain.top() + (y - cell.top()))) right = x;
+            if (widgetPixel(image, x, y) != widgetPixel(image, x, plain.top() + (y - cell.top()))) right = x;
     const int glyph = QFontMetrics(table->font()).horizontalAdvance(QLatin1Char('e'));
     // Inked to within half a glyph of the full text: a dropped character would end a glyph short.
     EXPECT_GT(right - (cell.left() + 3) + 1, expected - glyph / 2);
@@ -2000,7 +2064,7 @@ TEST_F(DomDock, NarrowDockMovesSigmaAndFollowIntoTheMetaMenuAndMarksLeanHidden) 
     EXPECT_TRUE(dock.findChild<QWidget*>("domLeanStrip")->isHidden());
     EXPECT_TRUE(lean->property("hiddenByWidth").toBool());
     EXPECT_TRUE(lean->toolTip().contains("on, hidden at this width")) << lean->toolTip().toStdString();
-    EXPECT_NE(lean->grab().toImage().pixelColor(3, lean->height() / 2), wideOn.pixelColor(3, wideOn.height() / 2));
+    EXPECT_NE(widgetPixel(lean->grab().toImage(), 3, lean->height() / 2), widgetPixel(wideOn, 3, lean->height() / 2));
     // Σ and Follow are in the meta row's menu while narrow.
     auto* menu = dock.findChild<QMenu*>("domGroupingMenu");
     emit menu->aboutToShow();
@@ -2685,7 +2749,7 @@ TEST(DomGroup, HeaderSpreadIsTheNativeSpreadUnderGrouping) {
     model.setGroup(100);
     model.publish(book, {}, true);
     EXPECT_TRUE(model.summary().contains("Bid 200.0 · Ask 200.1 · Bucketed spread 0.1 USD")) << model.summary().toStdString();
-    EXPECT_EQ(model.summary(true), "Spr 0.1");
+    EXPECT_EQ(model.summary(DomModel::Summary::Spread), "Spread 0.1 USD");
     EXPECT_TRUE(model.aggregation(true).startsWith("Rows 10 USD · tick 0.1")) << model.aggregation(true).toStdString();
 }
 
@@ -2972,10 +3036,10 @@ TEST_F(DomDock, CheckedTogglesLookDifferentInTheDarkTheme) {
         button->setChecked(true);
         const QImage on = button->grab().toImage();
         const QPoint corner(3, button->height() / 2); // background beside the text
-        EXPECT_NE(off.pixelColor(corner), on.pixelColor(corner)) << name;
-        EXPECT_EQ(on.pixelColor(corner), theme::sel()) << name;
-        offBorders.push_back(off.pixelColor(button->width() / 2, 0));
-        onFills.push_back(on.pixelColor(corner));
+        EXPECT_NE(widgetPixel(off, corner.x(), corner.y()), widgetPixel(on, corner.x(), corner.y())) << name;
+        EXPECT_EQ(widgetPixel(on, corner.x(), corner.y()), theme::sel()) << name;
+        offBorders.push_back(widgetPixel(off, button->width() / 2, 0));
+        onFills.push_back(widgetPixel(on, corner.x(), corner.y()));
         button->setChecked(was);
     }
     for (size_t i = 1; i < offBorders.size(); ++i) {
@@ -3079,7 +3143,7 @@ TEST_F(DomPulseDock, QuietTooltipsKeepLiveValuesAndDropExplanations) {
     ASSERT_EQ(footer->text(), "Ask pull 0 eat 0 · Bid pull 5 eat 0 · max pull 5 @ 199.9");
     EXPECT_EQ(footer->toolTip(), "Added: asks 0 · bids 0 BTC"); // the footer never shows additions
     EXPECT_TRUE(aggregation->toolTip().isEmpty()) << aggregation->toolTip().toStdString(); // the label says it
-    ASSERT_EQ(summary->text(), "Spr 0.1");
+    ASSERT_EQ(summary->text(), "Spread 0.1 USD");
     EXPECT_EQ(summary->toolTip(), "Bid 200.0 · Ask 200.1 · Bucketed spread 0.1 USD"); // behind the narrow form
     EXPECT_TRUE(table->toolTip().isEmpty()); // "Order book price ladder" repeated the dock
     EXPECT_TRUE(strip->toolTip().isEmpty()) << strip->toolTip().toStdString();

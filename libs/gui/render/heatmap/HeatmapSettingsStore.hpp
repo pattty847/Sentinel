@@ -7,9 +7,11 @@
 #include <optional>
 
 class QThread;
-namespace chart { struct FootprintStep; }
+namespace chart { struct FootprintStep; struct PaneValueRange; }
 
 namespace heatmap {
+// Shared by the settings schema, header and editor. Includes the saved Custom choice.
+const QStringList &paletteNames();
 // The settings/picker ids: Local and UTC first, then every available IANA id.
 QStringList availableTimeZoneIds();
 // Settings change on one thread only (the GUI thread that made the model and
@@ -44,6 +46,12 @@ public:
     explicit HeatmapSettingsStore(QSettings &settings); // isolated store for tests
     HeatmapChartSettings load(const QString &chartId, const ClientHeatmapConfig &defaults) const;
     void save(const QString &chartId, HeatmapChartSettings value);
+    struct HiddenPaneHeights { int cvd = 0, rsi = 0; };
+    HiddenPaneHeights hiddenPaneHeights(const QString &chartId) const;
+    enum class PaneAxis { Rsi, Volume };
+    struct ScaleKey { QString chartId, symbol; qint64 intervalMs; PaneAxis axis; };
+    chart::PaneValueRange loadPaneScale(const ScaleKey &key) const;
+    void savePaneScale(const ScaleKey &key, chart::PaneValueRange range);
     std::optional<int> loadTimeframe(const QString &chartId) const;
     bool saveTimeframe(const QString &chartId, int64_t ms);
     void removeTimeframe(const QString &chartId);

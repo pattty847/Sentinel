@@ -87,7 +87,7 @@ TEST_P(ChartQmlStartup, TooltipsHaveThemeColoursBeforeTheFirstFrame) {
         scene.loadQmlSource();
         ASSERT_TRUE(scene.isValid());
         // The six chart tips and one themed label for each indicator gutter.
-        expectTooltipColours(view->rootObject(), 8, 8, {"cvdValueGutter", "rsiValueGutter"});
+        expectTooltipColours(view->rootObject(), 10, 10, {"cvdValueGutter", "rsiValueGutter", "volumeValueGutter"});
     }
 
     // No show(), render loop or event-loop delay: check initial binding evaluation.

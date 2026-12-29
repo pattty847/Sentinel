@@ -65,19 +65,25 @@ void ChartLookSettings::setCandleStyle(int style) {
     changed(Notice::CandleStyle);
 }
 
+static QColor volumeColor(const std::string& value, const QColor& candle) {
+    return value == "auto" ? candle : QColor(QString::fromStdString(value));
+}
+
 bool ChartLookSettings::updateVolumeAppearance(const heatmap::HeatmapChartSettings& s, const QColor& up, const QColor& down) {
-    const QColor volUp = s.volumeUpColor == "auto" ? up : QColor(QString::fromStdString(s.volumeUpColor));
-    const QColor volDown = s.volumeDownColor == "auto" ? down : QColor(QString::fromStdString(s.volumeDownColor));
+    const QColor volUp = volumeColor(s.volumeUpColor, up);
+    const QColor volDown = volumeColor(s.volumeDownColor, down);
     const double fraction = s.volumeCustomWidth ? s.volumeBodyFraction : s.candleBodyFraction;
     const int cap = s.volumeCustomWidth ? s.volumeMaxBodyPx : s.candleMaxBodyPx;
+    const bool connected = s.volumeConnected && !s.volumeCustomWidth;
     const QString placement = QString::fromStdString(s.volumePlacement);
     if (volumeUpColor_ == volUp && volumeDownColor_ == volDown && volumeBodyFraction_ == fraction &&
-        volumeMaxBodyPx_ == cap && showVolumeBars_ == s.showVolumeBars &&
+        volumeMaxBodyPx_ == cap && volumeConnected_ == connected && showVolumeBars_ == s.showVolumeBars &&
         volumePlacement_ == placement && volumePanePx_ == s.volumePanePx &&
         volumeBandPercent_ == s.volumeBandPercent && volumeOpacity_ == s.volumeOpacity) return false;
     volumeUpColor_ = volUp;
     volumeDownColor_ = volDown;
     volumeBodyFraction_ = fraction;
+    volumeConnected_ = connected;
     volumeMaxBodyPx_ = cap;
     showVolumeBars_ = s.showVolumeBars;
     volumePlacement_ = placement;

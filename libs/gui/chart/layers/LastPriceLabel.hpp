@@ -38,14 +38,14 @@ private:
         QRectF pill;
         QString countdown;
         uint64_t priceRevision = 0;
-        double priceHeight = 0, columnLeft = 0;
+        double priceHeight = 0;
         bool countdownAbove = false;
         float scale = 0, countdownScale = 0;
         bool operator==(const Label&) const = default;
     };
     Label place(const ChartFrame&);
     void formatPrice(double price, double tick);
-    void line(const ChartTextAtlas&, const QString& text, float scale, double left, double centreY);
+    void line(const ChartTextAtlas&, const QString& text, float scale, double centreY);
     PaneRenderSource& panes_;
     bool showPrice_ = false;
     QString countdown_, priceText_;

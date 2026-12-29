@@ -231,10 +231,18 @@ set(WIDGET_SOURCES
     "widgets/OrderBookDock.cpp"
     "widgets/LeanGaugeWidget.cpp"
     "widgets/SecApiClient.cpp"
+    "widgets/SecContact.cpp"
     "widgets/SecFilingDock.cpp"
+    "widgets/SecFinancialData.cpp"
+    "widgets/SecFinancialOverview.cpp"
+    "widgets/SecStatementChart.cpp"
+    "widgets/SecStatementsDialog.cpp"
     "widgets/ServiceLocator.cpp"
     "widgets/StatusBar.cpp"
     "widgets/HeatmapSettingsDialog.cpp"
+    "widgets/ChartSettingsPreviews.cpp"
+    "widgets/ChartSettingsNavigation.cpp"
+    "widgets/HeatmapGradientEditor.cpp"
     "widgets/TpoStyleEditor.cpp"
     "widgets/HeatmapTelemetryDock.cpp"
     "widgets/HeaderStripModel.cpp"
@@ -431,6 +439,7 @@ qt6_add_qml_module(sentinel_gui_lib
         render/ChartPaneItem.hpp
         render/ChartPaneItem.cpp
         chart/shell/PaneLayoutQml.hpp
+        chart/shell/PaneMenu.cpp
         render/TradeBubbleOverlayItem.hpp
         render/TradeBubbleOverlayItem.cpp
         render/CandlestickOverlayItem.hpp
@@ -447,8 +456,10 @@ qt6_add_qml_module(sentinel_gui_lib
         render/HeaderSvgIcon.cpp
     QML_FILES
         qml/CandleReadout.qml
+        qml/LayerReadout.qml
         qml/ChartToolTip.qml
         qml/DepthChartView.qml
+        qml/PaneActions.qml
         qml/DrawingPicker.qml
         qml/StockChartView.qml
         qml/header/ChartHeader.qml
@@ -471,6 +482,9 @@ set(SENTINEL_SVG_FILES
     "${SENTINEL_SVG_DIR}/checkbox_tick.svg"
     "${SENTINEL_SVG_DIR}/menu_check.svg"
     "${SENTINEL_SVG_DIR}/menu_chevron.svg"
+    "${SENTINEL_SVG_DIR}/menu_chevron_off.svg"
+    "${SENTINEL_SVG_DIR}/menu_chevron_on.svg"
+    "${SENTINEL_SVG_DIR}/menu_radio.svg"
     "${SENTINEL_SVG_DIR}/full_screen.svg"
     "${SENTINEL_SVG_DIR}/refresh.svg"
 )
@@ -509,6 +523,9 @@ set_source_files_properties("${SENTINEL_FONT_DIR}/RobotoMono-ExtraLightItalic.tt
 set_source_files_properties("${SENTINEL_FONT_DIR}/RobotoMono-ThinItalic.ttf" PROPERTIES QT_RESOURCE_ALIAS "fonts/RobotoMono/RobotoMono-ThinItalic.ttf")
 
 set_source_files_properties("${SENTINEL_SVG_DIR}/menu_chevron.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_chevron.svg")
+set_source_files_properties("${SENTINEL_SVG_DIR}/menu_chevron_off.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_chevron_off.svg")
+set_source_files_properties("${SENTINEL_SVG_DIR}/menu_chevron_on.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_chevron_on.svg")
+set_source_files_properties("${SENTINEL_SVG_DIR}/menu_radio.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_radio.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/menu_check.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_check.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/chevron_down.svg" PROPERTIES QT_RESOURCE_ALIAS "chevron_down.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/chevron_up.svg" PROPERTIES QT_RESOURCE_ALIAS "chevron_up.svg")

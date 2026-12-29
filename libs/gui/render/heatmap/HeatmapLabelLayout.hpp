@@ -26,8 +26,8 @@
 //   label; when even the Compact form does not fit at the rule's smallest size with its
 //   padding, or the wanted labels of a form need more than maxGlyphs glyphs, that form is
 //   not used, and with no form left the frame draws no label. The decision keeps its
-//   hysteresis across frames; a new symbol, timeframe, tick or currency mode forgets it,
-//   as does reset().
+//   hysteresis across frames. On an exact one-step zoom reversal, retry the last
+//   settled decision at that geometry against today's glyph demand. Never cache amounts.
 // - Placement: centred in the cell horizontally; vertically the digits' ink is centred
 //   on the cell's device-pixel-snapped edges, so a label's baseline moves with its cell
 //   while zooming, never on its own rounding.
@@ -65,6 +65,8 @@ struct LabelStyle {
     std::span<const QRectF> candles; // reject the entire cell, even if the ink would fit
     // One immutable live column on the history grid. Its labels replace that column, including empty rows.
     std::shared_ptr<const LabelCells> book;
+    float opacity = 1;
+    bool zoomTransition = false;
 };
 
 struct LabelLayoutStats {
@@ -81,7 +83,7 @@ struct LabelLayoutStats {
 class HeatmapLabelLayout {
 public:
     static constexpr size_t kMaxGlyphs = kLabelMaxGlyphs;
-    static constexpr QRgb kLightText = 0xF0FFFFFFu, kDarkText = 0xF00A0A10u;
+    static constexpr QRgb kLightText = 0xFFFFFFFFu, kDarkText = 0xFF000000u;
     HeatmapLabelLayout();
 
     // Clears `out` and fills it with this frame's glyphs. `out` keeps its capacity
@@ -149,12 +151,12 @@ private:
     double minScale_ = 0;                // the rule's smallest size per atlas px
     double dpr_ = 1;                     // this frame's device pixel ratio
     CodeWindow window_;                  // this frame's colour window (the labels' tick)
-    chart::ChartTextFit fit_;
+    chart::ChartTextFit fit_, settled_, prior_;
     struct Scope { // what the decision belongs to: symbol, timeframe, tick, currency mode
         std::string asset;
         int64_t tfMs = 0, tickUnits = 0;
         double priceScale = 0;
-        bool usd = true;
+        bool usd = true, currencySymbol = false;
     } scope_;
     LabelLayoutStats stats_;
 };

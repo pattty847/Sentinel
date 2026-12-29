@@ -94,7 +94,6 @@ LastPriceLabel::Label LastPriceLabel::place(const ChartFrame& frame) {
     if (!rows.height) return {};
     out.countdownAbove = rows.countdownAbove;
     const double right = bounds.width() + frame.context.rightGutterPx + column - 1;
-    out.columnLeft = snap(right - inner);
     out.pill = QRectF(QPointF(snap(right - width), snap(rows.top)), QPointF(snap(right), snap(rows.top + rows.height)));
     return out;
 }
@@ -115,11 +114,11 @@ void LastPriceLabel::updateNodes(const ChartFrame&, LayerNodeContext& context) {
     if (!drawn_.pill.isEmpty()) {
         const double half = drawn_.priceHeight / 2;
         if (half > 0)
-            line(context.atlas, priceText_, drawn_.scale, drawn_.pill.left(),
+            line(context.atlas, priceText_, drawn_.scale,
                  drawn_.countdownAbove ? drawn_.pill.bottom() - half : drawn_.pill.top() + half);
         const double offset = half > 0 ? (drawn_.countdownAbove ? kPadY : -kPadY) / 2 : 0;
         if (!drawn_.countdown.isEmpty())
-            line(context.atlas, drawn_.countdown, drawn_.countdownScale, drawn_.columnLeft,
+            line(context.atlas, drawn_.countdown, drawn_.countdownScale,
                  countdownRow().center().y() + offset);
     }
     text_.beginFrame(root_, context.window, context.atlas);
@@ -135,8 +134,8 @@ void LastPriceLabel::updateNodes(const ChartFrame&, LayerNodeContext& context) {
     back_->markDirty(QSGNode::DirtyGeometry);
 }
 
-// The pen starts at one x whatever the first digit's ink, so a running second moves nothing.
-void LastPriceLabel::line(const ChartTextAtlas& atlas, const QString& text, float scale, double left, double centreY) {
+// Align the last digit's advance, so a running second cannot move the decimal.
+void LastPriceLabel::line(const ChartTextAtlas& atlas, const QString& text, float scale, double centreY) {
     ChartTextRun run;
     run.text = text;
     run.color = theme::bg0();
@@ -145,7 +144,8 @@ void LastPriceLabel::line(const ChartTextAtlas& atlas, const QString& text, floa
     run.vAlign = ChartTextRun::VerticalAlign::Center;
     run.useStableMetrics = true;
     run.pixelSnap = true;
-    run.anchor = {left + kPadX + atlas.glyph(text.front()).bounds.left() * scale, centreY};
+    const double left = drawn_.pill.right() - kPadX - text.size() * atlas.glyph(u'0').advance * scale;
+    run.anchor = {left + atlas.glyph(text.front()).bounds.left() * scale, centreY};
     ChartTextLayout::appendRun(atlas, run, glyphs_);
 }
 } // namespace chart

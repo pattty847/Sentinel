@@ -47,6 +47,7 @@ QtObject {
     readonly property var icons: ({
         "search": "M11.5 6.5 A5 5 0 1 1 1.5 6.5 A5 5 0 1 1 11.5 6.5 M10.2 10.2 L14.5 14.5",
         "chevron": "M4.5 6.5 L8.5 10.5 L12.5 6.5",
+        "chevronUp": "M4.5 10.5 L8.5 6.5 L12.5 10.5",
         "layouts": "M1.5 2.5 H14.5 V13.5 H1.5 Z M1.5 6.5 H14.5 M6.5 6.5 V13.5",
         "camera": "M1.5 4.5 H4.5 L5.5 2.5 H10.5 L11.5 4.5 H14.5 V13.5 H1.5 Z M6.5 7.5 H9.5 V10.5 H6.5 Z",
         "fullscreen": "M2.5 6 V2.5 H6 M10 2.5 H13.5 V6 M13.5 10 V13.5 H10 M6 13.5 H2.5 V10",

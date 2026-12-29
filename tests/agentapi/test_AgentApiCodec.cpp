@@ -399,10 +399,19 @@ TEST(AgentApiCodec, QueryValidation) {
     EXPECT_EQ(screenshot.screenshotTarget, "heatmap");
     EXPECT_EQ(validateQuery({"GET", "/api/v1/screenshot", "name=../outside"}).status, 422);
     EXPECT_EQ(validateQuery({"GET", "/api/v1/screenshot", "target=unknown"}).status, 422);
-    for (const char *target : {"settings", "settings:Look", "settings:Budgets", "telemetry", "toolbar", "chartmenu",
+    for (const char *target : {"settings", "settings:Look", "settings:Budgets", "settings:Debug", "settings:Live",
+                               "settings:Chart", "settings:Candles", "settings:Volume", "settings:Heatmap",
+                               "settings:Footprint", "settings:Order Flow", "settings:Trades", "settings:TPO",
+                               "settings:Tick", "settings:Advanced", "telemetry", "toolbar", "chartmenu",
                                "orderBook", "watchlist", "stockChart", "paperTrading", "sec",
                                "copenet", "statusBar", "window"})
         EXPECT_EQ(validateQuery({"GET", "/api/v1/screenshot", QString("target=") + target}).status, 200) << target;
+    RequestParser parser;
+    const auto encoded = parser.feed(request("/api/v1/screenshot?target=settings%3AOrder%20Flow"));
+    ASSERT_EQ(encoded.kind, ParseResult::Kind::Complete);
+    const auto section = validateQuery(encoded.request);
+    ASSERT_EQ(section.status, 200);
+    EXPECT_EQ(section.screenshotTarget, "settings:Order Flow");
     EXPECT_EQ(validateQuery({"GET", "/api/v1/screenshot", "target=lab"}).status, 422);
     EXPECT_EQ(validateQuery({"GET", "/api/v1/screenshot", "target=aiCommentary"}).status, 422);
     EXPECT_EQ(validateQuery({"GET", "/api/v1/screenshot", "target=screener"}).status, 422);
@@ -561,7 +570,7 @@ TEST(AgentApiHeatmap, NewRoutesAndStrictInputKinds) {
     EXPECT_EQ(validateQuery({"GET", "/api/v1/heatmap/state", "symbol=ETH-USD", {}}, "BTC-USD").status, 409);
     EXPECT_EQ(validateQuery({"GET", "/api/v1/heatmap/state", "bad=1", {}}, "BTC-USD").status, 400);
     for (const char *kind : {"wheel", "dragStart", "dragMove", "dragEnd", "click", "doubleClick"}) {
-        for (const char *target : {"chart", "priceAxis", "timeAxis", "volume", "cvd", "footer", "header"}) {
+        for (const char *target : {"chart", "priceAxis", "timeAxis", "volume", "cvd", "rsi", "footer", "header"}) {
             QJsonObject body{{"kind", kind}, {"target", target}, {"x", 10.5}, {"y", 20}, {"modifiers", QJsonArray{"shift", "alt"}}};
             if (QString(kind) == "wheel") body["deltaY"] = -120;
             const auto out = validateControl({"POST", "/api/v1/input", {}, QJsonDocument(body).toJson()}, {});
@@ -805,8 +814,8 @@ TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem)
              "tradeMinNotional", "bubblePlacement", "bubblesOverFootprint", "paperPositionStyle", "timeZoneId", "showLabels", "labelCurrency", "labelCurrencySymbol",
              "textMinPx", "textMaxPx", "textPadPx", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
              "candleWickWidth", "candleBodyFraction", "candleMaxBodyPx", "showVolumeBars", "volumeBandPercent", "volumeOpacity",
-             "volumePlacement", "volumePanePx", "volumeUpColor", "volumeDownColor", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx",
-             "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "footprintFill", "footprintIntensity", "footprintCandle",
+             "volumePlacement", "volumePanePx", "volumeUpColor", "volumeDownColor", "volumeConnected", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx",
+             "flowFooter", "footerMode", "paneOrder", "rsiStripPx", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "footprintFill", "footprintIntensity", "footprintCandle",
              "footprintDustNotional", "footprintNumbers", "extendHeatmap", "showLadder", "ladderWidthPx", "showWallRadar", "wallMultiple",
              "candleStyle"})
         EXPECT_TRUE(settings.contains(key)) << key;
@@ -953,11 +962,15 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"volumeBandPercent", 30, [](S& s) { s.volumeBandPercent = 30; }},
         {"volumeUpColor", "#123456", [](S& s) { s.volumeUpColor = "#123456"; }},
         {"volumeDownColor", "#abcdef", [](S& s) { s.volumeDownColor = "#abcdef"; }},
+        {"volumeConnected", false, [](S& s) { s.volumeConnected = false; }},
         {"volumeCustomWidth", true, [](S& s) { s.volumeCustomWidth = true; }},
         {"volumeBodyFraction", 0.6, [](S& s) { s.volumeBodyFraction = 0.6; }},
         {"volumeMaxBodyPx", 84, [](S& s) { s.volumeMaxBodyPx = 84; }},
         {"volumeOpacity", 0.8, [](S& s) { s.volumeOpacity = 0.8; }},
         {"flowFooter", true, [](S& s) { s.flowFooter = true; }},
+        {"footerMode", "adaptive", [](S& s) { s.footerMode = "adaptive"; }},
+        {"paneOrder", "rsi,volume,cvd", [](S& s) { s.paneOrder = "rsi,volume,cvd"; }},
+        {"rsiStripPx", 84, [](S& s) { s.rsiStripPx = 84; }},
         {"cvdStripPx", 96, [](S& s) { s.cvdStripPx = 96; }},
         {"cvdReset", "week", [](S& s) { s.cvdReset = "week"; }},
         {"cvdStyle", "area", [](S& s) { s.cvdStyle = "area"; }},

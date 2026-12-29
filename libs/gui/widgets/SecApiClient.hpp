@@ -7,13 +7,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include "ResearchProcess.hpp"
+#include "SecFinancialData.hpp"
 #include <QDateTime>
 #include <optional>
 
-/**
- * Direct Python SEC API client that runs helper scripts via subprocess.
- * Replaces the microservice approach with direct subprocess calls to scripts/sec_fetch_*.py.
- */
+// Request identity, validation and decoding for the dock and stock-chart overlay.
 class SecApiClient : public QObject {
     Q_OBJECT
 
@@ -36,14 +34,9 @@ public:
         std::optional<double> price;
     };
 
-    struct FinancialMetric {
-        QString name;
-        QString value;
-        QString unit;
-        QString cadence, period, date;
-    };
-
-    bool isReady() const { return true; }
+    bool isReady() const;
+    QString diagnostics() const { return m_diagnostics; }
+    bool pending() const { return m_pending; }
     void cancel();
     QString requestedTicker() const { return m_ticker; }
     QDateTime retrievedAt() const { return m_retrievedAt; }
@@ -59,22 +52,22 @@ signals:
     void filingsReady(const QList<Filing>& filings);
     void transactionsReady(const QList<Transaction>& transactions);
     void insiderSignalsReady(const QJsonObject& payload);
-    void financialsReady(const QList<FinancialMetric>& metrics);
+    void financialsReady(const secFinancials::Report& report);
     void apiError(const QString& error);
     void statusUpdate(const QString& message);
 
 private:
     void runSecScript(const QString& scriptName, const QStringList& args, const QString& operation);
-    QString getScriptsPath() const;
-    void parseFilingsData(const QString& jsonStr);
-    void parseTransactionsData(const QString& jsonStr);
-    void parseInsiderSignalsData(const QString& jsonStr);
-    void parseFinancialsData(const QString& jsonStr);
-
-    void acceptResult(quint64 request, const QByteArray& output, const QString& error);
+    void parseFilingsData(const QJsonObject& page);
+    void parseTransactionsData(const QJsonArray& array);
+    void parseInsiderSignalsData(const QJsonObject& signalsData);
+    void parseFinancialsData(const QJsonObject& obj);
+    void fail(const QString& summary, const QString& details = {});
+    void acceptResult(quint64 request, const QByteArray& output, const QString& error, const QString& diagnostics);
     QPointer<ResearchProcess> m_runner;
     quint64 m_request = 0;
     bool m_pending = false;
-    QString m_currentOperation, m_ticker;
+    QString m_currentOperation, m_ticker, m_report;
+    QString m_diagnostics, m_userAgent;
     QDateTime m_retrievedAt;
 };

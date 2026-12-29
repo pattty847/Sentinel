@@ -9,6 +9,7 @@
 #include "drawing/Ruler.hpp"
 #include "chart/shell/CandleBufferSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
+#include "chart/layers/PaneFurniture.hpp"
 #include "chart/layers/RsiLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
 #include "chart/core/PublishedFrame.hpp"
@@ -1130,6 +1131,7 @@ TEST(HeatmapLayer, AfterRenderingWithoutHostCallbacksConsumesFrameRequest) {
 
 // Flow-backed footprint cells: independent of the ladder cases above.
 #include "chart/feeds/FlowFeed.hpp"
+#include "chart/feeds/FootprintColumns.hpp"
 #include "chart/layers/FootprintCellsLayer.hpp"
 #include "chart/core/FlowInk.hpp"
 #include "chart/shell/LayerVisibility.hpp"
@@ -1375,6 +1377,41 @@ FlowSeriesBuffer::Series lockableSeries(double nativeTick = 1) {
     bar.baseVolume = bar.sellVol + bar.buyVol;
     return series;
 }
+TEST(FootprintFixed, ManualMenuOnlyOffersWholeVisibleTradeIntervals) {
+    using Step = chart::FootprintStep;
+    using namespace chart::footprint;
+    auto frame = footprintFrame();
+    auto series = lockableSeries();
+    auto &first = series.bars[0].bar;
+    first.nativeTick = .1;
+    first.priceScale = 100;
+    auto &second = series.bars[1000].bar;
+    second = first;
+    second.startMs = 1000;
+    second.nativeTick = .25;
+    second.priceScale = 1000;
+    frame.raster = chart_raster::computeRaster({0, 2000, 0, 40, {}, 1000, 2, 300, 119, 1.25}, {});
+    const auto grid = manualGrid(series, frame);
+    ASSERT_EQ(grid.minimum, (Step{1, 2}));
+    const auto choices = manualSteps(grid, {7, 2});
+    ASSERT_GE(choices.size(), 3u);
+    EXPECT_EQ(choices.front(), grid.minimum);
+    EXPECT_EQ(choices[1], (Step{1, 1}));
+    EXPECT_NE(std::find(choices.begin(), choices.end(), (Step{7, 2})), choices.end());
+    for (const auto price : choices) {
+        EXPECT_TRUE(price.multipleOf({1, 10}));
+        EXPECT_TRUE(price.multipleOf({1, 4}));
+    }
+    second.buyVol += 1;
+    EXPECT_TRUE(manualSteps(manualGrid(series, frame), {1, 1}).empty());
+    frame.viewportValid = true;
+    frame.viewportTimeStart = 0;
+    frame.viewportTimeEnd = 1000;
+    EXPECT_EQ(manualGrid(series, frame).minimum, (Step{1, 10})) << "bad overscan must not disable visible prices";
+    EXPECT_EQ((Step{INT64_MAX, 1}.commonMultiple({2, 1})), Step{});
+    EXPECT_TRUE(manualSteps({Step{INT64_MAX, 1}, 100}, {}).empty());
+}
+
 TEST(FootprintFixed, MixedWholeNativeBinsStayOnTenWhateverTheCameraTick) {
     auto frame = footprintFrame();
     auto series = lockableSeries();
@@ -2991,7 +3028,7 @@ TEST(FootprintFixed, MovingAPausedWindowKeepsANeutralCueUntilRowsAreReplaced) {
         publish();
         ASSERT_EQ(layer.pauseIssue(frame), Issue::Capacity);
         const auto full = message();
-        ASSERT_TRUE(full.contains("Toomanyrows.Zoominorunlockrows"));
+        ASSERT_TRUE(full.contains("Toomanyrows.ZoominoruseAdaptive"));
         const auto compact = [&](int width, int height, const QString& expected) {
             const auto bounds = frame.context.surfaceBounds;
             frame.context.surfaceBounds = {0, 0, double(width), double(height)};
@@ -3009,7 +3046,7 @@ TEST(FootprintFixed, MovingAPausedWindowKeepsANeutralCueUntilRowsAreReplaced) {
             cam.drawnStartMs += ms; cam.drawnEndMs += ms;
             draw();
             EXPECT_EQ(layer.pauseIssue(frame), Issue::Loading);
-            EXPECT_EQ(message(), "Footprintpaused.Checkingrows.Unlockrows");
+            EXPECT_EQ(message(), "Footprintpaused.Checkingrows.UseAdaptive");
             EXPECT_FALSE(layer.drawing());
             EXPECT_EQ(look.coverage.barCount, 0);
             EXPECT_TRUE(layer.cards().empty());
@@ -3023,8 +3060,8 @@ TEST(FootprintFixed, MovingAPausedWindowKeepsANeutralCueUntilRowsAreReplaced) {
             EXPECT_FALSE(static_cast<QSGSimpleRectNode*>(root->firstChild())->rect().isEmpty());
         };
         for (int i = 0; i < 20; ++i) move(1500);
-        compact(260, 36, QStringLiteral("Rowspaused.Unlockrows"));
-        compact(128, 56, QStringLiteral("RowspausedUnlockrows"));
+        compact(260, 36, QStringLiteral("Rowspaused.UseAdaptive"));
+        compact(128, 56, QStringLiteral("RowspausedUseAdaptive"));
         compact(128, 36, QStringLiteral("Rowspaused"));
         for (int i = 0; i < 6; ++i) {
             move(1000);
@@ -3873,6 +3910,40 @@ protected:
         }
     }
 };
+TEST_F(EmptyFlowPane, VolumeAxisStaysInsideItsGutterAndNeverLeavesStaleLabels) {
+    chart::PaneFurniture labels;
+    std::unique_ptr<QSGNode> root(text.createRoot());
+    const auto draw = [&](double height, double width, double peak) {
+        const QRectF strip{0, 0, 400, height}, gutter{400, 0, width, height};
+        text.beginFrame(root.get(), nullptr, atlas);
+        labels.volumeLabels(strip, gutter, {{0, peak}, 1, height}, text, atlas);
+        text.endFrame();
+        EXPECT_EQ(text.submittedGlyphs(), labels.glyphs().size());
+        for (const auto& glyph : labels.glyphs()) EXPECT_TRUE(gutter.contains(glyph.rect));
+    };
+    for (double height : {24., 64., 120., 400.}) {
+        for (double peak : {.45, 4., 1700., 2350000.}) {
+            SCOPED_TRACE(::testing::Message() << "height=" << height << " peak=" << peak);
+            draw(height, 74, peak);
+            EXPECT_FALSE(labels.glyphs().empty());
+        }
+    }
+    // At this height the 0 and 100 labels would straddle the pane edges.
+    // There is room for three full labels on their actual value rows.
+    draw(84, 74, 105);
+    ASSERT_NO_FATAL_FAILURE(expectLabels(labels.glyphs(), "255075", {400, 0, 74, 84}, QColor(0xab, 0xb7, 0xc7)));
+    const chart::PaneValueMap scale{{0, 105}, 1, 84};
+    for (size_t i = 0; i < 3; ++i) {
+        const auto row = labels.glyphs()[i * 2].rect.united(labels.glyphs()[i * 2 + 1].rect);
+        EXPECT_NEAR(row.center().y(), scale.y((i + 1) * 25), .01);
+    }
+    draw(64, 74, 0);
+    EXPECT_TRUE(labels.glyphs().empty());
+    draw(64, 0, 4);
+    EXPECT_TRUE(labels.glyphs().empty());
+    draw(8, 74, 4);
+    EXPECT_TRUE(labels.glyphs().empty());
+}
 TEST_F(EmptyFlowPane, CvdKeepsChromeWhileWaitingForData) {
     chart::CvdLayer layer;
     layer.presentation().stripPx = 96;
@@ -5747,6 +5818,19 @@ TEST(CrosshairLayer, DashedGuidesAndThePriceBadgeSitOnThePointersPixelInTheDrawn
     EXPECT_DOUBLE_EQ(time.x, 30.5);
     EXPECT_DOUBLE_EQ(time.timeMs, 1.7e12 + 3050);
     EXPECT_EQ(time.timeframeMs, 1000);
+}
+
+TEST(CrosshairLayer, PriceBadgeSharesTheRightEdgeAcrossDigitCounts) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    h.panes.timeText->setPriceColumn(75);
+    for (double y : {9.2, 41.2, 63.2}) {
+        h.layer.setPointer({true, 30.5, y});
+        h.draw(crosshairFrame());
+        const QRectF pill = h.layer.priceBadge().pill();
+        EXPECT_FALSE(pill.isEmpty());
+        EXPECT_NEAR(pill.right(), 174, 0.5);
+    }
 }
 
 // Tick candles: positions count executions, so the time comes from the candle under the

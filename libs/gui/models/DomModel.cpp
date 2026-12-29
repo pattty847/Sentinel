@@ -765,7 +765,7 @@ QString DomModel::executionSummary() const
         .arg(m_ahead).arg(DomTradeWindow::SkewMs / 1000);
     return text;
 }
-QString DomModel::summary(bool compact) const
+QString DomModel::summary(Summary format) const
 {
     if (!m_aggregationIssue.isEmpty()) return {};
     // The native top, whatever the row grouping.
@@ -779,7 +779,8 @@ QString DomModel::summary(bool compact) const
         spread = ticks == 0 ? QLatin1Char('<') + shownPrice(m_nativeTick, m_nativeTick)
                             : shownPrice(double(ticks) * m_nativeTick, m_nativeTick);
     }
-    if (compact) return QString("Spr %1").arg(spread);
+    if (format == Summary::Short) return QStringLiteral("Spr %1").arg(spread);
+    if (format == Summary::Spread) return QStringLiteral("Spread %1 %2").arg(spread, quoteUnit());
     return QStringLiteral("Bid %1 · Ask %2 · Bucketed spread %3 %4").arg(bid, ask, spread, quoteUnit());
 }
 

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <functional>
 #include <QObject>
+#include <QPointer>
 #include <QPointF>
 #include <QJsonObject>
 #include <string_view>
@@ -19,10 +20,11 @@ class LayerVisibility : public QObject {
     // Local to this chart session. Label toggles never request market data.
     Q_PROPERTY(bool lastPrice READ lastPrice WRITE setLastPrice NOTIFY axisLabelsChanged)
     Q_PROPERTY(bool barCountdown READ barCountdown WRITE setBarCountdown NOTIFY axisLabelsChanged)
-    // "adaptive": thinned text columns. "exact": every bucket is a cell, with a readout row. Lives for the session only.
-    Q_PROPERTY(QString footerMode READ footerMode WRITE setFooterMode NOTIFY layerVisibilityChanged)
-    // The RSI pane's height; 0 is off. Lives for the session only.
-    Q_PROPERTY(int rsiStripPx READ rsiStripPx WRITE setRsiStripPx NOTIFY layerVisibilityChanged)
+    // "adaptive": thinned text columns. "exact": every bucket is a cell, with a readout row.
+    Q_PROPERTY(QString footerMode READ footerMode WRITE writeFooterMode NOTIFY layerVisibilityChanged)
+    Q_PROPERTY(int rsiStripPx READ rsiStripPx WRITE writeRsiStripPx NOTIFY layerVisibilityChanged)
+    Q_PROPERTY(QString paneOrder READ paneOrder NOTIFY paneOrderChanged)
+    Q_PROPERTY(QObject* paneModel READ paneModel NOTIFY paneModelChanged)
     Q_PROPERTY(int primaryField READ primaryField NOTIFY primaryFieldChanged)
     Q_PROPERTY(bool heatmapLayerEnabled READ heatmapEnabled NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool footprintLayerEnabled READ footprintEnabled NOTIFY layerVisibilityChanged)
@@ -47,6 +49,22 @@ public:
     std::function<void()> requestUpdate;
 
     bool supportsFlowPanes() const { return !candlesOnly_; }
+    QObject* paneModel() const { return paneModel_; }
+    void setPaneModel(QObject* model) {
+        if (paneModel_ == model) return;
+        paneModel_ = model;
+        emit paneModelChanged();
+    }
+    QString paneOrder() const { return order_; }
+    void setPaneOrder(const QString& order) {
+        if (order_ == order) return;
+        order_ = order;
+        emit paneOrderChanged();
+    }
+    void rememberHeights(int cvd, int rsi) {
+        lastCvdHeight_ = cvd > 0 ? cvd : 130;
+        lastRsiHeight_ = rsi > 0 ? rsi : 120;
+    }
     bool flowFooter() const { return !candlesOnly_ && flowFooter_; }
     void setFlowFooter(bool enabled) {
         if (flowFooter_ == enabled) return;
@@ -56,7 +74,7 @@ public:
     }
     void writeFlowFooter(bool enabled) {
         setFlowFooter(enabled);
-        emit footprintSettingsRequested({{"flowFooter", enabled}});
+        emit indicatorSettingsRequested({{"flowFooter", enabled}});
     }
     bool footerCells() const { return footerCells_; }
     QString footerMode() const { return footerCells_ ? QStringLiteral("exact") : QStringLiteral("adaptive"); }
@@ -64,6 +82,10 @@ public:
         if ((mode != "exact" && mode != "adaptive") || mode == footerMode()) return;
         footerCells_ = mode == "exact";
         changed("footerMode", footerCells_);
+    }
+    void writeFooterMode(const QString& mode) {
+        setFooterMode(mode);
+        if (footerMode() == mode) emit indicatorSettingsRequested({{"footerMode", mode}});
     }
     int cvdStripPx() const { return candlesOnly_ ? 0 : cvdStrip_; }
     CvdReset cvdResetRule() const { return cvdReset_; }
@@ -90,7 +112,11 @@ public:
         rsiStrip_ = px; changed("rsiStripPx", px > 0);
     }
     void showCvd(bool show) { writeCvdStripPx(show ? lastCvdHeight_ : 0); }
-    void showRsi(bool show) { setRsiStripPx(show ? lastRsiHeight_ : 0); }
+    void showRsi(bool show) { writeRsiStripPx(show ? lastRsiHeight_ : 0); }
+    void writeRsiStripPx(int px) {
+        setRsiStripPx(px);
+        emit indicatorSettingsRequested({{"rsiStripPx", rsiStrip_}});
+    }
     void setCvdReset(const QString& value) {
         if (value != "visible" && value != "day" && value != "week" && value != "session") return;
         const auto reset = value == "visible" ? CvdReset::Visible :
@@ -116,19 +142,19 @@ public:
     }
     void writeCvdStripPx(int px) {
         setCvdStripPx(px);
-        emit footprintSettingsRequested({{"cvdStripPx", cvdStrip_}});
+        emit indicatorSettingsRequested({{"cvdStripPx", cvdStrip_}});
     }
     void writeCvdReset(const QString& value) {
         setCvdReset(value);
-        if (cvdReset() == value) emit footprintSettingsRequested({{"cvdReset", value}});
+        if (cvdReset() == value) emit indicatorSettingsRequested({{"cvdReset", value}});
     }
     void writeCvdStyle(const QString& value) {
         setCvdStyle(value);
-        if (cvdStyle() == value) emit footprintSettingsRequested({{"cvdStyle", value}});
+        if (cvdStyle() == value) emit indicatorSettingsRequested({{"cvdStyle", value}});
     }
     void writeCvdFillAnchor(const QString& value) {
         setCvdFillAnchor(value);
-        if (cvdFillAnchor_ == value) emit footprintSettingsRequested({{"cvdFillAnchor", value}});
+        if (cvdFillAnchor_ == value) emit indicatorSettingsRequested({{"cvdFillAnchor", value}});
     }
     void setCandlesOnly(bool value) {
         if (candlesOnly_ == value) return;
@@ -184,24 +210,24 @@ public:
     }
     void writeFootprintDustNotional(double value) {
         setFootprintDustNotional(value);
-        if (value == footprintDust_) emit footprintSettingsRequested({{"footprintDustNotional", value}});
+        if (value == footprintDust_) emit indicatorSettingsRequested({{"footprintDustNotional", value}});
     }
     void setFootprintNumbers(bool value) { setFootprintOption(footprintNumbers_, value, "footprintNumbers"); }
     void writeFootprintFill(const QString& value) {
         setFootprintFill(value);
-        if (value == footprintFill()) emit footprintSettingsRequested({{"footprintFill", value}});
+        if (value == footprintFill()) emit indicatorSettingsRequested({{"footprintFill", value}});
     }
     void writeFootprintIntensity(const QString& value) {
         setFootprintIntensity(value);
-        if (value == footprintIntensity()) emit footprintSettingsRequested({{"footprintIntensity", value}});
+        if (value == footprintIntensity()) emit indicatorSettingsRequested({{"footprintIntensity", value}});
     }
     void writeFootprintCandle(const QString& value) {
         setFootprintCandle(value);
-        if (value == footprintCandle()) emit footprintSettingsRequested({{"footprintCandle", value}});
+        if (value == footprintCandle()) emit indicatorSettingsRequested({{"footprintCandle", value}});
     }
     void writeFootprintNumbers(bool value) {
         setFootprintNumbers(value);
-        emit footprintSettingsRequested({{"footprintNumbers", value}});
+        emit indicatorSettingsRequested({{"footprintNumbers", value}});
     }
     Q_INVOKABLE void openPriceAxisMenu(QPointF global);
     bool lastPrice() const { return lastPrice_; }
@@ -288,9 +314,12 @@ public:
         changed("footprint", enabled);
     }
 signals:
+    void paneModelChanged();
+    void paneOrderChanged();
+    void paneSettingsRequested(const QString& section);
     void cvdHistoryChanged();
     void footprintSnapshotPosted();
-    void footprintSettingsRequested(const QJsonObject& patch);
+    void indicatorSettingsRequested(const QJsonObject& patch);
     void primaryFieldChanged();
     void layerVisibilityChanged();
     void axisLabelsChanged();
@@ -301,6 +330,8 @@ private:
         changed(name, value);
     }
     bool flowFooter_ = false, footerCells_ = true;
+    QPointer<QObject> paneModel_;
+    QString order_ = QStringLiteral("volume,cvd,rsi");
     bool lastPrice_ = true, barCountdown_ = false;
     int cvdStrip_ = 0, rsiStrip_ = 0;
     int lastCvdHeight_ = 130, lastRsiHeight_ = 120; // retain an explicit resize across hide/show

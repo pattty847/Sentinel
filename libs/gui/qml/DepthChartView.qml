@@ -12,9 +12,9 @@ Rectangle {
     property string symbol: "BTC-USD"
     onSymbolChanged: {
         paneLayout.cancelResize()
+        paneLayout.restore()
         chartHeader.cancelInterval()
         cvdPane.resetValueScale() // another market's volumes
-        rsiPane.resetValueScale()
     }
     property bool stressTestMode: false
     property var chartModeController: null
@@ -106,6 +106,16 @@ Rectangle {
             upColor: unifiedGridRenderer.candles.candleUpColor
             downColor: unifiedGridRenderer.candles.candleDownColor
         }
+        LayerReadout {
+            objectName: "layerReadout"
+            z: 31
+            model: root.headerModel
+            plotWidth: unifiedGridRenderer.width
+            x: plotWidth - width
+            y: x < candleReadout.width + pad ? candleReadout.height : 0
+            height: Math.min(implicitHeight, Math.max(0, unifiedGridRenderer.height - y))
+            color: candleReadout.color
+        }
         Binding {
             target: unifiedGridRenderer.view.readout
             property: "active"
@@ -153,19 +163,25 @@ Rectangle {
             objectName: "volumeLegend"
             readonly property bool barsVisible: unifiedGridRenderer.candles.showVolumeBars
             readonly property bool expanded: legendHover.hovered || activeFocus || hit.pressed
-            x: 6
-            y: paneLayout.priceHeight - height - 5
+            readonly property bool inPane: volumePane.visible && volumePane.height >= 32
+            readonly property int gearWidth: expanded && (barsVisible || unifiedGridRenderer.width >= 96) ? 22 : 0
+            readonly property real labelRoom: unifiedGridRenderer.width - x - 14 - gearWidth - (inPane ? 76 : 0)
+            readonly property var tip: visible && hit.containsMouse && !hit.pressed ? hit : null
+            x: inPane ? 0 : 6
+            y: inPane ? volumePane.y + 4 : paneLayout.priceHeight - height - 5
             z: 28
-            width: expanded ? 56 : 34
+            width: Math.max(34, Math.ceil(volumeText.width) + 14) + gearWidth
             height: 24
             visible: !root.executionAxis && root.headerModel !== null && unifiedGridRenderer.width >= 68 && y >= 32
+                     && (!paneLayout.maximized || inPane || unifiedGridRenderer.candles.volumePlacement === "overlay")
             activeFocusOnTab: true
             radius: HeaderTokens.radius
-            color: hit.pressed ? HeaderTokens.press : expanded ? HeaderTokens.hover : "#bc0f1114"
-            border.color: activeFocus ? HeaderTokens.accent : "transparent"
+            color: hit.pressed ? HeaderTokens.press : expanded ? HeaderTokens.hover
+                  : barsVisible ? "#bc0f1114" : HeaderTokens.bg2
+            border.color: activeFocus ? HeaderTokens.accent : barsVisible ? "transparent" : HeaderTokens.stripEdge
             Accessible.role: Accessible.Button
             Accessible.name: "Volume settings"
-            Accessible.description: barsVisible ? "Volume bars visible" : "Volume bars hidden"
+            Accessible.description: hit.help
             Accessible.onPressAction: openSettings(true)
             function openSettings(keyboard) {
                 if (keyboard) forceActiveFocus()
@@ -182,25 +198,32 @@ Rectangle {
                 }
             }
             Text {
+                id: volumeText
                 objectName: "volumeLegendLabel"
                 x: 7
                 anchors.verticalCenter: parent.verticalCenter
-                text: "Vol"
+                text: !volumeLegend.barsVisible ? "Vol off" : volumeLegend.inPane && unifiedGridRenderer.width >= 280
+                    ? "Vol" + (volumePane.volumeUnit ? " · " + volumePane.volumeUnit : "")
+                      + (volumePane.valueAutomatic ? "" : " · held") : "Vol"
+                textFormat: Text.PlainText
+                width: Math.min(implicitWidth, Math.max(24, volumeLegend.labelRoom))
+                elide: Text.ElideRight
                 font.family: HeaderTokens.family
-                font.pixelSize: 12
-                font.strikeout: !volumeLegend.barsVisible
+                font.pixelSize: !volumeLegend.barsVisible && unifiedGridRenderer.width < 96 ? 11 : 12
                 color: volumeLegend.barsVisible ? HeaderTokens.text : HeaderTokens.text3
             }
             HIcon {
                 anchors.verticalCenter: parent.verticalCenter
-                x: 34
-                visible: volumeLegend.expanded
+                x: parent.width - 22
+                visible: volumeLegend.gearWidth > 0
                 name: "gear"
                 color: HeaderTokens.text
             }
             HoverHandler { id: legendHover }
             MouseArea {
                 id: hit
+                readonly property string help: volumeLegend.barsVisible ? "Open Volume settings"
+                    : "Volume is off. Open Volume settings to show bars."
                 anchors.fill: parent
                 hoverEnabled: true
                 preventStealing: true
@@ -211,6 +234,8 @@ Rectangle {
 
         PaneLayoutQml {
             id: paneLayout
+            objectName: "paneLayout"
+            order: unifiedGridRenderer.layers.paneOrder
             availableWidth: unifiedGridRenderer.width
             availableHeight: chartArea.height - timeAxisChrome.height
             volumeHeight: !root.executionAxis && unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "pane"
@@ -219,9 +244,11 @@ Rectangle {
             rsiHeight: root.candlesOnly ? 0 : unifiedGridRenderer.layers.rsiStripPx
             footerEnabled: !root.candlesOnly && unifiedGridRenderer.layers.flowFooter
             footerCells: unifiedGridRenderer.layers.footerMode === "exact"
-            onResizeCommitted: (volumePx, cvdPx, rsiPx) => {
-                if (rsiPx) unifiedGridRenderer.layers.rsiStripPx = rsiPx
-                if (volumePx || cvdPx) unifiedGridRenderer.candles.paneHeightsRequested(volumePx, cvdPx)
+            onPatchRequested: patch => unifiedGridRenderer.layers.indicatorSettingsRequested(patch)
+            onSettingsRequested: (pane, keyboard) => {
+                if (pane === volumePane && root.headerModel) volumeLegend.openSettings(keyboard)
+                else unifiedGridRenderer.layers.paneSettingsRequested(
+                         pane === volumePane ? "Volume" : pane === cvdPane ? "CVD" : pane === rsiPane ? "RSI" : "Flow footer")
             }
         }
 
@@ -229,9 +256,13 @@ Rectangle {
             id: volumePane
             objectName: "volumePane"
             mappingProvider: unifiedGridRenderer
+            settingsModel: unifiedGridRenderer.layers.paneModel
+            symbol: root.symbol
+            timeframeMs: unifiedGridRenderer.view.timeframeMs
             kind: ChartPaneItem.Volume
             y: paneLayout.volumeTop
-            width: unifiedGridRenderer.width
+            width: chartArea.width
+            gutterWidth: root.priceAxisColumnPx
             height: paneLayout.actualVolumeHeight
             visible: height > 0 && width > 0
             z: 1
@@ -240,6 +271,8 @@ Rectangle {
             id: cvdPane
             objectName: "cvdPane"
             mappingProvider: unifiedGridRenderer
+            settingsModel: unifiedGridRenderer.layers.paneModel
+            symbol: root.symbol
             kind: ChartPaneItem.Cvd
             y: paneLayout.cvdTop
             width: chartArea.width
@@ -255,6 +288,9 @@ Rectangle {
             id: rsiPane
             objectName: "rsiPane"
             mappingProvider: unifiedGridRenderer
+            settingsModel: unifiedGridRenderer.layers.paneModel
+            symbol: root.symbol
+            timeframeMs: unifiedGridRenderer.view.timeframeMs
             kind: ChartPaneItem.Rsi
             y: paneLayout.rsiTop
             width: chartArea.width
@@ -267,12 +303,31 @@ Rectangle {
             id: flowFooterPane
             objectName: "flowFooterPane"
             mappingProvider: unifiedGridRenderer
+            settingsModel: unifiedGridRenderer.layers.paneModel
+            symbol: root.symbol
             kind: ChartPaneItem.Footer
             y: paneLayout.footerTop
             width: chartArea.width
             height: paneLayout.footerHeight
             visible: height > 0
             z: 1
+        }
+        component Tools: PaneActions {
+            objectName: pane.objectName + "Actions"
+            stack: paneLayout
+            focusTarget: root
+            plotWidth: unifiedGridRenderer.width
+        }
+        Tools { id: flowTools; pane: flowFooterPane; title: "Flow footer" }
+        Tools { id: volumeTools; pane: volumePane; title: "Volume" }
+        Tools { id: cvdTools; pane: cvdPane; title: "CVD" }
+        Tools { id: rsiTools; pane: rsiPane; title: "RSI 14" }
+        ChartToolTip {
+            objectName: "paneActionToolTip"
+            parent: root
+            pointerItem: volumeLegend.tip || volumeTools.tip || cvdTools.tip || rsiTools.tip || flowTools.tip
+            visible: pointerItem !== null
+            text: pointerItem ? pointerItem.help : ""
         }
         // One row in the existing layout gap and one in the lower pane's padding.
         // These paint through the value axis without changing the drag targets.
@@ -336,6 +391,12 @@ Rectangle {
                 z: 2
                 MouseArea {
                     anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    enabled: modelData.settingsModel !== null
+                    onClicked: mouse => paneLayout.openMenu(modelData, mapToGlobal(mouse.x, mouse.y), false)
+                }
+                MouseArea {
+                    anchors.fill: parent
                     acceptedButtons: Qt.LeftButton
                     preventStealing: true
                     // One time cursor for the whole chart: the renderer ignores it when the crosshair is off.
@@ -396,9 +457,15 @@ Rectangle {
                 parent: root
                 pointerItem: valueGutter
                 visible: valueGutter.containsMouse && !valueGutter.pressed
-                text: valueGutter.pane.valueAutomatic ? "Value axis, automatic · drag to scale this pane"
-                                                      : "Value axis, held · drag to scale; double-click for automatic"
+                text: (valueGutter.pane === volumePane ? "Volume" + (volumePane.volumeUnit ? " · " + volumePane.volumeUnit : "")
+                         : valueGutter.pane === cvdPane ? "Cumulative volume delta" : "RSI 14")
+                    + (valueGutter.pane.valueAutomatic ? " · Auto · Drag to scale this pane"
+                                                       : " · Held · Double-click for automatic scale")
             }
+        }
+        PaneValueGutter {
+            objectName: "volumeValueGutter"
+            pane: volumePane
         }
         PaneValueGutter {
             objectName: "cvdValueGutter"
@@ -536,6 +603,7 @@ Rectangle {
             maxBodyPx: unifiedGridRenderer.candles.volumeMaxBodyPx
             volumeBandPercent: unifiedGridRenderer.candles.volumeBandPercent
             volumeOpacity: unifiedGridRenderer.candles.volumeOpacity
+            volumeConnected: unifiedGridRenderer.candles.volumeConnected
         }
 
         TradeBubbleOverlayItem {
@@ -1070,6 +1138,7 @@ Rectangle {
             PriceAxisModel {
                 id: priceAxisModel
                 target: unifiedGridRenderer
+                minimumColumnWidth: axisCornerButtons.implicitWidth + 6
                 tickSize: unifiedGridRenderer.view.heatmapTickSize
                 symbol: root.symbol
             }
@@ -1601,16 +1670,28 @@ Rectangle {
     Keys.onPressed: function(event) {
         if (chartHeader.intervalOpen || (headerModel && headerModel.searchOpen)) return
 
-        // Only the chart body, including a focused canvas after a drawing. Other
-        // controls keep their keys even when they bubble an unhandled event here.
+        // Chart commands normally require the plot. Header buttons can also
+        // start search or hand focus back after a menu closes.
         // Some layouts produce "/" with Shift+7. Only the translated character
         // counts when available. A shifted question mark is not a search command.
         const plain = !(event.modifiers & ~Qt.KeypadModifier)
+        if (plain && event.key === Qt.Key_Escape && !event.isAutoRepeat && chartHeader.strip.buttonHasFocus()
+            && headerModel && headerModel.acceptsChartKeys() && !unifiedGridRenderer.view.drawings.ownsInput()) {
+            chartHeader.returnFocus()
+            event.accepted = true
+            return
+        }
+        if (plain && event.key === Qt.Key_Escape && paneLayout.maximized
+            && (root.activeFocus || unifiedGridRenderer.activeFocus) && !unifiedGridRenderer.view.drawings.ownsInput()) {
+            paneLayout.restore()
+            event.accepted = true
+            return
+        }
         const slash = !(event.modifiers & ~(Qt.KeypadModifier | Qt.ShiftModifier))
                       && (event.text === "/" || (plain && !event.text && event.key === Qt.Key_Slash))
         const digit = plain && event.key >= Qt.Key_0 && event.key <= Qt.Key_9
         if ((slash || digit || (plain && event.key === Qt.Key_F12)) && !event.isAutoRepeat
-            && (root.activeFocus || unifiedGridRenderer.activeFocus)
+            && (root.activeFocus || unifiedGridRenderer.activeFocus || (slash && chartHeader.strip.buttonHasFocus()))
             && headerModel && headerModel.acceptsChartKeys()
             && !unifiedGridRenderer.view.drawings.ownsInput()) {
             if (slash) headerModel.openSearch()

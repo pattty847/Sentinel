@@ -390,6 +390,7 @@ Rectangle {
                 font.family: root.uiFont.family
                 anchors.centerIn: parent
                 text:             root.statusMsg
+                textFormat:       Text.PlainText
                 color:            theme.textDim
                 font.pixelSize:   14 * root.fontScale
                 visible:          candleChart.candleCount === 0

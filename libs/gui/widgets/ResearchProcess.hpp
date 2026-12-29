@@ -11,12 +11,14 @@ class ResearchProcess : public QObject {
 public:
     explicit ResearchProcess(QObject* parent = nullptr) : QObject(parent) {}
     ~ResearchProcess() override;
-    virtual void run(quint64 request, const QString& script, const QStringList& arguments);
+    virtual void run(quint64 request, const QString& script, const QStringList& arguments,
+                     const QString& secUserAgent = {});
     virtual void cancel();
     static QString scriptsPath();
     static bool isEquityTicker(const QString& ticker);
 signals:
-    void completed(quint64 request, const QByteArray& output, const QString& error);
+    void completed(quint64 request, const QByteArray& output, const QString& error,
+                   const QString& diagnostics = {});
 private:
     QPointer<QProcess> m_process;
 };

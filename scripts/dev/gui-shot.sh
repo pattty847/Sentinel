@@ -3,7 +3,7 @@
 # start the GUI, drive the Agent API and read screenshots.
 #
 #   scripts/dev/gui-shot.sh launch [--replace] [--fresh-profile] [--build <worktree>]
-#   scripts/dev/gui-shot.sh shot <name> [--after <operationId>] [--settle] [--target window|<dock-id>|toolbar|chartmenu|settings[:Tab]]
+#   scripts/dev/gui-shot.sh shot <name> [--after <operationId>] [--settle] [--target window|<dock-id>|toolbar|chartmenu|settings[:Section]]
 #   scripts/dev/gui-shot.sh api GET|POST </api/v1/...> [json]       # state, viewport, heatmap/settings ...
 #   scripts/dev/gui-shot.sh docks [list|focus <id>|show <id>|hide <id>]
 #   scripts/dev/gui-shot.sh status | stop | profile-reset

@@ -1,11 +1,14 @@
 #pragma once
-#include "chart/core/PaneLayout.hpp"
+#include "chart/core/PaneArrangement.hpp"
+#include "render/ChartPaneItem.hpp"
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QObject>
 #include <QPointer>
 #include <QRectF>
 #include <QtQml/qqmlregistration.h>
 
+class QMenu;
 namespace chart {
 // Publish the chart stack and preview a resize without changing preferences.
 // PaneLayout owns the sizing and hit testing in logical pixels.
@@ -31,6 +34,8 @@ class PaneLayoutQml : public QObject {
     Q_PROPERTY(QRectF volumeHandle READ volumeHandle NOTIFY changed)
     Q_PROPERTY(QRectF cvdHandle READ cvdHandle NOTIFY changed)
     Q_PROPERTY(QRectF rsiHandle READ rsiHandle NOTIFY changed)
+    Q_PROPERTY(QString order READ order WRITE setOrder NOTIFY changed)
+    Q_PROPERTY(int maximized READ maximized NOTIFY changed)
 public:
     explicit PaneLayoutQml(QObject* parent = nullptr) : QObject(parent) { rebuild(); }
     double availableWidth() const { return width_; }
@@ -52,12 +57,20 @@ public:
     QRectF volumeHandle() const { return handle(PaneLayout::kVolume); }
     QRectF cvdHandle() const { return handle(PaneLayout::kCvd); }
     QRectF rsiHandle() const { return handle(PaneLayout::kRsi); }
+    QString order() const { return QString::fromStdString(arrangement_.encoded()); }
+    int maximized() const { return maximized_; }
+    void setOrder(const QString& order) {
+        if (order == this->order()) return;
+        arrangement_ = PaneArrangement(order.toStdString());
+        maximized_ = 0;
+        rebuild();
+    }
     void setAvailableWidth(double value) { assign(width_, value); }
     void setAvailableHeight(double value) { assign(height_, value); }
     void setVolumeHeight(double value) { assign(volume_, value); }
     void setCvdHeight(double value) { assign(cvd_, value); }
     void setRsiHeight(double value) { assign(rsi_, value); }
-    void setFooterEnabled(bool value) { if (footer_ != value) { footer_ = value; rebuild(); } }
+    void setFooterEnabled(bool value) { if (footer_ != value) { footer_ = value; maximized_ = 0; rebuild(); } }
     void setFooterCells(bool value) { if (cells_ != value) { cells_ = value; rebuild(); } }
     Q_INVOKABLE bool beginResize(double y, QObject* window) {
         const auto index = layout_.dividerAt(y, height_);
@@ -84,16 +97,43 @@ public:
             // The model applies the preferences together. Wait for all
             // bindings before laying out the price pane and footer again.
             committing_ = true;
-            emit resizeCommitted(volume, cvd, rsi);
+            QJsonObject patch;
+            if (volume) patch.insert("volumePanePx", volume);
+            if (cvd) patch.insert("cvdStripPx", cvd);
+            if (rsi) patch.insert("rsiStripPx", rsi);
+            emit patchRequested(patch);
             committing_ = false;
         }
         rebuild();
     }
     Q_INVOKABLE void cancelResize() { if (drag_) rebuild(); }
+    Q_INVOKABLE void toggleMaximized(int id) {
+        maximized_ = maximized_ == id ? 0 : id;
+        rebuild();
+    }
+    Q_INVOKABLE void restore() {
+        if (!maximized_) return;
+        maximized_ = 0;
+        rebuild();
+    }
+    Q_INVOKABLE void movePane(int id, int direction) {
+        if (maximized_ || drag_) return;
+        const auto next = arrangement_.moved(layout_, id, direction);
+        if (next) emit patchRequested({{"paneOrder", QString::fromStdString(next->encoded())}});
+    }
+    Q_INVOKABLE void resizeBy(int id, int delta) {
+        const auto index = dividerAbove(id);
+        if (!index || drag_) return;
+        drag_ = PaneResize{*index, 0};
+        endResize(-delta);
+    }
+    Q_INVOKABLE void openMenu(ChartPaneItem* pane, QPointF global, bool keyboard);
 signals:
     void changed();
-    void resizeCommitted(int volumePx, int cvdPx, int rsiPx);
+    void patchRequested(const QJsonObject& patch);
+    void settingsRequested(ChartPaneItem* pane, bool keyboard);
 private:
+    void addIndicatorActions(QMenu*, ChartPaneItem*);
     bool eventFilter(QObject*, QEvent* event) override {
         switch (event->type()) {
         case QEvent::Wheel:
@@ -119,6 +159,7 @@ private:
         if (!std::isfinite(value)) return;
         value = std::max(0.0, value);
         if (field == value) return;
+        if ((field == 0) != (value == 0)) maximized_ = 0;
         field = value; rebuild();
     }
     PaneExtent extent(uint64_t id) const {
@@ -126,11 +167,15 @@ private:
         return {id, 0, 0};
     }
     QRectF handle(uint64_t below) const {
-        for (size_t i = 1; i < extents_.size(); ++i) {
-            if (extents_[i].id != below) continue;
-            const auto hit = layout_.dividerHit(i - 1, extents_);
-            return {0, hit.top, width_, hit.height};
-        }
+        const auto index = dividerAbove(below);
+        if (!index) return {};
+        const auto hit = layout_.dividerHit(*index, extents_);
+        return {0, hit.top, width_, hit.height};
+    }
+    std::optional<size_t> dividerAbove(uint64_t below) const {
+        if (maximized_) return {};
+        for (size_t i = 1; i < extents_.size(); ++i)
+            if (extents_[i].id == below) return i - 1;
         return {};
     }
     void rebuild() {
@@ -138,6 +183,7 @@ private:
         finishGrab();
         layout_ = PaneLayout::flowLayout(height_, cvd_, footer_, volume_, rsi_,
                                           cells_ ? PaneLayout::kFooterCellsHeight : PaneLayout::kFooterHeight);
+        if (!arrangement_.apply(layout_, height_, maximized_)) maximized_ = 0;
         publish();
     }
     void publish() {
@@ -145,6 +191,8 @@ private:
         emit changed();
     }
     PaneLayout layout_;
+    PaneArrangement arrangement_;
+    int maximized_ = 0;
     QPointer<QObject> window_;
     std::optional<PaneResize> drag_;
     std::vector<PaneExtent> extents_;

@@ -113,7 +113,7 @@ void AxisModel::copyTicks(std::vector<AxisModel::TickSnapshot>& out) const {
         if (tick.label.isEmpty()) {
             continue;
         }
-        out.push_back(TickSnapshot{tick.value, tick.position, tick.label, tick.isMajorTick, tick.widthLabel});
+        out.push_back(TickSnapshot{tick.value, tick.position, tick.label, tick.isMajorTick});
     }
 }
 
@@ -186,12 +186,11 @@ void AxisModel::clearTicks() {
     m_tickWriteIndex = 0;
 }
 
-void AxisModel::addTick(double value, double position, const QString& label, bool isMajorTick,
-                        const QString& widthLabel) {
+void AxisModel::addTick(double value, double position, const QString& label, bool isMajorTick) {
     if (m_tickWriteIndex >= m_labelCapacity) {
         return;
     }
-    m_ticks[static_cast<size_t>(m_tickWriteIndex++)] = TickInfo(value, position, label, isMajorTick, widthLabel);
+    m_ticks[static_cast<size_t>(m_tickWriteIndex++)] = TickInfo(value, position, label, isMajorTick);
 }
 
 // Keep fixed-capacity rows during pan/zoom; publish only changed roles.
@@ -218,7 +217,7 @@ void AxisModel::updateTicksAndNotify() {
         if (std::abs(before.position - after.position) > kPosEps) {
             positionChanged = true;
         }
-        if (before.label != after.label || before.widthLabel != after.widthLabel) {
+        if (before.label != after.label) {
             labelChanged = true;
         }
         if (before.isMajorTick != after.isMajorTick) {

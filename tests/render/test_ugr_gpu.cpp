@@ -25,6 +25,8 @@
 #include "render/CandlestickBatched.hpp"
 #include "render/CandlestickOverlayItem.hpp"
 #include "render/ChartPaneItem.hpp"
+#include "chart/core/PaneValueAxis.hpp"
+#include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "render/CandlePixelGeometry.hpp"
 #include "render/PaneRenderSource.hpp"
 #include "render/FrameContextBuilder.hpp"
@@ -1217,12 +1219,12 @@ TEST(UgrCandleCpu, FootprintSpineSquareBodiesAndUncoveredFullBodiesMatchSlotGeom
     const auto* b = bodies->vertexDataAsColoredPoint2D();
     const auto* w = wicks->vertexDataAsColoredPoint2D();
     const auto first = bodyForFrame(frame, 1000, 99, 102);
-    EXPECT_FLOAT_EQ(b[0].x, 2); EXPECT_FLOAT_EQ(b[2].x, 8);
-    EXPECT_FLOAT_EQ(w[0].x, 4.25); EXPECT_FLOAT_EQ(w[2].x, 5.75);
-    EXPECT_FLOAT_EQ((w[0].x + w[2].x) / 2, (b[0].x + b[2].x) / 2);
+    EXPECT_FLOAT_EQ(b[0].x, 1); EXPECT_FLOAT_EQ(b[2].x, 9);
+    EXPECT_FLOAT_EQ(w[0].x, 4); EXPECT_FLOAT_EQ(w[2].x, 7);
+    EXPECT_NEAR((w[0].x + w[2].x) / 2, (b[0].x + b[2].x) / 2, .5);
     // Square ends: the spine is one rectangle; no vertex leaves it.
     for (int i = 0; i < 6; ++i) {
-        EXPECT_TRUE(b[i].x == 2 || b[i].x == 8) << i;
+        EXPECT_TRUE(b[i].x == 1 || b[i].x == 9) << i;
         EXPECT_TRUE(b[i].y == first.y.lo || b[i].y == first.y.hi) << i;
     }
     EXPECT_FLOAT_EQ(b[0].y, first.y.lo); EXPECT_FLOAT_EQ(b[1].y, first.y.hi);
@@ -1238,6 +1240,14 @@ TEST(UgrCandleCpu, FootprintSpineSquareBodiesAndUncoveredFullBodiesMatchSlotGeom
     EXPECT_FLOAT_EQ(b[0].x, first.x.lo); EXPECT_FLOAT_EQ(b[2].x, first.x.hi);
     EXPECT_FLOAT_EQ(b[6].x, second.x.lo); EXPECT_FLOAT_EQ(b[8].x, second.x.hi);
     EXPECT_FLOAT_EQ(w[2].x - w[0].x, 3); EXPECT_FLOAT_EQ(w[8].x - w[6].x, 3);
+    EXPECT_EQ(wicks->vertexCount(), 12) << "one wick per bar and no outline behind the candle";
+    candles.setBodyOpacity(.5);
+    ASSERT_EQ(candles.updatePaintNode(root.get(), nullptr), root.get());
+    EXPECT_EQ(wicks->vertexCount(), 12) << "no solid backing under translucent candles";
+    candles.setBodyOpacity(1);
+    candles.setCandleStyle(1);
+    ASSERT_EQ(candles.updatePaintNode(root.get(), nullptr), root.get());
+    EXPECT_EQ(wicks->vertexCount(), 12) << "hollow candle interior stays open";
     candles.setMappingProvider(nullptr);
 }
 
@@ -1270,6 +1280,59 @@ TEST(UgrCandleCpu, EquityGeometryCentresOnActualEnd) {
         const auto* vertices = bodies->vertexDataAsColoredPoint2D();
         EXPECT_NEAR((vertices[0].x + vertices[2].x) / 2,
                     frame.mapping.timeToScreenX(start + duration / 2), 1.0);
+    }
+}
+
+// Times from the Dec 21, 2026 extended-hours schedule. Prices and sizes
+// are synthetic. Both premarket bars are valid despite reported zero volume.
+TEST(UgrCandleCpu, FourHourEquitySegmentsPreserveClockTimeAndLeaveClosuresEmpty) {
+    constexpr int64_t half = 1'800'000, tf = 8 * half, start = 1'797'843'600'000;
+    constexpr int stops[] = {0, 8, 11, 19, 24, 32}; // 04:00, 08:00, 09:30, 13:30, 16:00, 20:00 ET
+    CandleSeriesBuffer buffer;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (int i = 0; i < 5; ++i)
+        bars.push_back({start + half * stops[i], start + half * stops[i + 1], 101, 103, 98, 99,
+                        i == 2 || i == 3 ? 1000.0 : 0.0});
+    buffer.replaceObserved("EQ:AAPL", tf, bars);
+    for (double dpr : {1., 1.5, 2.}) {
+        for (int width : {8, 24, 80, 160}) {
+            SCOPED_TRACE(::testing::Message() << "width=" << width << " dpr=" << dpr);
+            CandleTickFrameProvider provider;
+            auto& f = provider.frame;
+            f.activeTimeframeMs = tf;
+            f.viewportValid = true;
+            f.viewportTimeStart = start;
+            f.viewportTimeEnd = start + 6 * tf;
+            f.surfaceDpr = dpr;
+            f.surfaceBounds = {0, 0, double(width * 6), 180};
+            f.raster = chart_raster::computeRaster({start, start + 6 * tf, 95, 105, {},
+                                                     double(tf), 1, double(width * 6), 180, dpr}, {});
+            f.mapping = chart_raster::toMapping(f.raster);
+            CandleTickGeometryItem candles;
+            candles.setSize(f.surfaceBounds.size());
+            candles.setSymbol("EQ:AAPL");
+            candles.setTimeframeMs(tf);
+            candles.setCandleBuffer(&buffer);
+            candles.setMappingProvider(&provider);
+            std::unique_ptr<QSGNode> root(candles.updatePaintNode(nullptr, nullptr));
+            auto* geom = static_cast<QSGGeometryNode*>(root->childAtIndex(1))->geometry();
+            ASSERT_EQ(geom->vertexCount(), 30);
+            const auto* v = geom->vertexDataAsColoredPoint2D();
+            for (int i = 0; i < 5; ++i) {
+                const auto left = f.mapping.timeToScreenX(bars[i].timeStartMs);
+                const auto right = f.mapping.timeToScreenX(bars[i].timeEndMs);
+                EXPECT_NEAR((v[6*i].x + v[6*i+2].x) * .5, (left + right) * .5, 1/dpr + 1e-4);
+                EXPECT_GE(v[6*i].x, left - .51/dpr);
+                EXPECT_LE(v[6*i+2].x, right + .51/dpr);
+                if (i) EXPECT_LE(v[6*i-4].x, v[6*i].x);
+            }
+            if (width == 80 && dpr == 1) {
+                EXPECT_FLOAT_EQ(v[2].x - v[0].x, 68);
+                EXPECT_FLOAT_EQ(v[8].x - v[6].x, 26);
+                EXPECT_FLOAT_EQ(v[14].x - v[12].x, 68);
+            }
+            candles.setMappingProvider(nullptr);
+        }
     }
 }
 
@@ -6299,13 +6362,106 @@ struct VolumeCpuScene {
         window.afterSynchronizing();
     }
     void update() { volume.updatePolish(); paint(); }
-    QSGGeometry* geometry() {
+    QSGGeometryNode* barNode() {
         auto* content = root.get();
         if (content->firstChild()->type() == QSGNode::ClipNodeType) content = content->firstChild();
-        return static_cast<QSGGeometryNode*>(content->lastChild())->geometry();
+        return static_cast<QSGGeometryNode*>(content->lastChild());
     }
+    QSGGeometry* geometry() { return barNode()->geometry(); }
 };
 }
+TEST(UgrCandleCpu, ConnectedVolumeSharesTimeEdgesButPreservesMissingAndShortSessions) {
+    for (const double dpr : {1., 1.5, 2.}) {
+        VolumeCpuScene scene(1000, dpr, 180);
+        scene.volume.setMaxBodyPx(7);
+        scene.volume.setBodyFraction(.4);
+        ASSERT_TRUE(scene.volume.setProperty("volumeConnected", true));
+        scene.update();
+        ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+        const auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_FLOAT_EQ(v[i*6].x, float(i*180 / dpr));
+            EXPECT_FLOAT_EQ(v[i*6+2].x, float((i+1)*180 / dpr));
+        }
+        EXPECT_FLOAT_EQ(v[2].x, v[6].x);
+        EXPECT_FLOAT_EQ(v[8].x, v[12].x);
+        ASSERT_TRUE(scene.volume.setProperty("volumeConnected", false));
+        scene.update();
+        v = scene.geometry()->vertexDataAsColoredPoint2D();
+        EXPECT_LT(v[2].x, v[6].x);
+        ASSERT_TRUE(scene.volume.setProperty("volumeConnected", true));
+        scene.volume.setSymbol("EQ:AAPL");
+        scene.buffer.replaceObserved("EQ:AAPL", 1000, {
+            {1000, 1600, 1, 2, 1, 2, 7}, {1600, 1800, 2, 2, 1, 1, 4},
+            {1800, 2300, 1, 2, 1, 2, 0}, {3100, 3750, 2, 2, 1, 1, 1}});
+        scene.update();
+        ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+        v = scene.geometry()->vertexDataAsColoredPoint2D();
+        const auto& m = scene.provider.frame.mapping;
+        EXPECT_FLOAT_EQ(v[2].x, m.timeToScreenX(1600));
+        EXPECT_FLOAT_EQ(v[2].x, v[6].x);
+        EXPECT_FLOAT_EQ(v[8].x, m.timeToScreenX(1800));
+        EXPECT_FLOAT_EQ(v[12].x, m.timeToScreenX(3100));
+        EXPECT_FLOAT_EQ(v[14].x, m.timeToScreenX(3750));
+        EXPECT_LT(v[8].x, v[12].x);
+    }
+}
+TEST(UgrCandleCpu, JoinedVolumeKeepsTheSharedBoundaryExactForAPartiallyVisibleBar) {
+    VolumeCpuScene scene(1000, 1.5, 31);
+    ASSERT_TRUE(scene.volume.setProperty("volumeConnected", true));
+    auto& f = scene.provider.frame;
+    // Leave two device pixels of the first column at the left of the plot.
+    f.raster.free = true;
+    f.raster.leftF += 29;
+    f.mapping = chart_raster::toMapping(f.raster);
+    scene.update();
+    ASSERT_GE(scene.geometry()->vertexCount(), 12);
+    const auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
+    ASSERT_LT(v[0].x, 0.f);
+    EXPECT_FLOAT_EQ(v[6].x, 2.f / 1.5f);
+    EXPECT_EQ(v[2].x, v[6].x);
+}
+
+TEST(UgrCandleCpu, InsetVolumeEdgesLeaveTheBarBoundsAndSmallMarksIntact) {
+    for (const double dpr : {1., 1.5, 2.}) {
+        VolumeCpuScene scene(1000, dpr, 40);
+        auto* border = static_cast<QSGGeometryNode*>(scene.barNode()->firstChild());
+        ASSERT_NE(border, nullptr);
+        auto* geometry = border->geometry();
+        ASSERT_EQ(geometry->vertexCount(), 3 * 4 * 6);
+        const auto* bars = scene.geometry()->vertexDataAsColoredPoint2D();
+        const auto* ink = geometry->vertexDataAsColoredPoint2D();
+        for (int i = 0; i < 3; ++i) {
+            const auto* body = bars + 6 * i;
+            const double w = body[2].x - body[0].x, h = body[1].y - body[0].y;
+            double area = 0;
+            for (int j = 0; j < 4; ++j, ink += 6) {
+                EXPECT_GE(ink[0].x, body[0].x); EXPECT_LE(ink[2].x, body[2].x);
+                EXPECT_GE(ink[0].y, body[0].y); EXPECT_LE(ink[1].y, body[1].y);
+                const double dx = ink[2].x - ink[0].x, dy = ink[1].y - ink[0].y;
+                EXPECT_NEAR(std::min(dx, dy) * dpr, 1, .0001);
+                EXPECT_EQ(ink[0].r + ink[0].g + ink[0].b, 0);
+                EXPECT_GT(ink[0].a, 0); EXPECT_LT(ink[0].a, 255);
+                area += dx * dy;
+            }
+            EXPECT_NEAR(area, w*h - (w-2/dpr)*(h-2/dpr), .005);
+        }
+        const auto* storage = geometry->vertexData();
+        const auto alpha = geometry->vertexDataAsColoredPoint2D()->a;
+        scene.volume.setVolumeOpacity(.1); scene.update();
+        EXPECT_EQ(geometry->vertexData(), storage);
+        EXPECT_LT(geometry->vertexDataAsColoredPoint2D()->a, alpha);
+        scene.volume.setHeight(3);
+        scene.provider.frame.surfaceBounds.setHeight(3);
+        scene.update();
+        EXPECT_EQ(geometry->vertexCount(), 0);
+    }
+    VolumeCpuScene thin(1000, 2, 3);
+    EXPECT_EQ(thin.geometry()->vertexCount(), 18);
+    auto* outline = static_cast<QSGGeometryNode*>(thin.barNode()->firstChild());
+    EXPECT_TRUE(!outline || !outline->geometry()->vertexCount());
+}
+
 TEST(UgrCandleCpu, VolumeBarsMatchC1BodiesAndScaleOnlyVisibleVolumeAtEveryTimeframe) {
     for (int tf : {100, 1000, 60000}) for (double dpr : {1., 2.}) for (int column : {1, 2, 3, 7, 14, 100, 200}) {
         if (column > chart_raster::maxColumnPixels(tf)) continue; // camera guarantees at least 1 ms/device px
@@ -6517,21 +6673,32 @@ TEST(UgrCandleCpu, VolumeBarsDistinguishTheSelectedSeriesFromTheDrawnCadence) {
         f.raster = chart_raster::computeRaster({begin, begin + 15 * minute, 95, 105, {}, double(tf), 1, 120, 200, 1}, {});
         f.mapping = chart_raster::toMapping(f.raster);
     };
+    const auto edgeVertices = [&] {
+        auto* edges = static_cast<QSGGeometryNode*>(scene.barNode()->firstChild());
+        return edges ? edges->geometry()->vertexCount() : 0;
+    };
     camera(minute); scene.update();
     ASSERT_EQ(scene.geometry()->vertexCount(), 30);
+    EXPECT_GT(edgeVertices(), 0);
     camera(15 * minute); scene.paint();
     EXPECT_EQ(scene.geometry()->vertexCount(), 0);
     scene.update();
     ASSERT_EQ(scene.geometry()->vertexCount(), 30);
+    EXPECT_EQ(edgeVertices(), 0) << "stacked one-minute edges would black out the fifteen-minute column";
     const auto body = bodyForFrame(f, begin + minute, 99, 102);
     const auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
     EXPECT_FLOAT_EQ(v[6].x, body.x.lo);
     EXPECT_FLOAT_EQ(v[8].x, body.x.hi);
+    ASSERT_TRUE(scene.volume.setProperty("volumeConnected", true));
+    scene.update();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 30);
+    EXPECT_EQ(edgeVertices(), 0) << "the same rule applies with joined bars";
     scene.buffer.applyHistory("BTC-USD", 15 * minute, {{begin, begin + 15 * minute, 99, 103, 98, 102, 1}});
     scene.volume.setTimeframeMs(15 * minute); scene.paint();
     EXPECT_EQ(scene.geometry()->vertexCount(), 0);
     scene.update();
     EXPECT_EQ(scene.geometry()->vertexCount(), 6);
+    EXPECT_GT(edgeVertices(), 0) << "restore the edge on the matching series";
 }
 
 TEST(UgrCandleCpu, VolumeBarsRetainThePublishedHorizontalMappingOnTheSameRoot) {
@@ -6719,6 +6886,69 @@ TEST(UgrCandleCpu, VolumePaneUsesItsOwnRevisionStyleAndSurfaceWhilePriceOverlayI
     EXPECT_EQ(gAllocations, 0u);
     EXPECT_EQ(scene.provider.reads, reads);
     EXPECT_EQ(pane.draws(), first + 5);
+}
+
+TEST(UgrCandleCpu, VolumeGutterScalesFromZeroClipsPeaksAndRestoresRelativeToFreshData) {
+    using Store = heatmap::HeatmapSettingsStore;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QSettings ini(dir.filePath("axes.ini"), QSettings::IniFormat);
+    Store store(ini);
+    heatmap::HeatmapSettingsModel model(store, "main", {});
+    const Store::ScaleKey key{"main", "BTC-USD", 1000, Store::PaneAxis::Volume};
+    VolumeCpuScene scene(1000, 1, 40);
+    VolumePaneGeometry pane;
+    pane.attach(scene.volume);
+    pane.setSymbol(key.symbol);
+    pane.setTimeframeMs(key.intervalMs);
+    pane.setSettingsModel(&model);
+    pane.setWidth(scene.volume.width() + 68);
+    pane.setGutterWidth(68);
+    pane.submit();
+    scene.update();
+    const auto& map = pane.valueAxis().drawn();
+    ASSERT_TRUE(map.valid());
+    EXPECT_EQ(map.range.min, 0);
+    EXPECT_EQ(map.range.max, 4);
+    auto* geometry = pane.geometry();
+    ASSERT_EQ(geometry->vertexCount(), 18);
+    const auto* vertices = geometry->vertexDataAsColoredPoint2D();
+    const auto draws = pane.draws();
+    pane.beginValueScale(30);
+    pane.scaleValueTo(26);
+    pane.scaleValueTo(26 + 100 * std::log(.5));
+    scene.window.afterSynchronizing();
+    EXPECT_EQ(pane.draws(), draws + 1);
+    EXPECT_FALSE(pane.valueAutomatic());
+    EXPECT_EQ(map.range.min, 0);
+    EXPECT_NEAR(map.range.max, 2, 1e-9);
+    EXPECT_FLOAT_EQ(vertices[0].y, 1);
+    EXPECT_FLOAT_EQ(vertices[6].y, 1);
+    EXPECT_FLOAT_EQ(vertices[12].y, 32.5);
+    EXPECT_FLOAT_EQ(vertices[13].y, 64);
+    EXPECT_FALSE(store.loadPaneScale(key).valid());
+    pane.endValueScale();
+    EXPECT_NEAR(store.loadPaneScale(key).max, .5, 1e-9);
+    scene.buffer.applyUpdate("BTC-USD", 1000, {1000, 2000, 99, 103, 98, 102, 20}, 1, false);
+    scene.update();
+    EXPECT_NEAR(map.range.max, 2, 1e-9);
+    pane.setTimeframeMs(60000);
+    EXPECT_TRUE(pane.valueAutomatic());
+    pane.setTimeframeMs(1000);
+    scene.window.afterSynchronizing();
+    EXPECT_NEAR(map.range.max, 10, 1e-9);
+    pane.stepValueScale(false);
+    scene.window.afterSynchronizing();
+    EXPECT_NEAR(map.range.max, 12.5, 1e-9);
+    EXPECT_NEAR(store.loadPaneScale(key).max, .625, 1e-9);
+    pane.resetValueScale();
+    scene.window.afterSynchronizing();
+    EXPECT_TRUE(pane.valueAutomatic());
+    EXPECT_FALSE(store.loadPaneScale(key).valid());
+    EXPECT_EQ(map.range.max, 20);
+    EXPECT_FLOAT_EQ(vertices[0].y, 1);
+    EXPECT_FLOAT_EQ(vertices[6].y, 51.4);
+    EXPECT_EQ(geometry->vertexDataAsColoredPoint2D(), vertices);
 }
 
 TEST(UgrCandleCpu, VolumePaneWithdrawsDeadInputsAndCanRebindBeforeOldRootsDie) {
@@ -6986,7 +7216,7 @@ TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialB
         const int bottom = qRound(rect.bottom() * dpr);
         const double band = separate ? rect.height() - 1 : rect.height() * .2;
         const int height = qRound(band * dpr);
-        const int right = qRound(rect.right() * dpr);
+        const int right = qRound(chart->mapRectToScene(chart->boundingRect()).right() * dpr);
         int pixels = 0;
         for (int y = 0; y < image.height(); ++y) {
             const auto* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
@@ -7008,11 +7238,26 @@ TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialB
             ASSERT_GE(x, 0);
             ASSERT_LT(x, right);
             const int top = bottom - qRound(band * dpr * (t == peak ? 1. : .5));
-            EXPECT_EQ(image.pixel(x, top), t == peak ? qRgb(24, 226, 189) : qRgb(237, 24, 202));
+            const auto fill = t == peak ? qRgb(24, 226, 189) : qRgb(237, 24, 202);
+            // Black at 86% over each opaque fill. The one-pixel rim belongs
+            // to the actual bar, including on the first placement change.
+            const auto rim = t == peak ? qRgb(3, 32, 27) : qRgb(33, 3, 29);
+            EXPECT_EQ(image.pixel(x, top), rim);
+            EXPECT_EQ(image.pixel(x, top + 1), fill);
             EXPECT_FALSE(ink(image.pixel(x, top - 1)));
-            EXPECT_TRUE(ink(image.pixel(x, bottom - 1)));
+            EXPECT_NE(image.pixel(x, top - 1), rim);
+            EXPECT_EQ(image.pixel(x, bottom - 2), fill);
+            EXPECT_EQ(image.pixel(x, bottom - 1), rim);
         }
+        const int join = qRound(frame.mapping.timeToScreenX(peak + minute) * dpr);
+        ASSERT_GT(join, 1);
+        ASSERT_LT(join, right);
+        EXPECT_EQ(image.pixel(join - 2, bottom - 3), qRgb(24, 226, 189));
+        EXPECT_EQ(image.pixel(join - 1, bottom - 3), qRgb(3, 32, 27));
+        EXPECT_EQ(image.pixel(join, bottom - 3), qRgb(237, 24, 202))
+            << "exactly one dark pixel, with a fill on either side of the boundary";
         if (separate) {
+            EXPECT_EQ(rect.width() - surface->property("gutterWidth").toDouble(), chart->width());
             EXPECT_EQ(rect.height(), look.volumePanePx);
             EXPECT_EQ(rect.top(), chart->height() + (chart->layers()->footerCells() ? 74 : 57));
             const int start = qRound((rect.top() - 1) * dpr);
@@ -7023,7 +7268,9 @@ TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialB
                 frame.mapping.timeToScreenX(end + minute / 2), 0, 0, dpr, candle_pixels::axisSnap(frame.raster).x).x;
             EXPECT_LT(x.lo * dpr, right);
             EXPECT_GT(x.hi * dpr, right);
-            EXPECT_TRUE(ink(image.pixel(right - 1, bottom - 1))) << "partial bar ends at the gutter";
+            EXPECT_EQ(image.pixel(right - 1, bottom - 1), qRgb(33, 3, 29));
+            EXPECT_EQ(image.pixel(right - 1, bottom - 2), qRgb(237, 24, 202))
+                << "partial bar ends at the gutter without a false vertical edge";
         }
     };
     ASSERT_EQ(chart->layers()->footerMode(), "exact");

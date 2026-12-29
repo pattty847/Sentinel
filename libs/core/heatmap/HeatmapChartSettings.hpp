@@ -17,9 +17,9 @@ struct HeatmapChartSettings {
     int64_t manualTick = 100;
     int crossfadeMs = 150;
     bool showBandEdges = false;
-    std::string palettePreset = "Electric"; // five legacy presets, or Custom
-    std::vector<GradientStop> bidGradient{{0, "#000000"}, {1, "#00ffff"}};
-    std::vector<GradientStop> askGradient{{0, "#000000"}, {1, "#ffc800"}};
+    std::string palettePreset = "Tide";
+    std::vector<GradientStop> bidGradient{{0, "#00000000"}, {1, "#5ad5ef"}};
+    std::vector<GradientStop> askGradient{{0, "#00000000"}, {1, "#ffae78"}};
     double sensitivityMin = 0.05, sensitivityMax = 50, opacity = 1; // active symbol, base units
     std::string sensitivitySymbol; // active symbol; empty for direct layer callers
     bool sensitivityReady = true;  // false until an unsaved symbol has a price
@@ -53,6 +53,7 @@ struct HeatmapChartSettings {
     double candleBodyFraction = 0.85;
     int candleMaxBodyPx = 71; // logical pixels
     std::string volumeUpColor = "auto", volumeDownColor = "auto";
+    bool volumeConnected = true;
     bool volumeCustomWidth = false;
     double volumeBodyFraction = 0.85;
     int volumeMaxBodyPx = 71;
@@ -61,9 +62,12 @@ struct HeatmapChartSettings {
     int volumePanePx = 64; // preferred logical height, independent of the overlay band
     double volumeBandPercent = 22;
     double volumeOpacity = 0.45;
-    // Cumulative volume delta strip; height in logical px, 0..400 (0 disables).
+    // Indicator heights use logical px, 0..400 (0 disables). The order
+    // includes hidden indicators so each can return to the same slot.
     bool flowFooter = false;
-    int cvdStripPx = 0;
+    std::string footerMode = "exact";
+    std::string paneOrder = "volume,cvd,rsi";
+    int cvdStripPx = 0, rsiStripPx = 0;
     std::string cvdReset = "visible", cvdStyle = "line", cvdFillAnchor = "auto";
     // Flow-backed footprint presentation.
     std::string footprintFill = "brightness";

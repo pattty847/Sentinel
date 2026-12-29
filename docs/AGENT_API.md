@@ -174,7 +174,7 @@ $200 and ETH-USD offers the same list through $100; each is included only when
 loaded data can build it. Other symbols keep the full preset policy.
 If no tick in a temporary list is buildable, `offeredPresets` uses the original
 buildable list. A saved buildable tick outside the menu remains selected and is
-labelled hidden in the header and Settings tab.
+labelled hidden in the header and the Tick section of Chart Settings.
 
 For walls, `from_ms`/`to_ms` or `startMs`/`endMs` select a half-open time range; the
 `from_ms`/`to_ms` form requires both bounds. Duplicate forms of one bound are an error.
@@ -246,8 +246,8 @@ the current process. The reply reports normalized settings after validation.
 | `manualTick` | Positive integer price units; snaps to an offered preset for the selected symbol and timeframe. |
 | `crossfadeMs`, `gpuCapBytes`, `uploadBudgetBytes`, `prefetchTiles`, `liveMinIntervalMs` | Integer timing and GPU budget controls. |
 | `showBandEdges`, `smoothZoomOut`, `showTelemetry`, `extendHeatmap` | Boolean heatmap and UI controls. |
-| `palettePreset` | `Electric`, `Fire`, `Ocean`, `Monochrome`, `Matrix`, or `Custom`. |
-| `bidGradient`, `askGradient` | Arrays of 2..16 `{position,color}` stops, from position 0 to 1, with ordered positions and `#RRGGBB[AA]` colors. |
+| `palettePreset` | `Tide` (default), `Electric`, `Fire`, `Ocean`, `Monochrome`, `Matrix`, or `Custom`. |
+| `bidGradient`, `askGradient` | Arrays of 2..16 `{position,color}` stops, from position 0 to 1, with ordered positions and `#RRGGBB[AA]` colors. Alpha is last and defaults to opaque. Use `00` on the Low stop for a transparent start. |
 | `sensitivityMin`, `sensitivityMax`, `opacity` | Numeric liquidity range and opacity controls. |
 | `showTrades`, `tradesAboveCandles`, `showPriceLine` | Boolean trade bubbles and price line controls. |
 | `crosshair` | Boolean pointer mode: `true` the crosshair (guides with price and time readouts), `false` the regular arrow. |
@@ -263,14 +263,18 @@ the current process. The reply reports normalized settings after validation.
 | `candleBodyOpacity`, `candleBodyFraction`, `volumeBandPercent`, `volumeOpacity` | Numeric candle and volume sizing. |
 | `candleWickWidth`, `candleMaxBodyPx` | Integer candle widths. |
 | `volumeUpColor`, `volumeDownColor` | `#RRGGBB` or `auto` to follow that candle colour. |
-| `volumeCustomWidth` | Boolean. False follows candle sizing. True uses saved volume sizing. To start at the current candle width, send the candle fraction and cap as `volumeBodyFraction` and `volumeMaxBodyPx` in the same patch. |
+| `volumeConnected` | Boolean, default true. Adjacent bars meet at their time boundaries in both placements. False matches candle widths. Missing periods stay empty. |
+| `volumeCustomWidth` | Boolean. True overrides `volumeConnected` with saved volume sizing. To start at the current candle width, send the candle fraction and cap as `volumeBodyFraction` and `volumeMaxBodyPx` in the same patch. |
 | `volumeBodyFraction`, `volumeMaxBodyPx` | Custom volume sizing. Fraction 0.3..1 and integer cap 5..120 logical pixels. |
 | `showVolumeBars` | Boolean. Show volume bars even when candles are hidden. |
-| `volumePlacement` | `overlay` (default) uses `volumeBandPercent` on price. `pane` uses a separate pane below the optional flow footer and above CVD. Hiding Volume keeps both sizes. |
+| `volumePlacement` | `overlay` (default) uses `volumeBandPercent` on price. `pane` uses a separate pane below the optional flow footer, ordered by `paneOrder`. Hiding Volume keeps both sizes. |
 | `volumePanePx` | Preferred separate pane height in logical pixels. Integer clamped to 24..400, default 64. |
 | `candleStyle` | `candle`, `hollow`, or `line`. |
 | `flowFooter`, `footprintNumbers`, `showLadder`, `showWallRadar` | Boolean flow, footprint and ladder controls. |
-| `cvdStripPx`, `ladderWidthPx` | Integer strip and ladder widths in logical pixels. |
+| `cvdStripPx`, `rsiStripPx` | Integer indicator height in logical pixels, clamped to 0..400. Zero hides the indicator. |
+| `paneOrder` | Comma-separated permutation of `volume,cvd,rsi` (default), including hidden indicators. |
+| `footerMode` | `exact` (default) for colored cells or `adaptive` for text. Visibility is independent. |
+| `ladderWidthPx` | Integer ladder width in logical pixels. |
 | `cvdReset` | `visible`, `day`, `week`, or `session`. |
 | `cvdStyle` | `line` or `area`. |
 | `cvdFillAnchor` | `auto`, `zero`, `edge`, or `none`. |
@@ -323,6 +327,18 @@ the state even if the layer is hidden or incompatible data pauses the display.
 Send `{"footprintRowMode":"auto"}` to release it in any of those states. The command
 leaves the heatmap tick alone and is available only on the layers route.
 
+The UI calls `auto` Adaptive and `fixed` Manual. **Footprint > Tick size** also
+allows a specific compatible manual price. The API still captures the current
+increment and reports the current selection immediately during a pan, even when
+the chart key briefly defers a loading notice. In `heatmap/state`, divide
+`manualTickUnits` by the price scale to compare the preset with `footprintRowStep`.
+`tick` is the grid step chosen for the current view in price units. It can be coarser
+than the preset at a wide zoom. `drawnTickUnits` identifies the last rendered
+heatmap grid in integer units and can be stale while that layer is hidden.
+The quote dust threshold limits printed side amounts, or combined row activity in a
+narrow strip. The 0.01 base-unit floor remains in effect at a zero quote threshold.
+Neither threshold changes the flow footer totals.
+
 In a hosted GUI, enable the feed with `POST /api/v1/layers` and `{"profiles":true}`.
 Until then, the GET result has `status:"disabled"` and an empty array. With a feed, status is
 `building`, `ready`, or `unavailable`.
@@ -364,12 +380,14 @@ These changes follow the usual persistence rules. Updates to other docks alone
 preserve the Order Book preference.
 
 Input `kind` is `wheel`, `dragStart`, `dragMove`, `dragEnd`, `click`, or `doubleClick`.
-`target` is `chart`, `priceAxis`, `timeAxis`, `volume`, `cvd`, `footer`, or `header`.
+`target` is `chart`, `priceAxis`, `timeAxis`, `volume`, `cvd`, `rsi`, `footer`, or `header`.
 Coordinates are finite, nonnegative logical pixels relative to that target's top-left,
 strictly inside its visible region and at most 1,000,000 at decode time. A hidden pane
-returns `input_unavailable`. The `volume` target covers the separate pane up to the
-price-axis gutter. It is unavailable in overlay mode. Start a drag near the top
-divider to resize, or inside the pane away from either divider to pan time.
+returns `input_unavailable`. The `volume`, `cvd` and `rsi` targets include each
+indicator’s value gutter, aligned with the price-axis column. A drag in that gutter
+scales only that indicator. A double-click there restores automatic scaling.
+The `volume` target is unavailable in overlay mode. Start a drag near an indicator’s
+top divider to resize it, or inside the plot away from either divider to pan time.
 Coordinates follow the target's current position as the divider moves. For example,
 with a 64 px Volume pane and enough space, use `dragStart` at `y=1`, `dragMove` at
 `y=13`, then `dragEnd` at `y=1` relative to the moved pane to save a 52 px height.
@@ -415,7 +433,11 @@ historical data, and a hidden chart may leave an operation applied without a fra
 Use `target=window` for the Sentinel window or `target=heatmap` for the chart.
 Other widget targets are `orderBook`, `watchlist`, `stockChart`, `paperTrading`, `sec`,
 `copenet`, `telemetry`, `statusBar`, `toolbar`, `chartmenu`, and `settings` or
-`settings:Chart|Tick|Look|Budgets|Live|Debug|TPO`. Show a hidden dock first.
+`settings:<section>`. The section can be `Chart`, `Candles`, `Volume`, `Heatmap`, `Footprint`,
+`Order Flow`, `Trades`, `TPO`, `Tick`, or `Advanced`. Encode spaces as `%20` in URLs, for
+example `target=settings:Order%20Flow`. Older targets still work. `Look` opens Heatmap,
+`Live` opens the refresh controls in Tick, and `Budgets` and `Debug` open the corresponding
+groups in Advanced. Show a hidden dock first.
 `main` is a screen-region target allowed only outside agent-host mode; agents must use
 the Sentinel widget targets above. `afterOperation` makes the v1 route wait for the
 operation's frame before capture. The process accepts at most one screenshot per second.

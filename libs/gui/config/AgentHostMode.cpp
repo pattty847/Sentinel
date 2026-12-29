@@ -1,4 +1,5 @@
 #include "AgentHostMode.hpp"
+#include "ChartSettingsSections.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -113,9 +114,7 @@ bool screenshotTargetAllowed(const QString& target) {
         target == "toolbar" || target == "chartmenu" || target == "settings")
         return true;
     // The legacy /screenshot route skips codec validation; keep this list exact too.
-    if (target.startsWith("settings:"))
-        return QStringList{"Chart", "Tick", "Look", "Budgets", "Live", "Debug", "TPO"}.contains(target.mid(9));
-    return false;
+    return chartsettings::isSectionTarget(target);
 }
 
 void resetForTests() {

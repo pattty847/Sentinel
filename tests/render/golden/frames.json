@@ -1,19 +1,19 @@
 {
     "keys": {
         "Metal:Apple M4": {
-            "01.rest-auto-candles": "50e72cd8ea76056e8ecfd719364f04dcf92b005360769826445fd983cbaf39d2",
-            "02.manual-tick": "5843ee0d3d03f805b2eb28c206bed2893c737e668e562d3bc839bbc95a9356f6",
-            "03.mid-glide-65ms": "7dcd8e1bd74fd3f9a9262e51d6a43134fff69e73fce58fc24c96aab2aa8042e2",
-            "04.drag-0.3px": "36644cc65c697dd0963ce642f7b7d2b0bd38e1857562469202bbda67dfed82b8",
+            "01.rest-auto-candles": "ea68263f7bedb0aa71bffee4073e254df9f39d4b78445901805502d154cd1310",
+            "02.manual-tick": "b42e52c39b82cf52c49206b4a74c5d1fbd28f8528000721f8b5280bfe6819b8a",
+            "03.mid-glide-65ms": "6d507c2e4407f7fe3b7176e9bde27f50df7d79118ab8b23be749fc127b119f82",
+            "04.drag-0.3px": "d9824e0c58cbed10be2c781da36abee24595751520c8e91102731cbf9f29189c",
             "05.follow-live-step": "2eeb87dfbcd41c19ddd4269890ada5ef8f35379b39ae0e2484634181a4f65bb1",
-            "08.footprint": "aa808fe41730f698e11172e19b9e38f30098d5ff3bfde52bfbff374c75cd3456",
-            "09.labels": "f38efdd7689aa2f429d888de0b71b993bda003ec998f29448ef7d0d388877552",
-            "10.trade-bubbles": "53a1b49d95fd416760133088ec3f5f903a5df0cb0691f662a2d7da318711364c",
+            "08.footprint": "8912eb2e0198fa08a541284e633f9bce2042e664ea6ffd0717e967aa31e040a4",
+            "09.labels": "2286371babe4192e2ad2c3317081511eb59ded454cb4cdc15b950ef29693d04b",
+            "10.trade-bubbles": "11e53d9e7bc76b30202f06989057824144e615c396b4656286b98be69d302403",
             "11.after-1m-to-15m": "584f07a139c7f69082b80ddb4f94538d5a3998be7ebeb515a9fffaf4d39f423b",
-            "12.rest-dpr2": "9267fbcfc99066b85b05828d46e5ee8365cc9daddddb9cd81166099005cc4082",
-            "13.footprint-strip": "212cb4c4d3cb029b4c77a63c949dfedd3bd542f50f7fad97d6441c3722c87200",
-            "14.footprint-cells-bands": "a96eca5724b00f23e37e5a36fc7922a5e2f82bd722728285b73b92720be92b7e",
-            "15.cvd-strip": "787136f9ec53ff11cf0a50a4a404b6be93f0391fe4d302c66571bd848aa10d52",
+            "12.rest-dpr2": "3056d0255b264d7dba479288013298a58a813bd11a0d6f03845cb86a5664702d",
+            "13.footprint-strip": "489062ddd5dc3f2c6541bf09f96930e8011d57188552354e0389affac34fa28b",
+            "14.footprint-cells-bands": "0db0240e7d6fbb5fa050eb2dc38aa8d9c66bc77932e487c9564e29e2ddfddf9e",
+            "15.cvd-strip": "b5c6e6c44ecb112c8dad9b6a58dc50257927b9de518d70eac06209976b203e67",
             "16.profiles-normal-dpr1": "b457aeb87850c0519875c961ed595bf5544e50dee297ab08bccb2c2ee4034b12",
             "16.profiles-normal-dpr2": "5e8120f3fd2c689ce31735e6e62bb1a28a74570452650de12ef29f007f5df8db",
             "17.profiles-subpixel-dpr1": "d5c8ade1d129ac325c1ed44882a58d2b41a79ac4d2990b49401f003cfd944774",
@@ -34,13 +34,13 @@
             "24.profiles-tpo-session-split-dpr2": "0860526addb2f2bea9e086e0a697406938889af6c08d9f3d02151fec57954aa0",
             "25.profiles-tpo-session-split-top-dpr1": "c2fbbe87048ae3df89efe8a790e2aae72a4e893960151e3347d9d4451a2303a7",
             "25.profiles-tpo-session-split-top-dpr2": "f99a58aa25a4496075a6a0eeca881d935958638cc03a9500abdb1996b4d60b6f",
-            "26.ladder-radar": "73579363d3796dd32166a3adf66aa7b718483264ff905977b15ad8cb11b6ebc3",
+            "26.ladder-radar": "dc8ecc15ad97a014f15a2b897b2b8c18068f97639fa5daece4a96598679ecc5d",
             "27.heatmap-extend": "58f0e1966a46bf2a642c0800f69f136c0b9f413504e48acbb86ee3c4ea032348",
             "28.profiles-naked-far-dpr1": "fedff6c588133045da57d114cb0a2cfb208913fab26781755cf44ee1495b5049",
             "28.profiles-naked-far-dpr2": "10718c3d0466bacf1371dfcbd291d4515620e0a4c3d72c1363b6220b7e1d2bca",
             "29.profiles-naked-squares-dpr1": "3c44701d5673595ce842c11f40ef5e9b94dc7f44ff2e0b0ef2e01e0c1f874a15",
             "29.profiles-naked-squares-dpr2": "656bb3d6b8ba1728294a1cc2064b8f0936aa48671ed1f663778a8b85f96456bd",
-            "30.order-flow-panes": "6b7b2aaaf1156da4667552022132238025c6b068c58e4b14261ec7370f6c4b4e"
+            "30.order-flow-panes": "37751a456e7631d980a7613e34b27a0760325ea4b534154320ae2a6a80bf8b8c"
         }
     },
     "version": 1

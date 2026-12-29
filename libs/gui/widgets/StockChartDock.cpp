@@ -1,5 +1,6 @@
 // Sentinel — StockChartDock
 #include "StockChartDock.hpp"
+#include "SecUi.hpp"
 #include "../config/TooltipHelp.hpp"
 #include "../mainwindow/QmlSceneController.h"
 
@@ -144,6 +145,8 @@ void StockChartDock::buildUi() {
     m_qmlContainer = QWidget::createWindowContainer(m_quickView, m_contentWidget);
     m_qmlContainer->setFocusPolicy(Qt::StrongFocus);
     layout->addWidget(m_qmlContainer, 1);
+    m_secDiagnostics = new secUi::Diagnostics;
+    layout->addWidget(m_secDiagnostics);
 
     m_contentWidget->setLayout(layout);
 
@@ -201,7 +204,8 @@ void StockChartDock::onPeriodChanged(const QString& period) {
     }
 }
 
-void StockChartDock::acceptCandles(quint64 request, const QByteArray& output, const QString& error) {
+void StockChartDock::acceptCandles(quint64 request, const QByteArray& output, const QString& error,
+                                   const QString& diagnostics) {
     if (request != m_request || !m_pending) return;
     m_pending = false;
     auto* root = qmlRoot();
@@ -216,7 +220,13 @@ void StockChartDock::acceptCandles(quint64 request, const QByteArray& output, co
         setStatus(QJsonDocument::fromJson(providerError).object().value("error").toString("yfinance returned an error"), true);
         return;
     }
-    if (!error.isEmpty()) { setStatus(error, true); return; }
+    if (!error.isEmpty()) {
+        // Environment and import failures can occur before the helper emits ERROR_DATA.
+        QString detail = diagnostics.simplified().replace(QDir::homePath(), QStringLiteral("~"));
+        if (detail.size() > 500) detail = detail.left(499) + QChar(0x2026);
+        setStatus(detail.isEmpty() ? error : error + '\n' + detail, true);
+        return;
+    }
     const auto document = QJsonDocument::fromJson(payload);
     const auto obj = document.object();
     if (!document.isObject() || obj["ticker"].toString() != m_currentTicker || obj["period"].toString() != m_currentPeriod) {
@@ -263,6 +273,7 @@ void StockChartDock::onSecSignalsReady(const QJsonObject& payload) {
 }
 
 void StockChartDock::onSecApiError(const QString& error) {
+    m_secDiagnostics->setDetails(m_secApiClient->diagnostics());
     if (auto* root = qmlRoot()) {
         root->setProperty("secSignalsLoading", false);
         QMetaObject::invokeMethod(root, "clearSecSignals");
@@ -277,6 +288,7 @@ void StockChartDock::clearData() {
     m_pending = false;
     if (m_runner) m_runner->cancel();
     m_secApiClient->cancel();
+    m_secDiagnostics->setDetails({});
     if (auto* root = qmlRoot()) {
         QMetaObject::invokeMethod(root, "clearChart");
         root->setProperty("loading", false);

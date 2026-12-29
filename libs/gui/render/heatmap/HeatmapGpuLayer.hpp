@@ -125,6 +125,7 @@ public:
     int64_t tfMs() const { return tfMs_; }
     const std::string &symbol() const { return symbol_; }
     bool manualTickLocked() const { return manualUnits_ > 0; }
+    bool tickSuggested() const { return manualUnits_ > 0 && !tickMemory_.get(symbol_, tfMs_); }
     int64_t manualTickUnits() const { return manualUnits_; }
     void resetManualTick();
     int64_t tickUnits() const { return tickUnits_; } // chosen for the last frame
@@ -152,6 +153,7 @@ public:
     std::vector<int64_t> offeredTickUnits() const { return offered_; }
     bool manualTickBuildable() const;
     QString resolutionIndicator() const;
+    QString depthNotice() const;
     const HeatmapTileStats &tileStats() const { return *tileStats_; }
     // The stats every node of this layer writes (one object for the layer's life).
     std::shared_ptr<HeatmapTileStats> tileStatsPtr() const { return tileStats_; }

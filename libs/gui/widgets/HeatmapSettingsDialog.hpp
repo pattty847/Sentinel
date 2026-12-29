@@ -1,12 +1,8 @@
 #pragma once
 class QFormLayout;
-// Chart settings (S6c, S7b): every HeatmapChartSettings field in six tabs
-// (Chart, Tick, Look, Budgets, Live, Debug) plus the chart's TPO controls. The
-// Chart tab holds the liquidity labels and the candle style. Changes apply
-// live through HeatmapSettingsModel::apply (persisted per chart) and the dialog
-// follows the model's changed() signal, so Agent API and header changes show here.
-// Widgets carry objectNames equal to the setting keys (tests and inspection).
-#include "heatmap/HeatmapChartSettings.hpp"
+// Feature pages share the same settings model as the header, chart menu and
+// Agent API. Controls keep their stable setting keys as object names.
+#include "HeatmapGradientEditor.hpp"
 #include "config/ConfigTypes.hpp"
 #include "models/ChartHeaderRules.hpp"
 #include <QDialog>
@@ -17,6 +13,8 @@ class QFormLayout;
 #include <vector>
 #include "chart/shell/TradeBubbleStyleStore.hpp"
 #include <memory>
+#include <initializer_list>
+#include <utility>
 
 class UnifiedGridRenderer;
 class QCheckBox;
@@ -25,35 +23,12 @@ class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
-class QScrollArea;
+class ChartSettingsNavigation;
 class QSlider;
 class QSpinBox;
 class QTabWidget;
-class QTableWidget;
+namespace chartsettings { class PalettePreview; }
 namespace heatmap { class HeatmapSettingsModel; }
-
-// Edits one gradient: ordered stops (position 0..1, colour). Emits edited() on a
-// user change; stops() may be invalid (the model's S6a validation decides).
-class HeatmapGradientEditor : public QWidget {
-    Q_OBJECT
-public:
-    explicit HeatmapGradientEditor(const QString &objectName, QWidget *parent = nullptr);
-    void setStops(const std::vector<heatmap::GradientStop> &stops);
-    std::vector<heatmap::GradientStop> stops() const;
-    QTableWidget *table() const { return table_; }
-    void addStop();
-    void removeStop();
-    void setStopColor(int row, const QString &color); // as the colour picker does
-signals:
-    void edited();
-protected:
-    void paintEvent(QPaintEvent *event) override;
-private:
-    void addRow(double position, const QString &color);
-    QTableWidget *table_ = nullptr;
-    QPushButton *add_ = nullptr, *remove_ = nullptr;
-    bool loading_ = false;
-};
 
 class HeatmapSettingsDialog : public QDialog {
     Q_OBJECT
@@ -72,18 +47,20 @@ public:
     void refreshFromModel();
     void refreshFromRenderer();
     void focusVolume(QQuickItem *anchor);
+    // Open a feature by name, accepting legacy deep links. Invalid names leave the dialog unchanged.
+    bool selectSection(const QString &name);
     QTabWidget *tabs() const { return m_tabs; }
     QString statusText() const;
-    // The settings keys each tab owns (its Reset button restores them).
+    // Stable keys restored by each reset action. Tick and Advanced have two distinct scopes.
     static QStringList tabKeys(const QString &tab);
     // The size to open at: the saved size if it is a sane QSize (else 600x720),
     // clamped to the screen's available area.
     static QSize restoredSize(const QVariant &saved, const QRect &available);
-    // The fixed width a form field gets: 64, 96 or 128 px, a combo wider when its widest
-    // choice (text, icon or both) needs it. The dialog sizes every field with it; tests measure.
+    // Preferred widths expand for numbers, units and named choices.
     static int fieldWidth(QWidget *field);
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void hideEvent(QHideEvent *event) override; // remembers the dialog's size
 
@@ -96,12 +73,14 @@ signals:
 private:
     void buildUi();
     QWidget *buildChartTab();
-    void addVolumeControls(QFormLayout *form, QWidget *page);
     QWidget *buildTickTab();
-    QWidget *buildLookTab();
-    QWidget *buildBudgetsTab();
-    QWidget *buildLiveTab();
-    QWidget *buildDebugTab();
+    QWidget *buildCandlesTab();
+    QWidget *buildVolumeTab();
+    QWidget *buildHeatmapTab();
+    QWidget *buildFootprintTab();
+    QWidget *buildOrderFlowTab();
+    QWidget *buildTradesTab();
+    QWidget *buildAdvancedTab();
     QWidget *buildTpoTab();
     QPushButton *resetButton(const QString &tab, QWidget *parent);
     void apply(const QJsonObject &patch, bool persist = true);
@@ -119,11 +98,12 @@ private:
     ClientTpoConfig m_tpoDefaults;
 
     QTabWidget *m_tabs = nullptr;
-    QScrollArea *m_chartScroll = nullptr;
+    ChartSettingsNavigation *m_navigation = nullptr;
     QLabel *m_status = nullptr;
-    // Chart (S7b labels: chart settings; candle style: renderer state)
-    void addFlowControls(QFormLayout*, QWidget*);
+    QCheckBox *m_wallRadar = nullptr;
     void addTimeZoneRow(QFormLayout*, QWidget*);
+    void addChoice(QFormLayout *, const char *key, const char *label,
+                   std::initializer_list<std::pair<const char *, const char *>> choices, const char *help);
     void refreshBubbleStyle();
     std::string bubbleProduct() const;
     class TradeBubbleStyleEditor* m_bubbleStyleEditor = nullptr;
@@ -131,7 +111,7 @@ private:
     QComboBox *m_tradeMinMode = nullptr;
     QDoubleSpinBox *m_tradeMinNotional = nullptr;
     QComboBox *m_labelCurrency = nullptr;
-    // Advanced: the chart text rule.
+    // Chart text shared by heatmap, footprint and TPO.
     void addTextRuleControls(QFormLayout *, QWidget *);
     QSpinBox *m_textMinPx = nullptr, *m_textMaxPx = nullptr;
     QComboBox *m_candleStyle = nullptr;
@@ -139,21 +119,26 @@ private:
     QPushButton *m_candleDownColor = nullptr;
     QPushButton *m_candleWickColor = nullptr;
     QPushButton *m_candleWickAuto = nullptr;
-    QWidget *m_candlePreview = nullptr;
+    QDoubleSpinBox *m_dust = nullptr;
     QPointer<QQuickItem> m_volumeAnchor;
     QCheckBox *m_showVolumeBars = nullptr;
     QSpinBox *m_volumePanePx = nullptr;
-    QCheckBox *m_volumeCustomWidth = nullptr;
+    QCheckBox *m_volumeConnected = nullptr, *m_volumeCustomWidth = nullptr;
     QSpinBox *m_volumeBodyFraction = nullptr, *m_volumeMaxBodyPx = nullptr;
     QPushButton *m_volumeUpColor = nullptr, *m_volumeDownColor = nullptr;
     QPushButton *m_volumeUpAuto = nullptr, *m_volumeDownAuto = nullptr;
     QSpinBox *m_volumeBandPercent = nullptr, *m_volumeOpacity = nullptr;
     // Tick
     QComboBox *m_manualTick = nullptr;
-    // Look
+    // Heatmap
+    void refreshTone();
     QComboBox *m_palette = nullptr;
+    chartsettings::PalettePreview *m_palettePreview = nullptr;
+    QWidget *m_custom = nullptr;
+    QPushButton *m_editCustom = nullptr;
     HeatmapGradientEditor *m_bidGradient = nullptr;
     HeatmapGradientEditor *m_askGradient = nullptr;
+    QLabel *m_rangeSource = nullptr;
     QDoubleSpinBox *m_sensitivityMin = nullptr;
     QDoubleSpinBox *m_sensitivityMax = nullptr;
     QCheckBox *m_crossfadeOn = nullptr;

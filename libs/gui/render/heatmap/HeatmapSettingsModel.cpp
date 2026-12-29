@@ -81,6 +81,7 @@ void HeatmapSettingsModel::selectSymbol(const std::string &symbol) {
     settings_.sensitivitySymbol = symbol;
     if (const auto saved = store_.loadSensitivity(symbol)) {
         activeRangeSaved_ = true;
+        userEditedRange_ = saved->origin == HeatmapSettingsStore::RangeOrigin::User;
         settings_.sensitivityMin = saved->min;
         settings_.sensitivityMax = saved->max;
         settings_.sensitivityReady = true;
@@ -162,6 +163,7 @@ QString HeatmapSettingsModel::apply(const QJsonObject &patch, bool persist) {
     if (!onOwnerThread("apply")) return offThreadError();
     const Context context = context_ ? context_() : Context{};
     const bool rangeEdited = patch.contains("sensitivityMin") || patch.contains("sensitivityMax");
+    const bool changedOrigin = rangeEdited && !userEditedRange_;
     if (rangeEdited && persist) refreshCurrentPrice();
     std::optional<HeatmapSettingsStore::SensitivityRange> sensitivity;
     if (rangeEdited && persist)
@@ -177,7 +179,7 @@ QString HeatmapSettingsModel::apply(const QJsonObject &patch, bool persist) {
         if (persist && symbol == activeSymbol_ && !symbol.empty()) activeRangeSaved_ = true;
     }
     const bool explicitTick = patch.contains("manualTick");
-    if (next == settings_ && !explicitTick) return {};
+    if (next == settings_ && !explicitTick && !changedOrigin) return {};
     settings_ = std::move(next);
     sLog_App("Heatmap settings changed chart=" << chartId_ << " keys=" << patch.keys().join(',')
              << " persist=" << persist);

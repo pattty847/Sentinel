@@ -1,4 +1,5 @@
 #include "AgentApiCodec.hpp"
+#include "../config/ChartSettingsSections.hpp"
 #include "../render/heatmap/HeatmapSettingsStore.hpp"
 #include "../models/ChartInstrument.hpp"
 #include "../../core/config/ConfigTypes.hpp"
@@ -219,11 +220,10 @@ ParseResult RequestParser::feed(const QByteArray& bytes) {
 }
 
 bool isWidgetScreenshotTarget(const QString& target) {
-    static const QStringList tabs{"Chart", "Tick", "Look", "Budgets", "Live", "Debug", "TPO"};
     static const QStringList docks{"orderBook", "watchlist", "stockChart", "paperTrading",
                                    "sec", "copenet", "telemetry", "statusBar"};
     return docks.contains(target) || target == "window" || target == "toolbar" || target == "chartmenu" || target == "settings" ||
-           (target.startsWith("settings:") && tabs.contains(target.mid(9)));
+           chartsettings::isSectionTarget(target);
 }
 
 ValidationResult validateQuery(const Request& request, const QString& activeSymbol) {
@@ -470,7 +470,7 @@ ControlValidation validateControl(const Request& request, const std::optional<QL
         for (auto it = obj.begin(); it != obj.end(); ++it)
             if (!keys.contains(it.key())) return reject("invalid_field", "Unknown input field");
         const QStringList kinds{"wheel", "dragStart", "dragMove", "dragEnd", "click", "doubleClick"};
-        const QStringList targets{"chart", "priceAxis", "timeAxis", "volume", "cvd", "footer", "header"};
+        const QStringList targets{"chart", "priceAxis", "timeAxis", "volume", "cvd", "rsi", "footer", "header"};
         if (!obj["kind"].isString() || !kinds.contains(obj["kind"].toString())) return reject("invalid_kind", "Unknown input kind");
         if (!obj["target"].isString() || !targets.contains(obj["target"].toString())) return reject("invalid_target", "Unknown input target");
         for (const char *key : {"x", "y"})

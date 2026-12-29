@@ -215,10 +215,24 @@ class HostTrust(unittest.TestCase):
             self.assertRefused("bad_target", gh.shot, {"name": "a", "target": target})
         for target in ("window", "heatmap", "orderBook", "watchlist", "stockChart", "paperTrading",
                        "sec", "copenet", "telemetry", "statusBar", "toolbar", "chartmenu",
-                       "settings", "settings:TPO"):
+                       "settings", "settings:TPO", "settings:Chart", "settings:Tick", "settings:Look",
+                       "settings:Budgets", "settings:Live", "settings:Debug", "settings:Candles",
+                       "settings:Volume", "settings:Heatmap", "settings:Footprint", "settings:Order Flow",
+                       "settings:Trades", "settings:Advanced"):
             self.assertIsNotNone(gh.SHOT_TARGETS.fullmatch(target), target)
         for name in ("", "../x", "a/b", "x" * 65, "a b"):
             self.assertRefused("bad_name", gh.shot, {"name": name})
+
+    def test_settings_section_spaces_use_qurl_encoding(self):
+        class Running:
+            def poll(self):
+                return None
+        active = {"proc": Running(), "lastUsed": 0, "lastShot": time.time() - 5,
+                  "port": 17130, "shotDir": self.tmp.name, "renderer": "gpu"}
+        with patch.object(gh, "session", active), patch.object(gh, "gui_get", return_value=(
+                500, {"ok": False, "error": {"message": "settings_not_visible"}})) as get:
+            self.assertRefused("dock_not_visible", gh.shot, {"name": "flow", "target": "settings:Order Flow"})
+            self.assertIn("target=settings%3AOrder%20Flow", get.call_args[0][1])
 
     def test_hidden_dock_shot_explains_how_to_show_it(self):
         class Running:
