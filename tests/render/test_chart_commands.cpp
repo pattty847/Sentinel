@@ -4,6 +4,7 @@
 #include "UnifiedGridRenderer.h"
 #include "config/GuiConfigStore.hpp"
 #include "drawing/DrawingEditor.hpp"
+#include "heatmap/HeatmapChartSettings.hpp"
 #include "mainwindow/MainChartPreferences.hpp"
 #include "mainwindow/HeatmapChartControls.hpp"
 #include "mainwindow/QmlSceneController.h"
@@ -23,6 +24,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QQmlContext>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStatusBar>
@@ -239,6 +241,66 @@ TEST_F(ChartKeys, OrderFlowUsesTheChartDefaultAndSharesBothMenus) {
     for (auto* action : all->actions()) count += action->text() == "Order flow";
     EXPECT_EQ(count, 1);
     controls.setRenderer(nullptr);
+}
+
+TEST_F(ChartKeys, CandleReadoutPassesHoverAndClicksThroughToThePlot) {
+    auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+    auto* legend = root->findChild<QQuickItem*>("candleReadout");
+    ASSERT_TRUE(canvas && legend && legend->isVisible());
+    constexpr qint64 start = 1'700'000'040'000, minute = 60'000;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (int i = 0; i < 150; ++i) {
+        const auto t = start + i * minute;
+        bars.push_back({t, t + minute, 100, 105, 95, 101, 1.0 + i});
+    }
+    CandleSeriesBuffer buffer;
+    buffer.applyHistory("BTC-USD", minute, bars);
+    canvas->setActiveSymbol("BTC-USD");
+    canvas->view()->setTimeframe(minute);
+    canvas->setCandleBuffer(&buffer);
+    const auto detach = qScopeGuard([&] { canvas->setCandleBuffer(nullptr); });
+    canvas->view()->setViewport(start + 25 * minute, start + 125 * minute, 90, 110);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return canvas->currentTimeAxisMapping().valid; }));
+
+    auto& readout = canvas->view()->readout();
+    const auto at = [canvas](double x, double y) { return canvas->mapToScene({x, y}).toPoint(); };
+    for (bool guides : {true, false}) {
+        SCOPED_TRACE(guides ? "crosshair" : "arrow");
+        heatmap::HeatmapChartSettings settings;
+        settings.crosshair = guides;
+        canvas->candles()->setCrosshair(settings);
+        model->setCrosshair(guides);
+
+        // Sample two different candles below the legend, then revisit each through its text.
+        QTest::mouseMove(view, at(26, 80));
+        ASSERT_TRUE(readout.hasBar());
+        const auto left = readout.line();
+        QTest::mouseMove(view, at(210, 80));
+        ASSERT_TRUE(readout.hasBar());
+        const auto right = readout.line();
+        ASSERT_NE(left, right);
+        ASSERT_GT(legend->width(), 210);
+        ASSERT_GT(legend->height(), 11);
+
+        // A spurious leave can collapse the legend and restore it within the same mouse move.
+        int drops = 0;
+        QObject observer;
+        QObject::connect(&readout, &chart::CandleReadoutQml::changed, &observer, [&] {
+            if (!readout.hasBar()) ++drops;
+        });
+        QTest::mouseMove(view, at(210, 11));
+        EXPECT_EQ(readout.line(), right);
+        QTest::mouseMove(view, at(26, 11));
+        EXPECT_EQ(readout.line(), left);
+        EXPECT_EQ(drops, 0);
+        QTest::mouseMove(view, at(26, -10)); // leave the plot for the header
+        EXPECT_EQ(readout.line(), readout.title());
+        EXPECT_EQ(drops, 1);
+
+        QTest::mousePress(view, Qt::LeftButton, {}, at(26, 11));
+        EXPECT_EQ(view->mouseGrabberItem(), canvas);
+        QTest::mouseRelease(view, Qt::LeftButton, {}, at(26, 11));
+    }
 }
 
 TEST_F(ChartKeys, PriceAxisOwnsTheLabelMenuAndTogglesEachRowIndependently) {

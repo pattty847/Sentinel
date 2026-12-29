@@ -37,6 +37,7 @@ public:
     void paneCursor(const void* pane, double x, bool inside);
     void arrowCursor(double x, double y, bool inside);
 private:
+    bool itemHover(QEvent*);
     bool keyPress(QKeyEvent&);
     void point(QPointF at, const void* pane = nullptr);
     void repoint();

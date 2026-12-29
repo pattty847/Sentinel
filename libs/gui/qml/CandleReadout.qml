@@ -40,6 +40,8 @@ Rectangle {
         height: root.rowH
         verticalAlignment: Text.AlignVCenter
         textFormat: Text.StyledText
+        // Styled text can take hover from the plot even without links. Give both rows an empty hit area.
+        containmentMask: Item {}
         // Match the chart header's native glyphs as the legend changes with hover.
         renderType: Text.NativeRendering
         elide: Text.ElideRight
