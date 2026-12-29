@@ -1,12 +1,12 @@
 #pragma once
-// Private to HeatmapSettingsDialog.cpp: the one place a chart setting key the dialog's tabs own
+// Private to HeatmapSettingsDialog.cpp: the one place a chart setting key the dialog's reset actions own
 // is spelled, and the binder that ties an ordinary control to one key.
 //
-// HEATMAP_DIALOG_*_KEYS list the keys each tab's Reset restores, in order
+// HEATMAP_DIALOG_*_KEYS list the keys each Reset restores, in order
 // (HeatmapSettingsDialog::tabKeys). A key no control shows (showBandEdges, prefetchTiles) is
-// still reset with its tab. Each entry also defines settingkey::<name>, the spelling the
+// still reset with its feature. Each entry also defines settingkey::<name>, the spelling the
 // dialog's code uses for it: a name that is not listed here does not compile there. The
-// per-symbol range (sensitivityMin, sensitivityMax) belongs to no tab's Reset and is not listed.
+// per-symbol range (sensitivityMin, sensitivityMax) has its own Reset and is not listed.
 //
 // SettingsBinder binds an ordinary control: one whose edit applies {key: value} and that shows
 // the model's value for the same key. That one key names the control (objectName), is the patch
@@ -31,23 +31,27 @@
 #include <utility>
 #include <vector>
 
-// Chart, before its Volume appearance keys.
 #define HEATMAP_DIALOG_CHART_KEYS(KEY) \
-    KEY(bubblePlacement) KEY(tradeMinNotional) KEY(tradesAboveCandles) KEY(showPriceLine) KEY(crosshair) \
-    KEY(showLabels) KEY(labelCurrency) KEY(labelCurrencySymbol) KEY(textMinPx) KEY(textMaxPx) KEY(textPadPx) \
-    KEY(timeZoneId) \
-    KEY(candleUpColor) KEY(candleDownColor) KEY(candleWickColor) KEY(candleBodyOpacity) KEY(candleBodyFraction) \
-    KEY(candleMaxBodyPx) KEY(candleWickWidth) \
-    KEY(showVolumeBars) KEY(volumePlacement) KEY(volumePanePx) \
-    KEY(footprintFill) KEY(footprintIntensity) KEY(footprintCandle) KEY(footprintNumbers) \
-    KEY(footprintDustNotional) KEY(flowFooter) KEY(cvdStripPx) KEY(cvdReset) KEY(cvdStyle) KEY(cvdFillAnchor)
-// Chart's Reset restores these after the keys above; "Reset volume appearance" restores only these.
+    KEY(timeZoneId) KEY(showPriceLine) KEY(crosshair) KEY(paperPositionStyle) KEY(textMinPx) KEY(textMaxPx) KEY(textPadPx)
+#define HEATMAP_DIALOG_CANDLES_KEYS(KEY) \
+    KEY(candleStyle) KEY(candleUpColor) KEY(candleDownColor) KEY(candleWickColor) KEY(candleBodyOpacity) \
+    KEY(candleBodyFraction) KEY(candleMaxBodyPx) KEY(candleWickWidth)
+#define HEATMAP_DIALOG_VOLUME_KEYS(KEY) \
+    KEY(showVolumeBars) KEY(volumePlacement) KEY(volumePanePx) HEATMAP_DIALOG_VOLUME_APPEARANCE_KEYS(KEY)
+// Reset volume appearance preserves visibility, placement and pane height.
 #define HEATMAP_DIALOG_VOLUME_APPEARANCE_KEYS(KEY) \
     KEY(volumeBandPercent) KEY(volumeOpacity) KEY(volumeUpColor) KEY(volumeDownColor) \
-    KEY(volumeCustomWidth) KEY(volumeBodyFraction) KEY(volumeMaxBodyPx)
-#define HEATMAP_DIALOG_LOOK_KEYS(KEY) \
+    KEY(volumeConnected) KEY(volumeCustomWidth) KEY(volumeBodyFraction) KEY(volumeMaxBodyPx)
+#define HEATMAP_DIALOG_HEATMAP_KEYS(KEY) \
     KEY(palettePreset) KEY(bidGradient) KEY(askGradient) KEY(opacity) KEY(crossfadeMs) KEY(showBandEdges) \
-    KEY(smoothZoomOut) KEY(paperPositionStyle) KEY(bubblesOverFootprint)
+    KEY(smoothZoomOut) KEY(extendHeatmap) KEY(showLabels) KEY(labelCurrency) KEY(labelCurrencySymbol)
+#define HEATMAP_DIALOG_FOOTPRINT_KEYS(KEY) \
+    KEY(footprintFill) KEY(footprintIntensity) KEY(footprintCandle) KEY(footprintNumbers) KEY(footprintDustNotional)
+#define HEATMAP_DIALOG_ORDER_FLOW_KEYS(KEY) \
+    KEY(flowFooter) KEY(footerMode) KEY(cvdStripPx) KEY(cvdReset) KEY(cvdStyle) KEY(cvdFillAnchor) KEY(rsiStripPx) \
+    KEY(showLadder) KEY(ladderWidthPx) KEY(showWallRadar) KEY(wallMultiple)
+#define HEATMAP_DIALOG_TRADES_KEYS(KEY) \
+    KEY(showTrades) KEY(bubblePlacement) KEY(tradeMinNotional) KEY(tradesAboveCandles) KEY(bubblesOverFootprint)
 #define HEATMAP_DIALOG_BUDGETS_KEYS(KEY) KEY(gpuCapBytes) KEY(uploadBudgetBytes) KEY(prefetchTiles)
 #define HEATMAP_DIALOG_LIVE_KEYS(KEY) KEY(liveMinIntervalMs)
 #define HEATMAP_DIALOG_DEBUG_KEYS(KEY) KEY(showTelemetry)
@@ -55,8 +59,12 @@
 namespace settingkey {
 #define HEATMAP_DIALOG_KEY_NAME(name) inline constexpr char name[] = #name;
 HEATMAP_DIALOG_CHART_KEYS(HEATMAP_DIALOG_KEY_NAME)
-HEATMAP_DIALOG_VOLUME_APPEARANCE_KEYS(HEATMAP_DIALOG_KEY_NAME)
-HEATMAP_DIALOG_LOOK_KEYS(HEATMAP_DIALOG_KEY_NAME)
+HEATMAP_DIALOG_CANDLES_KEYS(HEATMAP_DIALOG_KEY_NAME)
+HEATMAP_DIALOG_VOLUME_KEYS(HEATMAP_DIALOG_KEY_NAME)
+HEATMAP_DIALOG_HEATMAP_KEYS(HEATMAP_DIALOG_KEY_NAME)
+HEATMAP_DIALOG_FOOTPRINT_KEYS(HEATMAP_DIALOG_KEY_NAME)
+HEATMAP_DIALOG_ORDER_FLOW_KEYS(HEATMAP_DIALOG_KEY_NAME)
+HEATMAP_DIALOG_TRADES_KEYS(HEATMAP_DIALOG_KEY_NAME)
 HEATMAP_DIALOG_BUDGETS_KEYS(HEATMAP_DIALOG_KEY_NAME)
 HEATMAP_DIALOG_LIVE_KEYS(HEATMAP_DIALOG_KEY_NAME)
 HEATMAP_DIALOG_DEBUG_KEYS(HEATMAP_DIALOG_KEY_NAME)
@@ -79,12 +87,16 @@ public:
         return QStringList{HEATMAP_DIALOG_VOLUME_APPEARANCE_KEYS(HEATMAP_DIALOG_KEY_STRING)};
     }
     static QStringList tabKeys(const QString &tab) {
-        if (tab == QLatin1String("Chart"))
-            return QStringList{HEATMAP_DIALOG_CHART_KEYS(HEATMAP_DIALOG_KEY_STRING)} + volumeAppearanceKeys();
-        if (tab == QLatin1String("Look")) return QStringList{HEATMAP_DIALOG_LOOK_KEYS(HEATMAP_DIALOG_KEY_STRING)};
-        if (tab == QLatin1String("Budgets")) return QStringList{HEATMAP_DIALOG_BUDGETS_KEYS(HEATMAP_DIALOG_KEY_STRING)};
-        if (tab == QLatin1String("Live")) return QStringList{HEATMAP_DIALOG_LIVE_KEYS(HEATMAP_DIALOG_KEY_STRING)};
-        if (tab == QLatin1String("Debug")) return QStringList{HEATMAP_DIALOG_DEBUG_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Chart") return {HEATMAP_DIALOG_CHART_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Candles") return {HEATMAP_DIALOG_CANDLES_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Volume") return {HEATMAP_DIALOG_VOLUME_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Heatmap") return {HEATMAP_DIALOG_HEATMAP_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Footprint") return {HEATMAP_DIALOG_FOOTPRINT_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Order Flow") return {HEATMAP_DIALOG_ORDER_FLOW_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Trades") return {HEATMAP_DIALOG_TRADES_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Budgets") return {HEATMAP_DIALOG_BUDGETS_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Live") return {HEATMAP_DIALOG_LIVE_KEYS(HEATMAP_DIALOG_KEY_STRING)};
+        if (tab == "Debug") return {HEATMAP_DIALOG_DEBUG_KEYS(HEATMAP_DIALOG_KEY_STRING)};
         return {};
     }
 #undef HEATMAP_DIALOG_KEY_STRING

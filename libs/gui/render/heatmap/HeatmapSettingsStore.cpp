@@ -1,5 +1,6 @@
 #include "HeatmapSettingsStore.hpp"
 #include "../../chart/core/FootprintGrouping.hpp"
+#include "../../chart/core/PaneValueAxis.hpp"
 #include "../../models/ChartTimeframes.hpp"
 #include "SentinelLogging.hpp"
 #include <QThread>
@@ -66,6 +67,11 @@ QString segment(const QString &value) {
 }
 QString footprintRowsKey(const QString &id, const QString &symbol, int64_t timeframe) {
     return "heatmap/" + segment(id) + "/footprintRows/" + segment(symbol) + "/" + QString::number(timeframe);
+}
+QString paneScaleKey(const HeatmapSettingsStore::ScaleKey &key) {
+    if (key.chartId.isEmpty() || key.symbol.isEmpty() || key.intervalMs <= 0) return {};
+    return "heatmap/" + segment(key.chartId) + "/paneScale/" + segment(key.symbol) + "/" +
+        QString::number(key.intervalMs) + (key.axis == HeatmapSettingsStore::PaneAxis::Rsi ? "/rsi" : "/volume");
 }
 QString symbolFromSegment(QString value) {
     return value.replace("%5C", "\\").replace("%2F", "/").replace("%25", "%");
@@ -147,7 +153,8 @@ const std::vector<Def> &defs() {
         integer("candleMaxBodyPx", &S::candleMaxBodyPx, 5, 120, "Maximum candle body width in logical pixels."),
         color("volumeUpColor", &S::volumeUpColor, "Up volume colour. Auto follows the up candle colour.", {"auto"}),
         color("volumeDownColor", &S::volumeDownColor, "Down volume colour. Auto follows the down candle colour.", {"auto"}),
-        flag("volumeCustomWidth", &S::volumeCustomWidth, "Use volumeBodyFraction and volumeMaxBodyPx instead of candle sizing."),
+        flag("volumeConnected", &S::volumeConnected, "Join adjacent volume bars at each time boundary unless custom width is enabled."),
+        flag("volumeCustomWidth", &S::volumeCustomWidth, "Use volumeBodyFraction and volumeMaxBodyPx instead of joined or candle widths."),
         number("volumeBodyFraction", &S::volumeBodyFraction, 0.3, 1.0, "Custom volume width as a fraction of its time column."),
         integer("volumeMaxBodyPx", &S::volumeMaxBodyPx, 5, 120, "Custom maximum volume width in logical pixels."),
         flag("showVolumeBars", &S::showVolumeBars, "Show volume bars even when candles are hidden."),
@@ -156,6 +163,10 @@ const std::vector<Def> &defs() {
         number("volumeBandPercent", &S::volumeBandPercent, 10, 40, "Share of the price pane used by the volume overlay, in percent."),
         number("volumeOpacity", &S::volumeOpacity, 0.1, 1, "Volume bar opacity."),
         flag("flowFooter", &S::flowFooter, "Show the per-bar DELTA / CUM / VOL footer."),
+        choice("footerMode", &S::footerMode, {"exact", "adaptive"}, "Colored cells with a cursor readout, or adaptive text with fewer columns when zoomed out."),
+        choice("paneOrder", &S::paneOrder, {"volume,cvd,rsi", "volume,rsi,cvd", "cvd,volume,rsi", "cvd,rsi,volume",
+            "rsi,volume,cvd", "rsi,cvd,volume"}, "Indicator order below price and the flow footer, including hidden indicators."),
+        integer("rsiStripPx", &S::rsiStripPx, 0, 400, "RSI 14 pane height in logical pixels. Zero hides the pane."),
         integer("cvdStripPx", &S::cvdStripPx, 0, 400, "Cumulative volume delta strip height in logical pixels; 0 hides it."),
         choice("cvdReset", &S::cvdReset, {"visible", "day", "week", "session"}, "Where CVD starts from zero: the visible window, midnight, Monday midnight, or the start of the market profile session (profileSession: day, week, month or sessions). Day, week and month follow timeZoneId; sessions start on their cities' clocks."),
         choice("cvdStyle", &S::cvdStyle, {"line", "area"}, "CVD drawn as a line or a filled area."),
@@ -375,7 +386,41 @@ HeatmapChartSettings HeatmapSettingsStore::load(const QString &id, const ClientH
 }
 void HeatmapSettingsStore::save(const QString &id, HeatmapChartSettings value) {
     if (!mayWrite("save")) return;
-    saveAt("heatmap/" + segment(id) + "/", std::move(value));
+    const auto prefix = "heatmap/" + segment(id) + "/";
+    // Zero hides a pane. Keep the last saved size for a later Show command,
+    // without promoting a process-only resize to a saved preference.
+    const auto remember = [&](const QString &field, int px) {
+        if (px != 0) return;
+        const int previous = settings_->value(prefix + field).toInt();
+        if (previous > 0 && previous <= 400) settings_->setValue(prefix + "hidden/" + field, previous);
+    };
+    remember("cvdStripPx", value.cvdStripPx);
+    remember("rsiStripPx", value.rsiStripPx);
+    saveAt(prefix, std::move(value));
+}
+HeatmapSettingsStore::HiddenPaneHeights HeatmapSettingsStore::hiddenPaneHeights(const QString &id) const {
+    const auto prefix = "heatmap/" + segment(id) + "/hidden/";
+    const auto read = [&](const QString &field) {
+        const int px = settings_->value(prefix + field).toString().toInt();
+        return px > 0 && px <= 400 ? px : 0;
+    };
+    return {read("cvdStripPx"), read("rsiStripPx")};
+}
+chart::PaneValueRange HeatmapSettingsStore::loadPaneScale(const ScaleKey &key) const {
+    const auto path = paneScaleKey(key);
+    if (path.isEmpty()) return {};
+    const auto saved = settings_->value(path).toString().split('/');
+    if (saved.size() != 2) return {};
+    bool minOk, maxOk;
+    const chart::PaneValueRange range{saved[0].toDouble(&minOk), saved[1].toDouble(&maxOk)};
+    return minOk && maxOk && range.valid() ? range : chart::PaneValueRange{};
+}
+void HeatmapSettingsStore::savePaneScale(const ScaleKey &key, chart::PaneValueRange range) {
+    if (!mayWrite("savePaneScale")) return;
+    const auto path = paneScaleKey(key);
+    if (path.isEmpty()) return;
+    if (!range.valid()) settings_->remove(path);
+    else settings_->setValue(path, QString::number(range.min, 'g', 17) + '/' + QString::number(range.max, 'g', 17));
 }
 std::optional<int> HeatmapSettingsStore::loadTimeframe(const QString &id) const {
     bool ok = false;
@@ -435,6 +480,7 @@ void HeatmapSettingsStore::savePrimaryLayers(const QString &id, PrimaryLayers va
 void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettings &restored) {
     restored.flowFooter = current.flowFooter;
     if (current.cvdStripPx == 0 || restored.cvdStripPx == 0) restored.cvdStripPx = current.cvdStripPx;
+    if (current.rsiStripPx == 0 || restored.rsiStripPx == 0) restored.rsiStripPx = current.rsiStripPx;
     restored.showTrades = current.showTrades;
     restored.showLadder = current.showLadder;
     restored.showWallRadar = current.showWallRadar;
@@ -512,7 +558,7 @@ void HeatmapSettingsStore::restoreLayoutInto(const QString &name, const QString 
     keepLayerVisibility(saved, persisted);
     save(id, persisted);
     // Runtime-only switches also win, without becoming persisted. Preserve the
-    // layout's own CVD height until both runtime and saved on/off gates are applied.
+    // layout's own indicator heights until both runtime and saved on/off gates are applied.
     keepLayerVisibility(current, restored);
     current = std::move(restored);
 }

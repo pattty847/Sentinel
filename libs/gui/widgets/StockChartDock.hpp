@@ -12,6 +12,8 @@
 #include <QLineEdit>
 #include <QButtonGroup>
 
+namespace secUi { class Diagnostics; }
+
 class StockChartDock : public DockablePanel {
     Q_OBJECT
 
@@ -31,7 +33,7 @@ public:
 private slots:
     void onFetchClicked();
     void onPeriodChanged(const QString& period);
-    void acceptCandles(quint64 request, const QByteArray& output, const QString& error);
+    void acceptCandles(quint64 request, const QByteArray& output, const QString& error, const QString& diagnostics);
     void onSecSignalsReady(const QJsonObject& payload);
     void onSecApiError(const QString& error);
 
@@ -60,6 +62,7 @@ private:
     quint64 m_request = 0;
     bool m_pending = false;
     SecApiClient* m_secApiClient = nullptr;
+    secUi::Diagnostics* m_secDiagnostics = nullptr;
 
     QString m_currentTicker;
     QString m_currentCompany;

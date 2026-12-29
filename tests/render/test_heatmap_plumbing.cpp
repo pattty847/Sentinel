@@ -1,5 +1,6 @@
 #include "../servermodel/FakeChunkTransport.hpp"
 #include "ConfigLoader.hpp"
+#include "chart/core/PaneValueAxis.hpp"
 #include "lab/LabData.hpp"
 #include "protocol/SentinelStreamClient.hpp"
 #include "protocol/SentinelStreamClientTransport.hpp"
@@ -488,6 +489,98 @@ TEST_F(HeatmapPlumbing, LayerChoicesSurviveRestartSymbolsAndLayouts) {
     model.restoreLayout("before");
     EXPECT_FALSE(model.settings().flowFooter);
     EXPECT_TRUE(store.load("main", {}).flowFooter);
+}
+TEST_F(HeatmapPlumbing, IndicatorOrderRsiHeightAndFooterModeSurviveRestartAndLayoutRestore) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto path = dir.filePath("chart.ini");
+    {
+        QSettings ini(path, QSettings::IniFormat);
+        HeatmapSettingsStore store(ini);
+        HeatmapSettingsModel model(store, "main", {});
+        ASSERT_TRUE(model.apply({{"paneOrder", "rsi,volume,cvd"}, {"rsiStripPx", 86},
+                                 {"footerMode", "adaptive"}}).isEmpty());
+        ASSERT_TRUE(model.apply({{"rsiStripPx", 24}, {"footerMode", "exact"}}, false).isEmpty());
+        model.saveLayout("study");
+        ASSERT_TRUE(model.apply({{"paneOrder", "cvd,rsi,volume"}, {"rsiStripPx", 120},
+                                 {"footerMode", "exact"}}).isEmpty());
+        model.restoreLayout("study");
+        ini.sync();
+    }
+    QSettings ini(path, QSettings::IniFormat);
+    HeatmapSettingsStore store(ini);
+    HeatmapSettingsModel model(store, "main", {});
+    const auto saved = settingsJson(model.settings());
+    EXPECT_EQ(saved["rsiStripPx"], 86);
+    EXPECT_EQ(saved["paneOrder"], "rsi,volume,cvd");
+    EXPECT_EQ(saved["footerMode"], "adaptive");
+    EXPECT_FALSE(model.apply({{"paneOrder", "rsi,rsi,volume"}}).isEmpty());
+    EXPECT_FALSE(model.apply({{"footerMode", "off"}}).isEmpty());
+    ASSERT_TRUE(model.apply({{"rsiStripPx", 0}}).isEmpty());
+    model.restoreLayout("study");
+    EXPECT_EQ(settingsJson(model.settings())["rsiStripPx"], 0);
+    EXPECT_EQ(settingsJson(store.load("main", {}))["rsiStripPx"], 0);
+    ini.setValue("heatmap/main/paneOrder", "volume,foo,rsi");
+    ini.setValue("heatmap/main/footerMode", "mangled");
+    const auto repaired = settingsJson(store.load("main", {}));
+    EXPECT_EQ(repaired["paneOrder"], "volume,cvd,rsi");
+    EXPECT_EQ(repaired["footerMode"], "exact");
+}
+TEST_F(HeatmapPlumbing, HiddenIndicatorHeightsRememberOnlyTheLastCommittedSize) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto path = dir.filePath("chart.ini");
+    {
+        QSettings ini(path, QSettings::IniFormat);
+        HeatmapSettingsStore store(ini);
+        HeatmapSettingsModel model(store, "main", {});
+        ASSERT_TRUE(model.apply({{"cvdStripPx", 166}, {"rsiStripPx", 104}}).isEmpty());
+        ASSERT_TRUE(model.apply({{"cvdStripPx", 78}, {"rsiStripPx", 99}}, false).isEmpty());
+        ASSERT_TRUE(model.apply({{"cvdStripPx", 0}, {"rsiStripPx", 0}}).isEmpty());
+        ASSERT_TRUE(model.apply({{"footerMode", "adaptive"}}).isEmpty());
+        ini.sync();
+    }
+    QSettings ini(path, QSettings::IniFormat);
+    HeatmapSettingsStore store(ini);
+    const auto hidden = store.hiddenPaneHeights("main");
+    EXPECT_EQ(hidden.cvd, 166);
+    EXPECT_EQ(hidden.rsi, 104);
+    EXPECT_EQ(store.hiddenPaneHeights("other").cvd, 0);
+    ini.setValue("heatmap/main/hidden/cvdStripPx", "401");
+    ini.setValue("heatmap/main/hidden/rsiStripPx", "171.8");
+    EXPECT_EQ(store.hiddenPaneHeights("main").cvd, 0);
+    EXPECT_EQ(store.hiddenPaneHeights("main").rsi, 0);
+}
+TEST_F(HeatmapPlumbing, ManualAxesNeverCrossAMarketIntervalChartOrPaneBoundary) {
+    using Axis = HeatmapSettingsStore::PaneAxis;
+    using Key = HeatmapSettingsStore::ScaleKey;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto path = dir.filePath("chart.ini");
+    const Key key{"main", "BTC/USD", 1000, Axis::Volume};
+    const chart::PaneValueRange zoom{0, .8202710991793};
+    {
+        QSettings ini(path, QSettings::IniFormat);
+        HeatmapSettingsStore store(ini);
+        store.savePaneScale(key, zoom);
+        store.savePaneScale({"main", "BTC/USD", 1000, Axis::Rsi}, {20, 86});
+        store.savePaneScale({"main", "BTC/USD", 0, Axis::Volume}, zoom);
+        ini.sync();
+    }
+    QSettings ini(path, QSettings::IniFormat);
+    HeatmapSettingsStore store(ini);
+    EXPECT_EQ(store.loadPaneScale(key), zoom);
+    EXPECT_EQ(store.loadPaneScale({"main", "BTC/USD", 1000, Axis::Rsi}).max, 86);
+    EXPECT_FALSE(store.loadPaneScale({"main", "BTC%2FUSD", 1000, Axis::Volume}).valid());
+    EXPECT_FALSE(store.loadPaneScale({"main", "BTC/USD", 0, Axis::Volume}).valid());
+    EXPECT_FALSE(store.loadPaneScale({"main", "BTC/USD", 60000, Axis::Volume}).valid());
+    EXPECT_FALSE(store.loadPaneScale({"other", "BTC/USD", 1000, Axis::Volume}).valid());
+    store.savePaneScale(key, {});
+    EXPECT_FALSE(store.loadPaneScale(key).valid());
+    for (const auto *bad : {"0/inf", "0/nan", "0/0", "1/0", "-/-", "0/1/2", "/1"}) {
+        ini.setValue("heatmap/main/paneScale/BTC%2FUSD/1000/volume", bad);
+        EXPECT_FALSE(store.loadPaneScale(key).valid()) << bad;
+    }
 }
 TEST_F(HeatmapPlumbing, VolumeLayoutRestoresPlacementAndHeightWithoutEnablingHiddenBars) {
     QTemporaryDir dir;

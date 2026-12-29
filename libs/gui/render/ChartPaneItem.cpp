@@ -6,7 +6,11 @@
 #include "chart/layers/VolumeBarLayer.hpp"
 #include "chart/layers/CrosshairBadge.hpp"
 #include "chart/layers/PaneTimeGuide.hpp"
+#include "chart/layers/PaneFurniture.hpp"
+#include "chart/core/CandleReadout.hpp"
+#include "chart/core/PaneLayout.hpp"
 #include "chart/core/PaneValueAxis.hpp"
+#include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "FrameProfiler.hpp"
 #include "SentinelLogging.hpp"
 #include <QQuickWindow>
@@ -27,8 +31,10 @@ public:
         link_->root = this;
         if (kind == ChartPaneItem::Volume) {
             volume_ = std::make_unique<chart::VolumeBarLayer>(link_->source->volume);
+            volumeLabels_ = std::make_unique<chart::PaneFurniture>();
             appendChildNode(volume_->createContainer());
             appendChildNode(guide_.createRoot());
+            appendChildNode(textRoot_ = text_.createRoot());
             return;
         }
         if (kind == ChartPaneItem::Cvd) cvd_ = std::make_unique<chart::CvdLayer>(link_->source->cvd);
@@ -60,7 +66,8 @@ public:
             // presentation key, independently of CVD and the text atlas.
             const auto& drawn = source.mapping.mapping.drawRect;
             frame.context.mapping.drawRect = {drawn.left(), plot.top(), drawn.width(), plot.height()};
-            if (volume_->render(frame, true)) ++draws_;
+            if (volume_->render(frame, link_->axis.get())) ++draws_;
+            drawVolumeLabels(frame.context, source.atlas);
         } else if (changed(frame, source)) draw(frame, source);
         if (footer_) drawFooterReadout(source);
         // Outside the pane's key: a moving pointer redraws no curve and no table.
@@ -76,6 +83,21 @@ public:
     const chart::RsiLayer* rsi() const { return rsi_.get(); }
     const chart::FlowFooterLayer* footer() const { return footer_.get(); }
 private:
+    struct VolumeLabelKey {
+        chart::PaneValueMap map;
+        QRectF plot, gutter;
+        qint64 atlas;
+        bool operator==(const VolumeLabelKey&) const = default;
+    };
+    void drawVolumeLabels(const FrameContext& frame, const ChartTextAtlas& atlas) {
+        const QRectF gutter{frame.itemBounds.right(), bounds_.top(), gutter_, bounds_.height()};
+        const VolumeLabelKey next{link_->axis->drawn(), frame.surfaceBounds, gutter, atlas.image().cacheKey()};
+        if (next == volumeKey_) return;
+        volumeKey_ = next;
+        text_.beginFrame(textRoot_, window_, atlas);
+        volumeLabels_->volumeLabels(next.plot, gutter, next.map, text_, atlas);
+        text_.endFrame();
+    }
     struct Key {
         QRectF bounds;
         double gutter, plotWidth;
@@ -167,6 +189,8 @@ private:
     std::unique_ptr<chart::RsiLayer> rsi_;
     std::unique_ptr<chart::FlowFooterLayer> footer_;
     std::unique_ptr<chart::VolumeBarLayer> volume_;
+    std::unique_ptr<chart::PaneFurniture> volumeLabels_;
+    VolumeLabelKey volumeKey_{};
     chart::IChartLayer* layer_ = nullptr;
     QSGNode* container_ = nullptr;
     ChartTextRenderer text_;
@@ -223,7 +247,55 @@ void ChartPaneItem::setMappingProvider(QObject* provider) {
 }
 void ChartPaneItem::setKind(Kind kind) {
     if (kind_ == kind) return;
-    kind_ = kind; update(); emit kindChanged();
+    kind_ = kind;
+    syncScaleMemory(false);
+    update(); emit kindChanged();
+}
+int ChartPaneItem::paneId() const {
+    using Layout = chart::PaneLayout;
+    switch (kind_) {
+    case Cvd: return Layout::kCvd;
+    case Footer: return Layout::kFooter;
+    case Volume: return Layout::kVolume;
+    case Rsi: return Layout::kRsi;
+    case TimeAxis: return 0;
+    }
+    return 0;
+}
+void ChartPaneItem::setSettingsModel(QObject* model) {
+    if (settings_ == model) return;
+    settings_ = model;
+    syncScaleMemory(false);
+    emit settingsModelChanged();
+}
+void ChartPaneItem::setSymbol(const QString& symbol) {
+    if (symbol_ == symbol) return;
+    symbol_ = symbol;
+    syncScaleMemory(false);
+    emit symbolChanged();
+}
+void ChartPaneItem::setTimeframeMs(qint64 timeframe) {
+    if (timeframeMs_ == timeframe) return;
+    timeframeMs_ = timeframe;
+    syncScaleMemory(false);
+    emit timeframeMsChanged();
+}
+QString ChartPaneItem::volumeUnit() const { return chart::candle_readout::baseUnit(symbol_); }
+void ChartPaneItem::syncScaleMemory(bool save) {
+    using Store = heatmap::HeatmapSettingsStore;
+    if (kind_ != Volume && kind_ != Rsi) return;
+    auto* model = qobject_cast<heatmap::HeatmapSettingsModel*>(settings_.data());
+    const auto field = kind_ == Volume ? Store::PaneAxis::Volume : Store::PaneAxis::Rsi;
+    const Store::ScaleKey key{model ? model->chartId() : QString(), symbol_, timeframeMs_, field};
+    if (save) {
+        if (model) model->store().savePaneScale(key, axis_->remembered(kind_ == Volume));
+        return;
+    }
+    scaling_ = false;
+    const bool automatic = valueAutomatic();
+    axis_->restore(model ? model->store().loadPaneScale(key) : chart::PaneValueRange{}, kind_ == Volume);
+    update();
+    if (automatic != valueAutomatic()) emit valueAutomaticChanged();
 }
 void ChartPaneItem::setGutterWidth(double width) {
     if (!std::isfinite(width) || width < 0 || width == gutter_) return;
@@ -241,16 +313,30 @@ void ChartPaneItem::connectWindow() {
     update();
 }
 bool ChartPaneItem::valueAutomatic() const { return axis_->automatic(); }
-void ChartPaneItem::beginValueScale(double y) { axis_->begin(y); }
+void ChartPaneItem::beginValueScale(double y) { axis_->begin(y, kind_ == Volume); }
 void ChartPaneItem::scaleValueTo(double y) {
     const bool automatic = axis_->automatic();
     if (!axis_->drag(y)) return;
+    scaling_ = true;
     update();
     if (automatic) emit valueAutomaticChanged();
 }
-void ChartPaneItem::endValueScale() { axis_->end(); }
+void ChartPaneItem::endValueScale() {
+    axis_->end();
+    if (scaling_) syncScaleMemory(true);
+    scaling_ = false;
+}
+void ChartPaneItem::stepValueScale(bool zoomIn) {
+    const bool automatic = valueAutomatic();
+    if (!axis_->step(zoomIn, kind_ == Volume)) return;
+    syncScaleMemory(true);
+    update();
+    if (automatic) emit valueAutomaticChanged();
+}
 void ChartPaneItem::resetValueScale() {
     if (!axis_->reset()) return;
+    scaling_ = false;
+    syncScaleMemory(true);
     update();
     emit valueAutomaticChanged();
 }

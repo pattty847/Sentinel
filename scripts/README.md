@@ -91,24 +91,30 @@ for line in result.stdout.splitlines():
 Fetches SEC EDGAR data: insider transactions (Form 4), financial summaries, and filing lists.
 See [`sec/README.md`](sec/README.md) for the full module breakdown.
 
-The three CLI entry points are:
+Set a real name or organization and contact email in the SEC Filing Viewer
+or use `SEC_API_USER_AGENT` for the command-line helpers. The GUI runs the
+installed `scripts/.venv` interpreter and supplies the contact to each SEC
+request. Each report has its own CLI entry point.
 
 | Script                      | What it fetches                                  |
 |-----------------------------|--------------------------------------------------|
 | `sec/sec_fetch_filings.py`  | Recent filing list for a ticker (10-K, 10-Q, 8-K, etc.) |
-| `sec/sec_fetch_financials.py` | Key financial metrics from XBRL Company Facts  |
+| `sec/sec_fetch_financials.py` | [Annual and quarterly statements](sec/README.md#compare-financial-periods) and latest observations from SEC Company Facts |
 | `sec/sec_fetch_transactions.py` | Recent insider transactions (Form 4)         |
+| `sec/sec_fetch_signals.py` | Insider signal aggregates for stock charts |
 
-All three follow the same tagged-stdout pattern:
+Each command prints a tagged JSON line.
 ```bash
-uv run python sec/sec_fetch_filings.py AAPL
+uv run python sec/sec_fetch_filings.py AAPL 10-K
 uv run python sec/sec_fetch_financials.py AAPL
 uv run python sec/sec_fetch_transactions.py AAPL
+uv run python sec/sec_fetch_signals.py AAPL 180
 ```
 
 Output lines are prefixed with a data-type tag (e.g. `FILINGS_DATA:`, `FINANCIALS_DATA:`, `TRANSACTIONS_DATA:`) followed by JSON — same parse pattern as above.
 
-Responses are cached locally under `data/edgar/` to respect SEC rate limits (10 req/s).
+The scripts cache responses under `data/edgar/` and share an aggregate
+request budget. See [SEC setup and output contracts](sec/README.md).
 
 ---
 
@@ -120,7 +126,8 @@ All scripts follow the same convention so any caller (C++, Python, shell, cron) 
 2. Scan stdout line by line for a line starting with `<TAG>:`.
 3. Parse everything after the colon as JSON.
 4. Any line not starting with a known tag is a log/debug line — ignore or print it.
-5. Non-zero exit code = hard failure; `ERROR_DATA:{"error":"..."}` = soft/data failure.
+5. Inspect `ERROR_DATA:` even on a nonzero exit. SEC errors include user guidance
+   and technical details. A nonzero exit always indicates failure.
 
 ```python
 import subprocess, json
@@ -131,7 +138,7 @@ def run_script(script: str, args: list[str], scripts_dir: str) -> dict | None:
         capture_output=True, text=True, cwd=scripts_dir
     )
     for line in result.stdout.splitlines():
-        for tag in ("OHLCV_DATA:", "FILINGS_DATA:", "FINANCIALS_DATA:", "TRANSACTIONS_DATA:", "ERROR_DATA:"):
+        for tag in ("OHLCV_DATA:", "FILINGS_DATA:", "FINANCIALS_DATA:", "TRANSACTIONS_DATA:", "INSIDER_SIGNALS_DATA:", "ERROR_DATA:"):
             if line.startswith(tag):
                 return json.loads(line[len(tag):])
     return None

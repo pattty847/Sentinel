@@ -79,6 +79,8 @@ public:
     void setMaxBodyPx(int value);
     double volumeBandPercent() const { return m_volumeBandPercent; }
     double volumeOpacity() const { return m_volumeOpacity; }
+    bool volumeConnected() const { return m_volumeConnected; }
+    void setVolumeConnected(bool);
     void setVolumeBandPercent(double);
     void setVolumeOpacity(double);
 
@@ -139,6 +141,7 @@ private:
     QMetaObject::Connection m_volumeSync, m_bufferDestroyConn, m_volumeSymbolConn;
     std::optional<QString> m_volumeChartSymbol;
     double m_volumeBandPercent = 22, m_volumeOpacity = 0.45;
+    bool m_volumeConnected = false;
     std::vector<CandleOverlayBar> m_visibleCandles;
     std::vector<CandleOverlayBar> m_filteredCandles;
     std::vector<CandleOverlayBar> m_continuousCandles;
@@ -153,6 +156,7 @@ class VolumeBarOverlayItem : public CandlestickOverlayItem {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(bool paneActive READ paneActive WRITE setPaneActive NOTIFY appearanceChanged)
+    Q_PROPERTY(bool volumeConnected READ volumeConnected WRITE setVolumeConnected NOTIFY appearanceChanged)
 public:
     explicit VolumeBarOverlayItem(QQuickItem* parent = nullptr) : CandlestickOverlayItem(parent, true) {}
 };

@@ -1,4 +1,6 @@
 #include "TradeBubbleStyleEditor.hpp"
+#include "CompactDoubleSpinBox.hpp"
+#include <QHBoxLayout>
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QDoubleSpinBox>
@@ -17,26 +19,31 @@ constexpr const char* labels[] = {"Buy aggressor", "Sell aggressor", "Dark ring"
 TradeBubbleStyleEditor::TradeBubbleStyleEditor(QWidget* parent) : QWidget(parent) {
     auto* grid = new QGridLayout(this);
     grid->setContentsMargins(0, 0, 0, 0);
-    const char* headers[] = {"Show", "Colour", "Opacity", "", "Size (px)", ""};
-    for (int c = 0; c < 6; ++c) grid->addWidget(new QLabel(headers[c], this), 0, c);
+    grid->setHorizontalSpacing(6);
+    grid->setColumnStretch(2, 1);
+    grid->setColumnStretch(4, 1);
+    grid->addWidget(new QLabel("Mark", this), 0, 0);
+    grid->addWidget(new QLabel("Colour", this), 0, 1);
+    grid->addWidget(new QLabel("Opacity", this), 0, 2, 1, 2);
+    grid->addWidget(new QLabel("Size", this), 0, 4, 1, 2);
     for (int i = 0; i < 3; ++i) buildRow(i, grid);
     minimum_ = new QSlider(Qt::Horizontal, this);
     minimum_->setObjectName("bubbleStyle.minimumBaseSize");
     minimum_->setRange(0, 1000);
     minimum_->setAccessibleName("Minimum trade size in base units");
     minimum_->setToolTip("Minimum execution size for this product, in base units. Zero shows all sizes.");
-    minimumValue_ = new QDoubleSpinBox(this);
+    minimumValue_ = new CompactDoubleSpinBox(this);
     minimumValue_->setObjectName("bubbleStyle.minimumBaseSizeValue");
     minimumValue_->setRange(0, 1e12);
     minimumValue_->setDecimals(8);
-    minimumValue_->setMinimumWidth(80);
-    minimumValue_->setMaximumWidth(140);
     minimumValue_->setAccessibleName("Minimum trade size in base units");
     minimumValue_->setKeyboardTracking(false);
     minimumValue_->setToolTip(minimum_->toolTip());
-    grid->addWidget(new QLabel("Minimum (base)", this), 4, 0, 1, 2);
-    grid->addWidget(minimum_, 4, 2, 1, 2);
-    grid->addWidget(minimumValue_, 4, 4, 1, 2);
+    auto* minimumRow = new QHBoxLayout;
+    minimumRow->addWidget(new QLabel("Minimum (base)", this));
+    minimumRow->addWidget(minimum_, 1);
+    minimumRow->addWidget(minimumValue_);
+    grid->addLayout(minimumRow, 4, 0, 1, 6);
     connect(minimum_, &QSlider::valueChanged, this, [this](int v) {
         if (loading_) return;
         adjustingMinimumSlider_ = true;
@@ -54,7 +61,9 @@ TradeBubbleStyleEditor::TradeBubbleStyleEditor(QWidget* parent) : QWidget(parent
 void TradeBubbleStyleEditor::buildRow(int i, QGridLayout* grid) {
     auto& row = rows_[i];
     const QString prefix = "bubbleStyle." + QString::fromLatin1(keys[i]) + '.';
-    row.visible = new QCheckBox(labels[i], this);
+    const char* names[] = {"Buy", "Sell", "Ring"};
+    row.visible = new QCheckBox(names[i], this);
+    row.visible->setAccessibleName(labels[i]);
     row.visible->setObjectName(prefix + "visible");
     row.visible->setToolTip("Show or hide " + QString::fromLatin1(labels[i]).toLower() + '.');
     row.color = new QToolButton(this);

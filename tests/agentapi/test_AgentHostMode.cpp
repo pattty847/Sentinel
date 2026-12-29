@@ -42,7 +42,10 @@ TEST_F(AgentHostModeTest, ActiveModeRefusesScreenPixelTargets) {
         EXPECT_FALSE(AgentHostMode::screenshotTargetAllowed(bad)) << bad;
     for (const char* ok : {"window", "heatmap", "orderBook", "watchlist", "stockChart", "paperTrading",
                            "sec", "copenet", "telemetry", "statusBar", "toolbar", "chartmenu",
-                           "settings", "settings:Tick", "settings:TPO"})
+                           "settings", "settings:Tick", "settings:TPO", "settings:Chart", "settings:Look",
+                           "settings:Candles", "settings:Volume", "settings:Heatmap", "settings:Footprint",
+                           "settings:Order Flow", "settings:Trades", "settings:Advanced", "settings:Budgets",
+                           "settings:Live", "settings:Debug"})
         EXPECT_TRUE(AgentHostMode::screenshotTargetAllowed(ok)) << ok;
 }
 

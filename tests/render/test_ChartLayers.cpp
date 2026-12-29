@@ -9,6 +9,7 @@
 #include "drawing/Ruler.hpp"
 #include "chart/shell/CandleBufferSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
+#include "chart/layers/PaneFurniture.hpp"
 #include "chart/layers/RsiLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
 #include "chart/core/PublishedFrame.hpp"
@@ -3873,6 +3874,40 @@ protected:
         }
     }
 };
+TEST_F(EmptyFlowPane, VolumeAxisStaysInsideItsGutterAndNeverLeavesStaleLabels) {
+    chart::PaneFurniture labels;
+    std::unique_ptr<QSGNode> root(text.createRoot());
+    const auto draw = [&](double height, double width, double peak) {
+        const QRectF strip{0, 0, 400, height}, gutter{400, 0, width, height};
+        text.beginFrame(root.get(), nullptr, atlas);
+        labels.volumeLabels(strip, gutter, {{0, peak}, 1, height}, text, atlas);
+        text.endFrame();
+        EXPECT_EQ(text.submittedGlyphs(), labels.glyphs().size());
+        for (const auto& glyph : labels.glyphs()) EXPECT_TRUE(gutter.contains(glyph.rect));
+    };
+    for (double height : {24., 64., 120., 400.}) {
+        for (double peak : {.45, 4., 1700., 2350000.}) {
+            SCOPED_TRACE(::testing::Message() << "height=" << height << " peak=" << peak);
+            draw(height, 74, peak);
+            EXPECT_FALSE(labels.glyphs().empty());
+        }
+    }
+    // At this height the 0 and 100 labels would straddle the pane edges.
+    // There is room for three full labels on their actual value rows.
+    draw(84, 74, 105);
+    ASSERT_NO_FATAL_FAILURE(expectLabels(labels.glyphs(), "255075", {400, 0, 74, 84}, QColor(0xab, 0xb7, 0xc7)));
+    const chart::PaneValueMap scale{{0, 105}, 1, 84};
+    for (size_t i = 0; i < 3; ++i) {
+        const auto row = labels.glyphs()[i * 2].rect.united(labels.glyphs()[i * 2 + 1].rect);
+        EXPECT_NEAR(row.center().y(), scale.y((i + 1) * 25), .01);
+    }
+    draw(64, 74, 0);
+    EXPECT_TRUE(labels.glyphs().empty());
+    draw(64, 0, 4);
+    EXPECT_TRUE(labels.glyphs().empty());
+    draw(8, 74, 4);
+    EXPECT_TRUE(labels.glyphs().empty());
+}
 TEST_F(EmptyFlowPane, CvdKeepsChromeWhileWaitingForData) {
     chart::CvdLayer layer;
     layer.presentation().stripPx = 96;

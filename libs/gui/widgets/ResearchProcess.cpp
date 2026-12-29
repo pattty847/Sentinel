@@ -1,7 +1,9 @@
 #include "ResearchProcess.hpp"
+#include "config/AgentHostMode.hpp"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <memory>
 #include <QVariant>
@@ -67,8 +69,18 @@ void ResearchProcess::cancel() {
     disconnect(process, nullptr, this, nullptr);
     // Process lifetime belongs to the application until it has actually exited;
     // deleting a running QProcess would synchronously wait in its destructor.
-    if (process->state() == QProcess::NotRunning) process->deleteLater();
-    else {
+    if (process->state() == QProcess::NotRunning) {
+        process->deleteLater();
+    } else if (process->property("watchStdin").toBool()) {
+        // Give the SEC coroutine a chance to close both HTTP sessions. Retain
+        // the process-tree kill as a deadline for a hung or broken interpreter.
+        process->closeReadChannel(QProcess::StandardOutput);
+        process->closeReadChannel(QProcess::StandardError);
+        process->closeWriteChannel();
+        QTimer::singleShot(2000, process, [process] {
+            if (process->state() != QProcess::NotRunning) terminateTree(process);
+        });
+    } else {
         connect(process, &QProcess::started, process, [process] { terminateTree(process); });
         terminateTree(process);
     }
@@ -93,7 +105,8 @@ bool ResearchProcess::isEquityTicker(const QString& ticker) {
     static const QRegularExpression equity("^[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z])?$");
     return equity.match(ticker.trimmed().toUpper()).hasMatch();
 }
-void ResearchProcess::run(quint64 request, const QString& script, const QStringList& arguments) {
+void ResearchProcess::run(quint64 request, const QString& script, const QStringList& arguments,
+                          const QString& secUserAgent) {
     cancel();
     auto* process = new QProcess(QCoreApplication::instance());
     m_process = process;
@@ -127,10 +140,10 @@ void ResearchProcess::run(quint64 request, const QString& script, const QStringL
     auto* deadline = new QTimer(process);
     deadline->setSingleShot(true);
     deadline->setInterval(90000);
-    auto fail = [this, process, request](const QString& message) {
+    auto fail = [this, process, request, errors](const QString& message) {
         if (m_process != process) return;
         cancel();
-        emit completed(request, {}, message);
+        emit completed(request, {}, message, errors->size() <= 256 * 1024 ? QString::fromUtf8(*errors) : QString{});
     };
     connect(deadline, &QTimer::timeout, this, [fail] { fail("Research request timed out after 90 seconds"); });
     connect(process, &QProcess::readyReadStandardOutput, this, [process, output, fail] {
@@ -151,11 +164,12 @@ void ResearchProcess::run(quint64 request, const QString& script, const QStringL
             return;
         }
         const QString error = status == QProcess::NormalExit && code == 0 ? QString{}
-            : QString("Research process failed (%1): %2").arg(code).arg(QString::fromUtf8(*errors).left(500));
-        emit completed(request, *output, error);
+            : QString("Research process failed (%1)").arg(code);
+        emit completed(request, *output, error, QString::fromUtf8(*errors));
     });
     connect(process, &QProcess::errorOccurred, this, [fail, process](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) fail("Could not start uv/Python: " + process->errorString());
+        if (error == QProcess::FailedToStart)
+            fail("Could not start the research helper. Run uv sync in scripts.\n" + process->errorString());
     });
     connect(process, &QProcess::finished, process, [process] {
         terminateTree(process);
@@ -164,7 +178,29 @@ void ResearchProcess::run(quint64 request, const QString& script, const QStringL
     connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) process->deleteLater();
     });
-    process->setWorkingDirectory(scriptsPath());
-    process->start("uv", QStringList{"run", "python", script} + arguments);
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.remove("SEC_API_USER_AGENT");
+    if (secUserAgent.isEmpty()) {
+        process->setWorkingDirectory(scriptsPath());
+        process->setProcessEnvironment(environment);
+        process->start("uv", QStringList{"run", "python", script} + arguments);
+    } else {
+        // Run the installed interpreter directly. Only the SEC child needs the
+        // contact and its stdin must be the cancellation pipe owned by QProcess.
+        QDir scripts = QFileInfo(script).absoluteDir();
+        scripts.cdUp();
+#ifdef Q_OS_WIN
+        const auto python = scripts.filePath(".venv/Scripts/python.exe");
+#else
+        const auto python = scripts.filePath(".venv/bin/python");
+#endif
+        environment.insert("SEC_API_USER_AGENT", secUserAgent);
+        process->setProcessEnvironment(environment);
+        // The provider's relative data/ cache belongs to the isolated host.
+        // Leave HOME alone so all windows still share the SEC request budget.
+        process->setWorkingDirectory(AgentHostMode::active() ? AgentHostMode::dataDir() : scripts.absolutePath());
+        process->setProperty("watchStdin", true);
+        process->start(python, QStringList{"-B", script} + arguments + QStringList{"--watch-stdin"});
+    }
     deadline->start();
 }

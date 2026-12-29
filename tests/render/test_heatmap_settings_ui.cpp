@@ -26,6 +26,7 @@
 #include "models/DisplayTime.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "render/heatmap/HeatmapSettingsModel.hpp"
+#include "render/heatmap/HeatmapPalette.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
 #include "widgets/HeatmapTelemetryDock.hpp"
 #include "widgets/HeaderStripModel.hpp"
@@ -43,8 +44,11 @@
 #include <QStandardItemModel>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QColorDialog>
 #include <QCompleter>
 #include <QLineEdit>
+#include <QListWidget>
+#include <tuple>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
 #include <QFontDatabase>
@@ -418,10 +422,10 @@ TEST(HeatmapSettingsModelTest, CurrencySymbolDefaultsOffAndCanBePatched) {
     ASSERT_TRUE(model.apply({{"labelCurrencySymbol", true}}).isEmpty());
     EXPECT_TRUE(model.settings().labelCurrencySymbol);
     EXPECT_TRUE(t.reload().labelCurrencySymbol);
-    EXPECT_FALSE(HeatmapSettingsDialog::tabKeys("Look").contains("labelCurrencySymbol"));
-    EXPECT_FALSE(HeatmapSettingsDialog::tabKeys("Look").contains("labelCurrency"));
-    EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("Chart").contains("labelCurrencySymbol"));
-    EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("Chart").contains("labelCurrency"));
+    EXPECT_FALSE(HeatmapSettingsDialog::tabKeys("Chart").contains("labelCurrencySymbol"));
+    EXPECT_FALSE(HeatmapSettingsDialog::tabKeys("Chart").contains("labelCurrency"));
+    EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("Heatmap").contains("labelCurrencySymbol"));
+    EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("Heatmap").contains("labelCurrency"));
 }
 
 TEST(HeatmapSettingsModelTest, VisibleLiquidityFitsOncePerSymbolAndRemembersUserEdits) {
@@ -1687,7 +1691,7 @@ TEST(PaperPositionStyleDialog, AppliesPersistsAndResets) {
     EXPECT_EQ(t.reload().paperPositionStyle, "band");
     EXPECT_FALSE(model.apply({{"paperPositionStyle", "invalid"}}).isEmpty());
     EXPECT_EQ(model.settings().paperPositionStyle, "band");
-    child<QPushButton>(dialog, "resetLook")->click();
+    child<QPushButton>(dialog, "resetChart")->click();
     EXPECT_EQ(style->currentData().toString(), "tag");
     EXPECT_EQ(t.reload().paperPositionStyle, "tag");
 }
@@ -1710,7 +1714,7 @@ TEST(BubblesOverFootprintDialog, AgentApiAppliesPersistsAndResets) {
     EXPECT_EQ(setting->currentData().toString(), "over");
     EXPECT_EQ(t.reload().bubblesOverFootprint, "dim");
     EXPECT_FALSE(model.apply({{"bubblesOverFootprint", "under"}}).isEmpty());
-    child<QPushButton>(dialog, "resetLook")->click();
+    child<QPushButton>(dialog, "resetTrades")->click();
     EXPECT_EQ(setting->currentData().toString(), "over");
     EXPECT_EQ(t.reload().bubblesOverFootprint, "over");
 }
@@ -1737,12 +1741,14 @@ TEST(FlowSettingsDialog, EveryControlAppliesPersistsAndResets) {
     }
     const auto saved = heatmap::settingsJson(t.reload());
     for (auto it = patch.begin(); it != patch.end(); ++it) EXPECT_EQ(saved[it.key()], it.value()) << it.key().toStdString();
-    EXPECT_EQ(fill->currentText(), "Length");
+    EXPECT_EQ(fill->currentText(), "Profile (Length)");
     EXPECT_FALSE(model.apply({{"footprintCandle", "spine"}, {"footprintFill", "unknown"}}).isEmpty());
     EXPECT_EQ(model.settings().footprintCandle, "full");
     EXPECT_EQ(heatmap::settingsJson(t.reload()), saved);
     EXPECT_EQ(dialog.findChildren<QGroupBox*>().size() >= 2, true);
-    child<QPushButton>(dialog, "resetChart")->click();
+    child<QPushButton>(dialog, "resetFootprint")->click();
+    EXPECT_EQ(heatmap::settingsJson(t.reload())["cvdReset"], saved["cvdReset"]);
+    child<QPushButton>(dialog, "resetOrderFlow")->click();
     const auto defaults = heatmap::settingsJson(model.defaultSettings());
     const auto reset = heatmap::settingsJson(t.reload());
     for (auto it = patch.begin(); it != patch.end(); ++it) EXPECT_EQ(reset[it.key()], defaults[it.key()]);
@@ -1770,7 +1776,7 @@ TEST(CandleStyleTest, ChartControlsApplyLiveAndReset) {
     EXPECT_EQ(t.reload().candleBodyOpacity, 0.65);
     ASSERT_TRUE(model.apply({{"candleUpColor", "#ABCDEF"}}).isEmpty());
     EXPECT_EQ(child<QPushButton>(dialog, "candleUpColor")->text(), "#ABCDEF");
-    child<QPushButton>(dialog, "resetChart")->click();
+    child<QPushButton>(dialog, "resetCandles")->click();
     EXPECT_EQ(model.settings().candleUpColor, "#2EBD85");
     EXPECT_EQ(width->value(), 1);
     EXPECT_EQ(opacity->value(), 100);
@@ -1796,7 +1802,7 @@ TEST(CandleStyleTest, BodyWidthControlsPersistAndReset) {
     EXPECT_EQ(model.settings().candleMaxBodyPx, 80);
     EXPECT_DOUBLE_EQ(t.reload().candleBodyFraction, 0.6);
     EXPECT_EQ(t.reload().candleMaxBodyPx, 80);
-    child<QPushButton>(dialog, "resetChart")->click();
+    child<QPushButton>(dialog, "resetCandles")->click();
     EXPECT_EQ(fraction->value(), 85);
     EXPECT_EQ(maximum->value(), 71);
     EXPECT_DOUBLE_EQ(t.reload().candleBodyFraction, 0.85);
@@ -2003,7 +2009,7 @@ TEST(HeatmapSettingsDialogTest, ChartSpinBoxesCommitOnReturnAndEnterWithoutActiv
     HeatmapSettingsDialog dialog(&model, nullptr);
     auto *custom = child<QCheckBox>(dialog, "volumeCustomWidth");
     auto *placement = child<QComboBox>(dialog, "volumePlacement");
-    auto *scroll = child<QScrollArea>(dialog, "chartSettingsScroll");
+    auto *scroll = child<QScrollArea>(dialog, "volumeSettingsScroll");
     ASSERT_TRUE(custom && placement && scroll);
     dialog.resize(590, 540);
     dialog.show();
@@ -2031,7 +2037,11 @@ TEST(HeatmapSettingsDialogTest, ChartSpinBoxesCommitOnReturnAndEnterWithoutActiv
         ASSERT_TRUE(spin && spin->isEnabled());
         auto *line = spin->findChild<QLineEdit *>();
         ASSERT_TRUE(line);
-        scroll->ensureWidgetVisible(spin);
+        ASSERT_TRUE(dialog.selectSection(QString(name).startsWith("volume") ? "Volume" :
+                                         QString(name).startsWith("candle") ? "Candles" : "Trades"));
+        auto *active = qobject_cast<QScrollArea *>(dialog.tabs()->currentWidget());
+        ASSERT_TRUE(active && active->isAncestorOf(spin));
+        active->ensureWidgetVisible(spin);
         dialog.activateWindow();
         QCoreApplication::processEvents();
         ASSERT_FALSE(line->visibleRegion().isEmpty());
@@ -2055,6 +2065,7 @@ TEST(HeatmapSettingsDialogTest, ChartSpinBoxesCommitOnReturnAndEnterWithoutActiv
     };
     for (auto key : {Qt::Key_Return, Qt::Key_Enter}) {
         const int i = key == Qt::Key_Return ? 0 : 1;
+        ASSERT_TRUE(dialog.selectSection("Volume"));
         placement->setCurrentIndex(placement->findData("pane"));
         scroll->ensureWidgetVisible(custom);
         QTest::mouseClick(custom, Qt::LeftButton, Qt::NoModifier, QPoint(8, custom->height() / 2));
@@ -2070,6 +2081,7 @@ TEST(HeatmapSettingsDialogTest, ChartSpinBoxesCommitOnReturnAndEnterWithoutActiv
         edit("candleBodyFraction", 65 + i, (65 + i) / 100., key);
         edit("tradeMinNotional", 125 + i, 125 + i, key);
     }
+    ASSERT_TRUE(dialog.selectSection("Volume"));
     auto *reset = child<QPushButton>(dialog, "volumeResetAppearance");
     ASSERT_TRUE(reset);
     dialog.activateWindow();
@@ -2087,7 +2099,7 @@ TEST(HeatmapSettingsDialogTest, ChartSpinBoxesCommitOnReturnAndEnterWithoutActiv
     EXPECT_FALSE(dialog.isVisible());
 
     // An explicit default on another tab keeps its normal dialog behaviour.
-    auto *live = child<QScrollArea>(dialog, "liveSettingsScroll");
+    auto *live = child<QScrollArea>(dialog, "tickSettingsScroll");
     auto *interval = child<QSpinBox>(dialog, "liveMinIntervalMs");
     auto *close = child<QPushButton>(dialog, "settingsClose");
     ASSERT_TRUE(live && interval && close);
@@ -2115,7 +2127,8 @@ TEST(HeatmapSettingsDialogTest, EveryTabShowsTheModel) {
     controls.setDialog(&dialog);
     QStringList tabs;
     for (int i = 0; i < dialog.tabs()->count(); ++i) tabs << dialog.tabs()->tabText(i);
-    EXPECT_EQ(tabs, (QStringList{"Chart", "Tick", "Look", "Budgets", "Live", "Debug", "TPO"}));
+    EXPECT_EQ(tabs, (QStringList{"Chart", "Candles", "Volume", "Heatmap", "Footprint",
+                                 "Order Flow", "Trades", "TPO", "Tick", "Advanced"}));
     // No chart, so nothing offered: the locked $5 shows, marked unavailable, and
     // nothing is selectable.
     auto *preset = child<QComboBox>(dialog, "manualTick");
@@ -2310,16 +2323,17 @@ TEST(HeatmapSettingsDialogTest, TooltipsMatchWhetherTheModeWasSetBeforeOrAfterCo
     }
 }
 
-TEST(HeatmapSettingsDialogTest, ShortDialogScrollsToLookControlsWithoutChangingPersistence) {
+TEST(HeatmapSettingsDialogTest, ShortDialogScrollsToHeatmapControlsWithoutChangingPersistence) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
     dialog.resize(520, 480);
-    dialog.tabs()->setCurrentIndex(2); // Look has two gradient editors
+    ASSERT_TRUE(model.apply({{"palettePreset", "Custom"}}).isEmpty());
+    ASSERT_TRUE(dialog.selectSection("Heatmap"));
     dialog.show();
     QCoreApplication::processEvents();
     EXPECT_LE(dialog.height(), 520);
-    auto *scroll = child<QScrollArea>(dialog, "lookSettingsScroll");
+    auto *scroll = child<QScrollArea>(dialog, "heatmapSettingsScroll");
     auto *opacity = child<QDoubleSpinBox>(dialog, "opacity");
     ASSERT_TRUE(scroll && opacity);
     EXPECT_GT(scroll->verticalScrollBar()->maximum(), 0);
@@ -2327,12 +2341,12 @@ TEST(HeatmapSettingsDialogTest, ShortDialogScrollsToLookControlsWithoutChangingP
     EXPECT_GT(scroll->verticalScrollBar()->value(), 0);
     opacity->setValue(0.6);
     EXPECT_DOUBLE_EQ(t.reload().opacity, 0.6);
-    auto *reset = child<QPushButton>(dialog, "resetLook");
+    auto *reset = child<QPushButton>(dialog, "resetHeatmap");
     EXPECT_FALSE(scroll->isAncestorOf(reset)); // in the footer: visible without scrolling
     EXPECT_TRUE(reset->isVisible());
     reset->click();
     EXPECT_DOUBLE_EQ(t.reload().opacity, model.defaultSettings().opacity);
-    dialog.tabs()->setCurrentIndex(3);
+    EXPECT_TRUE(dialog.selectSection("Advanced"));
 }
 
 // Only presets loaded data builds are offered; without a chart, the stored
@@ -2435,7 +2449,7 @@ TEST(HeatmapSettingsDialogTest, BuildableSavedEthTickStaysHiddenInHeaderAndSetti
     EXPECT_TRUE(found);
 }
 
-// Look reset includes the renderer's tone controls; TPO has
+// Heatmap reset includes the renderer's tone controls; TPO has
 // a reset to the configured tpo values.
 TEST(HeatmapSettingsDialogTest, ResetCoversRendererBackedControls) {
     TempStore t;
@@ -2451,7 +2465,7 @@ TEST(HeatmapSettingsDialogTest, ResetCoversRendererBackedControls) {
     HeatmapSettingsDialog dialog(&model, &ugr);
     ClientTpoConfig tpo; // rainbow
     dialog.setTpoDefaults(tpo);
-    child<QPushButton>(dialog, "resetLook")->click();
+    child<QPushButton>(dialog, "resetHeatmap")->click();
     EXPECT_NEAR(ugr.candles()->gamma(), 0.9, 1e-9);
     EXPECT_NEAR(ugr.candles()->contrast(), 1.4, 1e-9);
     EXPECT_NEAR(ugr.candles()->shaderFloor(), 0.02, 1e-9);
@@ -2624,7 +2638,7 @@ TEST(HeatmapSettingsDialogTest, ResetRestoresOnlyItsTab) {
     auto s = model.settings();
     EXPECT_EQ(s.palettePreset, "Custom"); // other tabs untouched
 
-    click("resetLook");
+    click("resetHeatmap");
     s = model.settings();
     EXPECT_EQ(s.palettePreset, d.palettePreset);
     EXPECT_EQ(s.bidGradient, d.bidGradient);
@@ -2725,6 +2739,8 @@ TEST(HeatmapSettingsBindings, OrdinaryControlsShowWriteAndFollowTheirOwnKey) {
         {"footprintNumbers", false, false, true, true},
         {"footprintDustNotional", 5000.0, 5000.0, 123.45, 123.45},
         {"flowFooter", true, true, false, false},
+        {"footerMode", "adaptive", "adaptive", "exact", "exact"},
+        {"rsiStripPx", 120, 120, 80, 80},
         {"cvdStripPx", 64, 64, 128, 128},
         {"cvdReset", "week", "week", "day", "day"},
         {"cvdStyle", "area", "area", "line", "line"},
@@ -2743,7 +2759,11 @@ TEST(HeatmapSettingsBindings, OrdinaryControlsShowWriteAndFollowTheirOwnKey) {
         {"candleMaxBodyPx", 33, 33, 80, 80},
         {"candleWickWidth", 2, 2, 3, 3},
         {"textPadPx", 6, 6, 4, 4},
-        // Look
+        {"showTrades", true, true, false, false},
+        {"showLadder", true, true, false, false},
+        {"ladderWidthPx", 105, 105, 60, 60},
+        {"wallMultiple", 3.5, 3.5, 5, 5},
+        {"extendHeatmap", true, true, false, false},
         {"paperPositionStyle", "band", "band", "tag", "tag"},
         {"bubblesOverFootprint", "dim", "dim", "over", "over"},
         {"opacity", 0.25, 0.25, 0.6, 0.6},
@@ -2812,20 +2832,19 @@ TEST(HeatmapSettingsBindings, OrdinaryControlsShowWriteAndFollowTheirOwnKey) {
 // The keys each Reset restores, in order: what the buttons and tabKeys() must keep. showBandEdges
 // and prefetchTiles have no control and are still reset with their tab; Tick and TPO own none.
 const QStringList kVolumeAppearanceResetKeys{"volumeBandPercent", "volumeOpacity", "volumeUpColor", "volumeDownColor",
-                                             "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx"};
+                                             "volumeConnected", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx"};
 const std::vector<std::pair<const char *, QStringList>> kTabResetKeys{
-    {"Chart", QStringList{"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "crosshair",
-                          "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
-                          "timeZoneId",
-                          "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
-                          "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth",
-                          "showVolumeBars", "volumePlacement", "volumePanePx",
-                          "footprintFill", "footprintIntensity", "footprintCandle", "footprintNumbers",
-                          "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"}
-                  + kVolumeAppearanceResetKeys},
+    {"Chart", {"timeZoneId", "showPriceLine", "crosshair", "paperPositionStyle", "textMinPx", "textMaxPx", "textPadPx"}},
+    {"Candles", {"candleStyle", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
+                 "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth"}},
+    {"Volume", QStringList{"showVolumeBars", "volumePlacement", "volumePanePx"} + kVolumeAppearanceResetKeys},
+    {"Heatmap", {"palettePreset", "bidGradient", "askGradient", "opacity", "crossfadeMs", "showBandEdges",
+                 "smoothZoomOut", "extendHeatmap", "showLabels", "labelCurrency", "labelCurrencySymbol"}},
+    {"Footprint", {"footprintFill", "footprintIntensity", "footprintCandle", "footprintNumbers", "footprintDustNotional"}},
+    {"Order Flow", {"flowFooter", "footerMode", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "rsiStripPx",
+                    "showLadder", "ladderWidthPx", "showWallRadar", "wallMultiple"}},
+    {"Trades", {"showTrades", "bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "bubblesOverFootprint"}},
     {"Tick", {}},
-    {"Look", {"palettePreset", "bidGradient", "askGradient", "opacity", "crossfadeMs", "showBandEdges",
-              "smoothZoomOut", "paperPositionStyle", "bubblesOverFootprint"}},
     {"Budgets", {"gpuCapBytes", "uploadBudgetBytes", "prefetchTiles"}},
     {"Live", {"liveMinIntervalMs"}},
     {"Debug", {"showTelemetry"}},
@@ -2834,6 +2853,8 @@ const std::vector<std::pair<const char *, QStringList>> kTabResetKeys{
 // A valid, non-default value for every key above.
 QJsonObject everyResetKeyChanged() {
     return {
+        {"showTrades", true}, {"showLadder", true}, {"ladderWidthPx", 105}, {"showWallRadar", true},
+        {"wallMultiple", 3.5}, {"extendHeatmap", true}, {"candleStyle", "hollow"},
         {"bubblePlacement", "slot"}, {"tradeMinNotional", 250}, {"tradesAboveCandles", false}, {"showPriceLine", false},
         {"crosshair", false}, {"showLabels", false}, {"labelCurrency", "asset"}, {"labelCurrencySymbol", true},
         {"textMinPx", 11}, {"textMaxPx", 20}, {"textPadPx", 4}, {"timeZoneId", "UTC"},
@@ -2842,9 +2863,10 @@ QJsonObject everyResetKeyChanged() {
         {"showVolumeBars", false}, {"volumePlacement", "pane"}, {"volumePanePx", 120},
         {"footprintFill", "length"}, {"footprintIntensity", "window"}, {"footprintCandle", "full"},
         {"footprintNumbers", false}, {"footprintDustNotional", 123.45}, {"flowFooter", true}, {"cvdStripPx", 128},
+        {"footerMode", "adaptive"}, {"rsiStripPx", 84},
         {"cvdReset", "week"}, {"cvdStyle", "area"}, {"cvdFillAnchor", "edge"},
         {"volumeBandPercent", 31}, {"volumeOpacity", 0.7}, {"volumeUpColor", "#FF9900"}, {"volumeDownColor", "#55BBFF"},
-        {"volumeCustomWidth", true}, {"volumeBodyFraction", 0.9}, {"volumeMaxBodyPx", 105},
+        {"volumeConnected", false}, {"volumeCustomWidth", true}, {"volumeBodyFraction", 0.9}, {"volumeMaxBodyPx", 105},
         {"palettePreset", "Custom"}, {"bidGradient", stopsJson({{0, "#000000"}, {0.5, "#103050"}, {1, "#40c0ff"}})},
         {"askGradient", stopsJson({{0, "#000000"}, {1, "#ff8000"}})}, {"opacity", 0.75}, {"crossfadeMs", 400},
         {"showBandEdges", true}, {"smoothZoomOut", true}, {"paperPositionStyle", "band"}, {"bubblesOverFootprint", "dim"},
@@ -2861,7 +2883,7 @@ TEST(HeatmapSettingsBindings, ResetListsKeepTheirKeysAndOrder) {
     }
     EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("chart").isEmpty());
     EXPECT_TRUE(HeatmapSettingsDialog::tabKeys(QString()).isEmpty());
-    EXPECT_EQ(all.size(), 53);
+    EXPECT_EQ(all.size(), 63);
     for (const auto &key : all) {
         // A reset skips a key the settings do not know without an error.
         EXPECT_TRUE(known.contains(key)) << key.toStdString();
@@ -2899,7 +2921,7 @@ TEST(HeatmapSettingsBindings, EachResetRestoresItsOwnKeysAndNoOthers) {
             EXPECT_EQ(saved[it.key()], defaults[it.key()]) << "not saved " << it.key().toStdString();
         }
     };
-    for (const auto &[tab, keys] : kTabResetKeys) resets(QStringLiteral("reset") + QLatin1String(tab), keys);
+    for (const auto &[tab, keys] : kTabResetKeys) resets(QStringLiteral("reset") + QString::fromLatin1(tab).remove(' '), keys);
     resets("volumeResetAppearance", kVolumeAppearanceResetKeys);
 }
 
@@ -2911,12 +2933,659 @@ int countColor(const QImage &image, const QRect &area, const QColor &color) {
     return n;
 }
 
+// Exercise the same inherited table padding, font and sizing rules as the desktop.
+class SettingsPresentation : public ::testing::Test {
+protected:
+    void SetUp() override {
+        font = QFontDatabase::addApplicationFont(testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf"));
+        ASSERT_GE(font, 0);
+        const auto families = QFontDatabase::applicationFontFamilies(font);
+        ASSERT_FALSE(families.isEmpty());
+        qApp->setFont(QFont(families.first(), 10));
+        qApp->setStyleSheet(DarkTheme{}.stylesheet());
+    }
+    void TearDown() override {
+        qApp->setFont(previousFont);
+        qApp->setStyleSheet(previousStyle);
+        if (font >= 0) QFontDatabase::removeApplicationFont(font);
+    }
+    static void reveal(HeatmapSettingsDialog &dialog, QWidget *field) {
+        dialog.resize(600, 720);
+        dialog.show();
+        for (int i = 0; i < dialog.tabs()->count(); ++i)
+            if (dialog.tabs()->widget(i)->isAncestorOf(field)) dialog.tabs()->setCurrentIndex(i);
+        QCoreApplication::processEvents();
+        auto *scroll = qobject_cast<QScrollArea *>(dialog.tabs()->currentWidget());
+        ASSERT_TRUE(scroll && scroll->isAncestorOf(field));
+        scroll->ensureWidgetVisible(field);
+        QCoreApplication::processEvents();
+    }
+    int font = -1;
+    QFont previousFont = qApp->font();
+    QString previousStyle = qApp->styleSheet();
+    TempStore store;
+    HeatmapSettingsModel model{store.store, "main", store.config};
+};
+
+TEST_F(SettingsPresentation, CandlePreviewDrawsEachNamedStyleAndFollowsColourEdits) {
+    UnifiedGridRenderer renderer;
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    auto *preview = child<QWidget>(dialog, "candlePreview");
+    auto *style = child<QComboBox>(dialog, "candleStyle");
+    ASSERT_TRUE(preview && style);
+    reveal(dialog, preview);
+    ASSERT_EQ(style->count(), 3);
+    for (int i = 0; i < style->count(); ++i) {
+        EXPECT_EQ(style->itemText(i), chartheader::kCandleStyles[i].name);
+        EXPECT_FALSE(style->itemIcon(i).isNull());
+    }
+    ASSERT_GE(preview->visibleRegion().boundingRect().width(), 240);
+    ASSERT_GE(preview->height(), 72);
+    ASSERT_TRUE(model.apply({{"candleUpColor", "#27BC92"}, {"candleDownColor", "#F34857"}}).isEmpty());
+    const auto pixels = [&] {
+        QCoreApplication::processEvents();
+        return preview->grab().toImage();
+    };
+    renderer.candles()->setCandleStyle(0);
+    const auto filled = pixels();
+    const auto upPixels = [](const QImage &image) { return countColor(image, image.rect(), QColor("#27BC92")); };
+    EXPECT_GT(upPixels(filled), 100);
+    EXPECT_GT(countColor(filled, filled.rect(), QColor("#F34857")), 100);
+    renderer.candles()->setCandleStyle(1);
+    const auto hollow = pixels();
+    EXPECT_GT(upPixels(hollow), 0);
+    EXPECT_LT(upPixels(hollow), upPixels(filled));
+    style->setCurrentIndex(2);
+    const auto line = pixels();
+    EXPECT_EQ(renderer.candles()->candleStyle(), 2);
+    EXPECT_NE(line, hollow);
+    EXPECT_NE(line, filled);
+    EXPECT_GT(upPixels(line), 0);
+    ASSERT_TRUE(model.apply({{"candleUpColor", "#7ABACE"}}).isEmpty());
+    EXPECT_EQ(upPixels(pixels()), 0);
+}
+
+TEST_F(SettingsPresentation, ProfileHasARepresentativePreviewAndQuoteUnits) {
+    model.selectSymbol("BTC-USD");
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *fill = child<QComboBox>(dialog, "footprintFill");
+    auto *dust = child<QDoubleSpinBox>(dialog, "footprintDustNotional");
+    ASSERT_TRUE(fill && dust);
+    reveal(dialog, fill);
+    EXPECT_EQ(fill->itemText(fill->findData("length")), "Profile (Length)");
+    EXPECT_TRUE(dust->suffix().contains("USD")) << dust->suffix().toStdString();
+    auto *preview = child<QWidget>(dialog, "footprintPreview");
+    ASSERT_TRUE(preview);
+    ASSERT_GE(preview->visibleRegion().boundingRect().width(), 240);
+    const auto initial = preview->grab().toImage();
+    fill->setCurrentIndex(fill->findData("length"));
+    EXPECT_EQ(store.reload().footprintFill, "length");
+    const auto profile = preview->grab().toImage();
+    EXPECT_NE(initial, profile);
+    child<QCheckBox>(dialog, "footprintNumbers")->click();
+    EXPECT_NE(profile, preview->grab().toImage());
+    model.selectSymbol("ETH-EUR");
+    EXPECT_TRUE(dust->suffix().contains("EUR"));
+}
+
+TEST_F(SettingsPresentation, GroupHelpUsesPlainTextForHoverAndClick) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    const auto help = dialog.findChildren<QToolButton *>("settingsHelp");
+    ASSERT_FALSE(help.isEmpty());
+    for (auto *button : help) {
+        const auto text = button->toolTip();
+        EXPECT_FALSE(text.isEmpty());
+        EXPECT_FALSE(text.contains('<') || text.contains('>')) << text.toStdString();
+        EXPECT_FALSE(text.contains("&amp;"));
+        EXPECT_EQ(button->accessibleDescription(), text);
+    }
+}
+
+TEST_F(SettingsPresentation, GradientRowsFitTextAndEditingPreservesTheOtherStops) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    ASSERT_TRUE(model.apply({{"palettePreset", "Custom"},
+        {"bidGradient", stopsJson({{0, "#001122"}, {.123456789, "#abcdef80"}, {1, "#22ACFF"}})}}).isEmpty());
+    auto *bid = child<HeatmapGradientEditor>(dialog, "bidGradient");
+    ASSERT_TRUE(bid);
+    reveal(dialog, bid);
+    auto *table = bid->table();
+    auto *swatch = qobject_cast<QPushButton *>(table->cellWidget(1, 1));
+    ASSERT_TRUE(swatch);
+    EXPECT_GE(swatch->height(), swatch->fontMetrics().height() + 6);
+    EXPECT_GE(swatch->width(), 64);
+    EXPECT_EQ(bid->stops(), model.settings().bidGradient);
+    auto *hex = qobject_cast<QLineEdit *>(table->cellWidget(1, 2));
+    ASSERT_TRUE(hex);
+    EXPECT_EQ(hex->text(), "#ABCDEF80");
+    EXPECT_GE(hex->height(), hex->fontMetrics().height() + 6);
+    hex->setFocus();
+    hex->selectAll();
+    QTest::keyClicks(hex, "#bada55");
+    QTest::keyClick(hex, Qt::Key_Return);
+    EXPECT_TRUE(dialog.isVisible());
+    EXPECT_EQ(table->cellWidget(1, 2), hex);
+    EXPECT_EQ(table->currentRow(), 1);
+    const auto saved = store.reload();
+    EXPECT_EQ(saved.bidGradient[1].color, "#BADA55");
+    EXPECT_DOUBLE_EQ(saved.bidGradient[1].position, .123456789);
+    EXPECT_EQ(saved.askGradient, model.defaultSettings().askGradient);
+}
+
+TEST_F(SettingsPresentation, LowFadeRoundTripsOnlyTheChosenEndpointIncludingPartialAlpha) {
+    ASSERT_TRUE(model.apply({{"palettePreset", "Custom"},
+        {"bidGradient", stopsJson({{0, "#1634487D"}, {.57, "#387896"}, {1, "#54DAFF"}})},
+        {"askGradient", stopsJson({{0, "#000000"}, {1, "#F96622"}})}}).isEmpty());
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *fade = dialog.findChild<QCheckBox *>("bidGradientFadeLow");
+    auto *ask = dialog.findChild<QCheckBox *>("askGradientFadeLow");
+    ASSERT_TRUE(fade && ask);
+    reveal(dialog, fade);
+    EXPECT_FALSE(fade->isChecked());
+    EXPECT_FALSE(ask->isChecked());
+    const auto before = model.settings();
+    fade->click();
+    const auto saved = store.reload();
+    auto expected = before.bidGradient;
+    expected.front().color = "#16344800";
+    EXPECT_EQ(saved.bidGradient, expected);
+    EXPECT_EQ(saved.askGradient, before.askGradient);
+    EXPECT_TRUE(fade->isChecked());
+    fade->click();
+    EXPECT_EQ(store.reload().bidGradient, before.bidGradient);
+    auto *bid = child<HeatmapGradientEditor>(dialog, "bidGradient");
+    bid->setStopColor(0, "#23456700");
+    ASSERT_TRUE(fade->isChecked());
+    fade->click();
+    EXPECT_EQ(store.reload().bidGradient.front().color, "#234567");
+    EXPECT_FALSE(fade->isChecked());
+    EXPECT_EQ(store.reload().askGradient, before.askGradient);
+}
+
+TEST_F(SettingsPresentation, CompareBothActiveRampsAndRestoreOnlyOneCustomSide) {
+    UnifiedGridRenderer renderer;
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    ASSERT_TRUE(model.apply({{"palettePreset", "Electric"},
+        {"bidGradient", stopsJson({{0, "#001122"}, {1, "#229966"}})},
+        {"askGradient", stopsJson({{0, "#112233"}, {1, "#F96622"}})}}).isEmpty());
+    auto *palette = child<QComboBox>(dialog, "palettePreset");
+    auto *preview = child<QWidget>(dialog, "palettePreview");
+    auto *bid = child<HeatmapGradientEditor>(dialog, "bidGradient");
+    auto *ask = child<HeatmapGradientEditor>(dialog, "askGradient");
+    ASSERT_TRUE(palette && preview && bid && ask);
+    reveal(dialog, preview);
+    ASSERT_GE(preview->visibleRegion().boundingRect().width(), 240);
+    ASSERT_GE(preview->height(), 84);
+    EXPECT_FALSE(bid->isVisible());
+    EXPECT_FALSE(ask->isVisible());
+    const auto electric = preview->grab().toImage();
+    palette->setCurrentText("Fire");
+    const auto fire = preview->grab().toImage();
+    EXPECT_NE(fire, electric);
+    renderer.candles()->setHeatmapGamma(1.8);
+    EXPECT_NE(fire, preview->grab().toImage());
+    child<QPushButton>(dialog, "editCustomGradient")->click();
+    EXPECT_EQ(store.reload().palettePreset, "Custom");
+    EXPECT_TRUE(bid->isVisible());
+    EXPECT_FALSE(ask->isVisible());
+    const auto custom = preview->grab().toImage();
+    // Both sides share one 512-texel image. The bid half ends at texel 255,
+    // which can differ by a channel value from the nominal final stop.
+    const auto texels = heatmap::gpu::paletteTexels(heatmap::gpu::gradientsFor(model.settings()));
+    for (int high : {255, 511}) {
+        const QColor expected(texels[4 * high], texels[4 * high + 1], texels[4 * high + 2]);
+        EXPECT_GT(countColor(custom, custom.rect(), expected), 2) << high;
+    }
+    const auto before = model.settings();
+    child<QPushButton>(dialog, "editAskGradient")->click();
+    EXPECT_FALSE(bid->isVisible());
+    EXPECT_TRUE(ask->isVisible());
+    child<QPushButton>(dialog, "askGradientDefaults")->click();
+    const auto after = store.reload();
+    EXPECT_EQ(after.palettePreset, "Custom");
+    EXPECT_EQ(after.askGradient, model.defaultSettings().askGradient);
+    EXPECT_EQ(after.bidGradient, before.bidGradient);
+    EXPECT_TRUE(ask->isVisible());
+    EXPECT_NE(custom, preview->grab().toImage());
+}
+
+TEST_F(SettingsPresentation, LiveGradientEditsMatchTheHeatmapAtBothSidesAndPartialOpacity) {
+    namespace gpu = heatmap::gpu;
+    UnifiedGridRenderer renderer;
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    ASSERT_TRUE(model.apply({{"palettePreset", "Custom"}, {"opacity", 1},
+        {"bidGradient", stopsJson({{0, "#112233"}, {.5, "#33FF33"}, {1, "#118899"}})},
+        {"askGradient", stopsJson({{0, "#281710"}, {.5, "#FF4444"}, {1, "#884411"}})}}).isEmpty());
+    auto *preview = child<QWidget>(dialog, "palettePreview");
+    auto *bid = child<HeatmapGradientEditor>(dialog, "bidGradient");
+    auto *ask = child<HeatmapGradientEditor>(dialog, "askGradient");
+    ASSERT_TRUE(preview && bid && ask);
+    reveal(dialog, preview);
+    const auto sample = [&] {
+        const auto image = preview->grab().toImage();
+        const auto *look = renderer.candles();
+        const auto &settings = model.settings();
+        const auto palette = gpu::makePalette(gpu::gradientsFor(settings),
+            {float(look->gamma()), float(look->contrast()), float(look->shaderFloor())});
+        const auto base = chart::ChartLookSettings::chartBackground();
+        const int left = preview->fontMetrics().horizontalAdvance("Ask") + 20;
+        const int width = preview->width() - left - 10;
+        std::array<QColor, 2> middle;
+        for (int side : {0, 1}) {
+            const int y = preview->height() * (side ? 75 : 40) / 100;
+            for (double fraction : {.25, .5, .75}) {
+                const int x = left + qRound(width * fraction);
+                const int code = 1 + qRound((x + .5 - left) * 511 / width);
+                const auto rgba = gpu::legacyRecordingColor(uint16_t(code | (side ? 0x8000 : 0)), {1, 511},
+                                                             *palette, float(settings.opacity));
+                const auto pixel = image.pixelColor(qFloor(x * image.devicePixelRatio()), qFloor(y * image.devicePixelRatio()));
+                // One display column may straddle two adjacent ramp samples.
+                EXPECT_NEAR(pixel.red(),   rgba[0] * 255 + (1 - rgba[3]) * base.red(), 5);
+                EXPECT_NEAR(pixel.green(), rgba[1] * 255 + (1 - rgba[3]) * base.green(), 5);
+                EXPECT_NEAR(pixel.blue(),  rgba[2] * 255 + (1 - rgba[3]) * base.blue(), 5);
+                if (fraction == .5) middle[side] = pixel;
+            }
+        }
+        return middle;
+    };
+    const auto before = sample();
+    bid->setStopColor(1, "#DD2266");
+    const auto changed = sample();
+    EXPECT_NE(changed[0], before[0]);
+    EXPECT_EQ(changed[1], before[1]);
+    child<QPushButton>(dialog, "editAskGradient")->click();
+    ask->setStopColor(1, "#32AEF080");
+    const auto edited = sample();
+    EXPECT_EQ(edited[0], changed[0]);
+    EXPECT_NE(edited[1], changed[1]);
+    renderer.candles()->setHeatmapGamma(1.4);
+    ASSERT_TRUE(model.apply({{"opacity", .6}}).isEmpty());
+    EXPECT_NE(sample(), edited);
+}
+
+TEST_F(SettingsPresentation, AcceptingAStalePickerDoesNotOverrideANewPreset) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    ASSERT_TRUE(model.apply({{"palettePreset", "Custom"}}).isEmpty());
+    auto *bid = child<HeatmapGradientEditor>(dialog, "bidGradient");
+    reveal(dialog, bid);
+    auto *swatch = qobject_cast<QPushButton *>(bid->table()->cellWidget(0, 1));
+    ASSERT_TRUE(swatch);
+    swatch->click();
+    auto *picker = bid->findChild<QColorDialog *>();
+    ASSERT_TRUE(picker && picker->isVisible());
+    const auto saved = model.settings().bidGradient;
+    ASSERT_TRUE(model.apply({{"palettePreset", "Fire"}}).isEmpty());
+    picker->setCurrentColor(QColor("#AAF300"));
+    picker->accept();
+    EXPECT_EQ(store.reload().palettePreset, "Fire");
+    EXPECT_EQ(store.reload().bidGradient, saved);
+}
+
+TEST_F(SettingsPresentation, GradientSelectionAndColourPickerKeepTheActiveRow) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    ASSERT_TRUE(model.apply({{"palettePreset", "Custom"},
+        {"bidGradient", stopsJson({{0, "#000000"}, {1, "#FFFFFF"}})}}).isEmpty());
+    auto *bid = child<HeatmapGradientEditor>(dialog, "bidGradient");
+    reveal(dialog, bid);
+    auto *table = bid->table();
+    auto *remove = child<QPushButton>(dialog, "bidGradientRemove");
+    ASSERT_TRUE(table && remove);
+    table->setCurrentCell(0, 0);
+    EXPECT_FALSE(remove->isEnabled());
+    bid->addStop();
+    EXPECT_EQ(table->currentRow(), 1);
+    ASSERT_EQ(table->rowCount(), 3);
+    EXPECT_DOUBLE_EQ(store.reload().bidGradient[1].position, .5);
+    EXPECT_EQ(store.reload().bidGradient[1].color, "#808080");
+    EXPECT_TRUE(remove->isEnabled());
+    auto *swatch = qobject_cast<QPushButton *>(table->cellWidget(1, 1));
+    ASSERT_TRUE(swatch);
+    swatch->click();
+    auto *picker = bid->findChild<QColorDialog *>();
+    ASSERT_TRUE(picker && picker->isVisible());
+    picker->setCurrentColor(QColor(0x1A, 0x80, 0xB0, 0x99));
+    picker->accept();
+    EXPECT_EQ(store.reload().bidGradient[1].color, "#1A80B099");
+    EXPECT_EQ(table->currentRow(), 1);
+    EXPECT_EQ(table->cellWidget(1, 1), swatch);
+    EXPECT_TRUE(dialog.isVisible());
+    remove->click();
+    EXPECT_EQ(table->rowCount(), 2);
+    EXPECT_EQ(store.reload().bidGradient.front().color, "#000000");
+    EXPECT_EQ(store.reload().bidGradient.back().color, "#FFFFFF");
+    EXPECT_FALSE(remove->isEnabled());
+}
+
+TEST_F(SettingsPresentation, SearchFindsTheControlAndEscapeRestoresNavigation) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    dialog.resize(720, 580);
+    dialog.show();
+    dialog.activateWindow();
+    QCoreApplication::processEvents();
+    auto *search = child<QLineEdit>(dialog, "settingsSearch");
+    auto *rail = child<QListWidget>(dialog, "settingsSections");
+    ASSERT_TRUE(search && rail);
+    ASSERT_TRUE(rail->isVisible());
+    QTest::keySequence(&dialog, QKeySequence::Find);
+    ASSERT_TRUE(search->hasFocus());
+    QTest::keyClicks(search, "dUsT");
+    EXPECT_EQ(dialog.tabs()->tabText(dialog.tabs()->currentIndex()), "Footprint");
+    QTest::keyClick(search, Qt::Key_Return);
+    auto *dust = child<QDoubleSpinBox>(dialog, "footprintDustNotional");
+    ASSERT_TRUE(dust);
+    EXPECT_TRUE(dust->hasFocus());
+    EXPECT_FALSE(dust->visibleRegion().isEmpty());
+    QTest::keyClick(dust, Qt::Key_Escape);
+    EXPECT_TRUE(dialog.isVisible());
+    EXPECT_TRUE(search->text().isEmpty());
+    QTest::keySequence(&dialog, QKeySequence::Find);
+    QTest::keyClicks(search, "no-such-field");
+    EXPECT_TRUE(child<QLabel>(dialog, "settingsEmpty")->isVisible());
+    EXPECT_FALSE(dialog.tabs()->isVisible());
+    QTest::keyClick(search, Qt::Key_Escape);
+    EXPECT_TRUE(dialog.tabs()->isVisible());
+    EXPECT_TRUE(dialog.isVisible());
+    QTest::keyClick(search, Qt::Key_Escape);
+    EXPECT_FALSE(dialog.isVisible());
+}
+
+TEST_F(SettingsPresentation, SectionsExposeTheFeatureAndKeepKeyboardAndCompactNavigation) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    dialog.resize(600, 720);
+    dialog.show();
+    QCoreApplication::processEvents();
+    auto *sections = child<QListWidget>(dialog, "settingsSections");
+    auto *picker = child<QComboBox>(dialog, "settingsPicker");
+    auto *search = child<QLineEdit>(dialog, "settingsSearch");
+    ASSERT_TRUE(sections && picker && search);
+    ASSERT_TRUE(sections->isVisible());
+    EXPECT_FALSE(picker->isVisible());
+    EXPECT_FALSE(dialog.tabs()->tabBar()->isVisible());
+    const std::array<const char *, 10> names{"Chart", "Candles", "Volume", "Heatmap", "Footprint",
+                                             "Order Flow", "Trades", "TPO", "Tick", "Advanced"};
+    const std::array<const char *, 10> controls{"timeZoneId", "candleStyle", "volumePlacement", "sensitivityMin",
+                                                 "footprintFill", "flowFooter", "showTrades", "tpoTheme",
+                                                 "manualTick", "gpuCapBytes"};
+    ASSERT_EQ(sections->count(), names.size());
+    for (int i = 0; i < sections->count(); ++i) {
+        SCOPED_TRACE(names[i]);
+        EXPECT_EQ(sections->item(i)->text(), names[i]);
+        sections->setCurrentRow(i);
+        EXPECT_EQ(dialog.tabs()->currentIndex(), i);
+        auto *field = child<QWidget>(dialog, controls[i]);
+        EXPECT_TRUE(field && dialog.tabs()->currentWidget()->isAncestorOf(field));
+    }
+    sections->setCurrentRow(0);
+    sections->setFocus();
+    QTest::keyClick(sections, Qt::Key_Down);
+    EXPECT_EQ(dialog.tabs()->tabText(dialog.tabs()->currentIndex()), "Candles");
+    dialog.resize(480, 440);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(sections->isVisible());
+    ASSERT_TRUE(picker->isVisible());
+    EXPECT_EQ(picker->currentText(), "Candles");
+    picker->setCurrentText("Heatmap");
+    EXPECT_TRUE(child<QWidget>(dialog, "palettePreview")->isVisible());
+    search->setText("cvd");
+    EXPECT_EQ(picker->count(), 1);
+    EXPECT_EQ(picker->currentText(), "Order Flow");
+    dialog.resize(720, 580);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(sections->currentItem()->text(), "Order Flow");
+    EXPECT_EQ(search->text(), "cvd");
+}
+
+// macOS renders 10 pt at 10 logical pixels. Exercise its actual text size
+// even on an offscreen platform configured for a different logical DPI.
+TEST_F(SettingsPresentation, SectionHeadersAndCompoundControlsFitBeforeTheNextEventLoop) {
+    for (int pixels : {10, 13}) {
+        SCOPED_TRACE(pixels);
+        auto font = qApp->font();
+        font.setPixelSize(pixels);
+        qApp->setFont(font);
+        HeatmapSettingsDialog dialog(&model, nullptr);
+        auto *title = child<QLabel>(dialog, "settingsHeading");
+        auto *rail = child<QListWidget>(dialog, "settingsSections");
+        auto *picker = child<QComboBox>(dialog, "settingsPicker");
+        auto *search = child<QLineEdit>(dialog, "settingsSearch");
+        ASSERT_TRUE(title && rail && picker && search);
+        dialog.resize(600, 720);
+        dialog.show();
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(rail->isVisible());
+        for (int i = 0; i < rail->count(); ++i) {
+            const auto name = rail->item(i)->text();
+            SCOPED_TRACE(name.toStdString());
+            ASSERT_TRUE(dialog.selectSection(name));
+            // Deep links and native captures can inspect this page immediately.
+            EXPECT_EQ(title->text(), name);
+            EXPECT_GE(title->contentsRect().width() - 2 * title->margin(), title->fontMetrics().horizontalAdvance(name));
+            const auto item = rail->visualItemRect(rail->item(i));
+            EXPECT_GE(item.height(), 28);
+            EXPECT_GE(item.width(), rail->fontMetrics().horizontalAdvance(name) + 26);
+            auto *page = qobject_cast<QScrollArea *>(dialog.tabs()->currentWidget());
+            ASSERT_TRUE(page);
+            for (auto *spin : page->findChildren<QAbstractSpinBox *>()) {
+                if (!spin->isVisible()) continue;
+                SCOPED_TRACE(spin->objectName().toStdString());
+                EXPECT_LE(spin->mapTo(page->viewport(), QPoint{}).x() + spin->width(), page->viewport()->width());
+            }
+            for (auto *box : page->findChildren<QCheckBox *>()) {
+                if (!box->isVisible() || box->text().isEmpty()) continue;
+                SCOPED_TRACE(box->text().toStdString());
+                QStyleOptionButton style;
+                style.initFrom(box);
+                style.text = box->text();
+                const auto indicator = box->style()->subElementRect(QStyle::SE_CheckBoxIndicator, &style, box);
+                const auto text = box->style()->subElementRect(QStyle::SE_CheckBoxContents, &style, box);
+                // QMacStyle can report a native check box size with negative
+                // layout margins even when QSS paints a 16 px square.
+                EXPECT_GE(box->height(), 20);
+                EXPECT_GE(box->width(), 16 + 6 + box->fontMetrics().horizontalAdvance(box->text()) + 2);
+                EXPECT_TRUE(box->rect().contains(indicator));
+                EXPECT_GE(text.left() - indicator.right() - 1, 4);
+                EXPECT_GE(text.width(), box->fontMetrics().horizontalAdvance(box->text()));
+                EXPECT_GE(text.height(), box->fontMetrics().height());
+            }
+        }
+        ASSERT_TRUE(dialog.selectSection("Heatmap"));
+        auto *box = child<QCheckBox>(dialog, "crossfadeOn");
+        auto *duration = child<QSpinBox>(dialog, "crossfadeMs");
+        ASSERT_TRUE(box && duration);
+        EXPECT_GE(duration->mapTo(&dialog, QPoint{}).x() - box->mapTo(&dialog, QPoint{}).x() - box->width(), 6);
+        dialog.resize(480, 440);
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(picker->isVisible());
+        ASSERT_TRUE(dialog.selectSection("Chart"));
+        search->setFocus();
+        for (int i = 0; i < rail->count(); ++i) {
+            const auto name = rail->item(i)->text();
+            SCOPED_TRACE(name.toStdString());
+            EXPECT_EQ(picker->currentText(), name);
+            QStyleOptionComboBox option;
+            option.initFrom(picker);
+            option.currentText = name;
+            const auto edit = picker->style()->subControlRect(QStyle::CC_ComboBox, &option,
+                                                             QStyle::SC_ComboBoxEditField, picker);
+            EXPECT_GE(edit.width(), picker->fontMetrics().horizontalAdvance(name));
+            QTest::keyClick(search, Qt::Key_Down);
+        }
+    }
+}
+
+TEST_F(SettingsPresentation, SwatchHexUsesHighContrastInkOnTheActualFill) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    const auto check = [&](const char *name, QColor fill, QColor text) {
+        SCOPED_TRACE(name);
+        auto *swatch = child<QPushButton>(dialog, name);
+        ASSERT_TRUE(swatch);
+        reveal(dialog, swatch);
+        QStyleOptionButton option;
+        option.initFrom(swatch);
+        option.text = swatch->text();
+        const auto contents = swatch->style()->subElementRect(QStyle::SE_PushButtonContents, &option, swatch);
+        EXPECT_GE(contents.width(), swatch->fontMetrics().horizontalAdvance(swatch->text()));
+        const auto image = swatch->grab().toImage();
+        const auto inside = image.rect().adjusted(5, 5, -5, -5);
+        EXPECT_GT(countColor(image, inside, fill), 50);
+        // Test rendered pixels, including inherited button styles and antialiasing.
+        int inkPixels = 0;
+        for (int y = inside.top(); y <= inside.bottom(); ++y)
+            for (int x = inside.left(); x <= inside.right(); ++x) {
+                const auto c = image.pixelColor(x, y);
+                inkPixels += std::abs(c.red() - text.red()) < 60 && std::abs(c.green() - text.green()) < 60
+                             && std::abs(c.blue() - text.blue()) < 60;
+            }
+        EXPECT_GT(inkPixels, 4);
+    };
+    check("candleUpColor", QColor("#2EBD85"), Qt::black);
+    check("candleDownColor", QColor("#F6465D"), Qt::black);
+    check("volumeUpColor", QColor("#2EBD85"), Qt::black);
+    ASSERT_TRUE(model.apply({{"candleUpColor", "#18304A"}, {"candleWickColor", "#FFFABC"}}).isEmpty());
+    check("candleUpColor", QColor("#18304A"), Qt::white);
+    check("candleWickColor", QColor("#FFFABC"), Qt::black);
+    check("volumeUpColor", QColor("#18304A"), Qt::white);
+}
+
+TEST_F(SettingsPresentation, BookAndTradeControlsFollowTheSharedModelAndResetIndependently) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *ladder = child<QCheckBox>(dialog, "showLadder");
+    auto *walls = child<QCheckBox>(dialog, "showWallRadar");
+    auto *width = child<QSpinBox>(dialog, "ladderWidthPx");
+    auto *factor = child<QDoubleSpinBox>(dialog, "wallMultiple");
+    auto *trades = child<QCheckBox>(dialog, "showTrades");
+    auto *extend = child<QCheckBox>(dialog, "extendHeatmap");
+    ASSERT_TRUE(ladder && walls && width && factor && trades && extend);
+    EXPECT_FALSE(ladder->isChecked());
+    QSignalSpy changed(&model, &HeatmapSettingsModel::changed);
+    walls->click();
+    EXPECT_EQ(changed.count(), 1);
+    EXPECT_TRUE(ladder->isChecked());
+    EXPECT_TRUE(store.reload().showWallRadar);
+    width->setValue(105);
+    factor->setValue(3.5);
+    trades->click();
+    extend->click();
+    const auto saved = store.reload();
+    EXPECT_EQ(saved.ladderWidthPx, 105);
+    EXPECT_DOUBLE_EQ(saved.wallMultiple, 3.5);
+    EXPECT_TRUE(saved.showTrades);
+    EXPECT_TRUE(saved.extendHeatmap);
+    child<QPushButton>(dialog, "resetOrderFlow")->click();
+    EXPECT_FALSE(ladder->isChecked());
+    EXPECT_FALSE(walls->isChecked());
+    EXPECT_TRUE(trades->isChecked());
+    EXPECT_TRUE(extend->isChecked());
+    EXPECT_EQ(width->value(), model.defaultSettings().ladderWidthPx);
+    EXPECT_EQ(factor->value(), model.defaultSettings().wallMultiple);
+}
+
+TEST_F(SettingsPresentation, ActiveSymbolUnitsAndSmallLiquidityValuesRemainReadable) {
+    model.selectSymbol("BTC-USD");
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *low = child<QDoubleSpinBox>(dialog, "sensitivityMin");
+    auto *high = child<QDoubleSpinBox>(dialog, "sensitivityMax");
+    auto *dust = child<QDoubleSpinBox>(dialog, "footprintDustNotional");
+    auto *trades = child<QDoubleSpinBox>(dialog, "tradeMinNotional");
+    ASSERT_TRUE(low && high && dust && trades);
+    ASSERT_TRUE(model.apply({{"sensitivityMin", .000000001}, {"sensitivityMax", .0000045},
+                             {"tradeMinNotional", 25000}}).isEmpty());
+    EXPECT_DOUBLE_EQ(low->value(), .000000001);
+    EXPECT_DOUBLE_EQ(high->value(), .0000045);
+    for (auto *field : {low, high, dust, trades}) {
+        SCOPED_TRACE(field->objectName().toStdString());
+        reveal(dialog, field);
+        const auto value = field->text();
+        EXPECT_TRUE(value.endsWith(field == dust || field == trades ? " USD" : " BTC"));
+        auto *edit = field->findChild<QLineEdit *>();
+        ASSERT_TRUE(edit);
+        EXPECT_GE(edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right() - 4,
+                  edit->fontMetrics().horizontalAdvance(value));
+    }
+    model.selectSymbol("ETH-EUR");
+    EXPECT_EQ(low->suffix(), " ETH");
+    EXPECT_EQ(high->suffix(), " ETH");
+    EXPECT_EQ(dust->suffix(), " EUR");
+    EXPECT_EQ(trades->suffix(), " EUR");
+}
+
+TEST_F(SettingsPresentation, AllFeaturesFitCompactAndDesktopWindowsWithDesktopFontAndTheme) {
+    model.selectSymbol("BTC-USD");
+    ASSERT_TRUE(model.apply({{"palettePreset", "Custom"}, {"footprintDustNotional", 2500},
+                             {"tradeMinNotional", 25000}, {"volumePlacement", "pane"},
+                             {"showVolumeBars", true}, {"volumeCustomWidth", true}}).isEmpty());
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    dialog.show();
+    for (auto size : {QSize(600, 720), QSize(480, 450), QSize(860, 640)}) {
+        SCOPED_TRACE(::testing::Message() << size.width() << "x" << size.height());
+        dialog.resize(size);
+        QCoreApplication::processEvents();
+        EXPECT_EQ(dialog.size(), size);
+        for (int i = 0; i < dialog.tabs()->count(); ++i) {
+            dialog.tabs()->setCurrentIndex(i);
+            QCoreApplication::processEvents();
+            SCOPED_TRACE(dialog.tabs()->tabText(i).toStdString());
+            auto *page = qobject_cast<QScrollArea *>(dialog.tabs()->currentWidget());
+            ASSERT_TRUE(page);
+            EXPECT_EQ(page->horizontalScrollBar()->maximum(), 0)
+                << "page=" << page->widget()->minimumSizeHint().width() << " viewport=" << page->viewport()->width();
+            for (auto *button : page->findChildren<QAbstractButton *>()) {
+                if (!button->isVisible() || button->text().isEmpty()) continue;
+                SCOPED_TRACE(button->objectName().toStdString());
+                EXPECT_GE(button->width(), button->fontMetrics().horizontalAdvance(button->text()));
+                EXPECT_GE(button->height(), button->fontMetrics().height());
+            }
+            for (auto *spin : page->findChildren<QAbstractSpinBox *>()) {
+                if (!spin->isVisible()) continue;
+                auto *edit = spin->findChild<QLineEdit *>();
+                ASSERT_TRUE(edit);
+                SCOPED_TRACE(spin->objectName().toStdString());
+                const int available = edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right() - 4;
+                EXPECT_GE(available, edit->fontMetrics().horizontalAdvance(edit->text())) << edit->text().toStdString();
+            }
+        }
+    }
+}
+
+TEST_F(SettingsPresentation, DeepLinksResolveLegacySectionsAndClearOnlyValidSearches) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    dialog.resize(520, 340);
+    dialog.show();
+    QCoreApplication::processEvents();
+    auto *search = child<QLineEdit>(dialog, "settingsSearch");
+    ASSERT_TRUE(search);
+    search->setText("dust");
+    EXPECT_FALSE(dialog.selectSection("footprint"));
+    EXPECT_FALSE(dialog.selectSection("Order+Flow"));
+    EXPECT_FALSE(dialog.selectSection(""));
+    EXPECT_EQ(search->text(), "dust");
+    for (const auto &[key, name, field] : std::vector<std::tuple<QString, QString, QString>>{
+             {"Chart", "Chart", "timeZoneId"}, {"Look", "Heatmap", "sensitivityMin"},
+             {"Live", "Tick", "liveMinIntervalMs"}, {"Debug", "Advanced", "showTelemetry"},
+             {"Budgets", "Advanced", "gpuCapBytes"}, {"Order Flow", "Order Flow", "flowFooter"},
+             {"CVD", "Order Flow", "cvdStripPx"}, {"RSI", "Order Flow", "rsiStripPx"},
+             {"Flow footer", "Order Flow", "flowFooter"},
+             {"Volume", "Volume", "showVolumeBars"}, {"Candles", "Candles", "candleStyle"},
+             {"Heatmap", "Heatmap", "sensitivityMax"}, {"Trades", "Trades", "showTrades"},
+             {"Tick", "Tick", "manualTick"}, {"Advanced", "Advanced", "gpuCapBytes"},
+             {"TPO", "TPO", "tpoTheme"}, {"Footprint", "Footprint", "footprintFill"}}) {
+        SCOPED_TRACE(key.toStdString());
+        ASSERT_TRUE(dialog.selectSection(key));
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(search->text().isEmpty());
+        EXPECT_EQ(dialog.tabs()->tabText(dialog.tabs()->currentIndex()), name);
+        auto *control = dialog.findChild<QWidget *>(field);
+        ASSERT_TRUE(control);
+        EXPECT_FALSE(control->visibleRegion().isEmpty());
+    }
+}
+
 // SET-1: off is an empty box; on is a white tick on the selection fill with an
 // accent border, not a solid accent square.
 TEST(HeatmapSettingsDialogLook, CheckedBoxShowsAWhiteTickOnTheSelectionFill) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
+    ASSERT_TRUE(dialog.selectSection("Heatmap"));
     dialog.show();
     QCoreApplication::processEvents();
     auto *box = child<QCheckBox>(dialog, "showLabels");
@@ -2943,9 +3612,8 @@ TEST(HeatmapSettingsDialogLook, CheckedBoxShowsAWhiteTickOnTheSelectionFill) {
     EXPECT_EQ(countColor(off, indicator, theme::sel()), 0);
 }
 
-// SET-3: Close is the only primary button; each tab's Reset is a quiet action at
-// the footer's left (one at a time, never inside the scrolled tab); Log settings
-// is a quiet action inside the Debug tab.
+// Close is the only primary button. Independent reset actions stay in the
+// quiet footer. Log settings stays in the Advanced page.
 TEST(HeatmapSettingsDialogLook, CloseIsTheOnlyPrimaryAndResetIsAQuietFooterAction) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
@@ -2964,17 +3632,25 @@ TEST(HeatmapSettingsDialogLook, CloseIsTheOnlyPrimaryAndResetIsAQuietFooterActio
         QCoreApplication::processEvents();
         const QString name = dialog.tabs()->tabText(tab);
         SCOPED_TRACE(name.toStdString());
+        QStringList expected{"reset" + QString(name).remove(' ')};
+        if (name == "Tick") expected << "resetLive";
+        if (name == "Advanced") expected = {"resetBudgets", "resetDebug"};
         int visibleResets = 0;
-        for (auto *button : dialog.findChildren<QPushButton *>())
-            visibleResets += button->objectName().startsWith("reset") && button->isVisible();
-        EXPECT_EQ(visibleResets, 1);
-        auto *reset = child<QPushButton>(dialog, ("reset" + name).toUtf8().constData());
-        ASSERT_TRUE(reset);
-        EXPECT_TRUE(reset->isVisible());
-        EXPECT_FALSE(dialog.tabs()->isAncestorOf(reset));
-        EXPECT_LT(reset->mapTo(&dialog, QPoint()).x(), dialog.width() / 4);
-        EXPECT_LE(reset->height(), close->height());
-        EXPECT_NE(fill(reset), theme::primary());
+        for (auto *button : dialog.findChildren<QPushButton *>()) {
+            if (!button->objectName().startsWith("reset") || !button->isVisible()) continue;
+            ++visibleResets;
+            EXPECT_TRUE(expected.contains(button->objectName()));
+            EXPECT_FALSE(dialog.tabs()->isAncestorOf(button));
+            EXPECT_LE(button->height(), close->height());
+            EXPECT_NE(fill(button), theme::primary());
+        }
+        EXPECT_EQ(visibleResets, expected.size());
+        for (const auto &key : expected) {
+            auto *reset = child<QPushButton>(dialog, key.toUtf8().constData());
+            ASSERT_TRUE(reset);
+            EXPECT_TRUE(reset->isVisible());
+            if (key == expected.first()) EXPECT_LT(reset->mapTo(&dialog, QPoint()).x(), dialog.width() / 4);
+        }
         for (auto *button : dialog.tabs()->currentWidget()->findChildren<QPushButton *>())
             if (button->isVisible()) EXPECT_NE(fill(button), theme::primary()) << button->objectName().toStdString();
     }
@@ -2983,10 +3659,10 @@ TEST(HeatmapSettingsDialogLook, CloseIsTheOnlyPrimaryAndResetIsAQuietFooterActio
     int logTab = -1;
     for (int tab = 0; tab < dialog.tabs()->count(); ++tab)
         if (dialog.tabs()->widget(tab)->isAncestorOf(log)) logTab = tab;
-    EXPECT_EQ(dialog.tabs()->tabText(logTab), "Debug");
+    EXPECT_EQ(dialog.tabs()->tabText(logTab), "Advanced");
 }
 
-// SET-4: one form grid on every tab, sections included: a 180 px right-aligned
+// SET-4: one form grid on every tab, sections included: a 136 px right-aligned
 // label column, 8 px to the fields, 8 px between rows.
 TEST(HeatmapSettingsDialogLook, EveryTabSharesOneRightAlignedFormGrid) {
     TempStore t;
@@ -3015,7 +3691,7 @@ TEST(HeatmapSettingsDialogLook, EveryTabSharesOneRightAlignedFormGrid) {
                 ASSERT_TRUE(label);
                 if (!label->isVisible()) continue;
                 ++rows;
-                EXPECT_EQ(label->width(), 180) << label->text().toStdString();
+                EXPECT_EQ(label->width(), 136) << label->text().toStdString();
                 EXPECT_TRUE(label->alignment() & Qt::AlignRight) << label->text().toStdString();
                 const int labelEnd = label->mapTo(page, QPoint(label->width(), 0)).x();
                 const int fieldStart = form->parentWidget()->mapTo(page, fieldItem->geometry().topLeft()).x();
@@ -3108,14 +3784,15 @@ TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndPreferredWidths) {
             continue;
         }
         if (field->minimumWidth() > 128) {
-            EXPECT_NE(qobject_cast<QComboBox *>(field), nullptr) << field->minimumWidth();
+            EXPECT_TRUE(qobject_cast<QComboBox *>(field) || qobject_cast<QDoubleSpinBox *>(field));
+            EXPECT_GE(field->minimumWidth(), HeatmapSettingsDialog::fieldWidth(field));
         } else {
-            EXPECT_TRUE(field->minimumWidth() == 64 || field->minimumWidth() == 96 || field->minimumWidth() == 128)
+            EXPECT_TRUE(field->minimumWidth() == 72 || field->minimumWidth() == 96 || field->minimumWidth() == 128)
                 << field->minimumWidth();
         }
     }
     EXPECT_GT(fields, 30);
-    dialog.tabs()->setCurrentIndex(1);
+    ASSERT_TRUE(dialog.selectSection("Tick"));
     dialog.show();
     QCoreApplication::processEvents();
     auto *spin = child<QComboBox>(dialog, "manualTick");
@@ -3140,7 +3817,7 @@ TEST(HeatmapSettingsDialogLook, EveryComboFitsEveryChoiceAndPagesFitTheViewport)
         int longest = 0;
         for (int i = 0; i < combo->count(); ++i) {
             const bool icon = !combo->itemIcon(i).isNull();
-            iconChoices += icon && combo->itemText(i).isEmpty();
+            iconChoices += icon && !combo->itemText(i).isEmpty();
             longest = std::max(longest, combo->fontMetrics().horizontalAdvance(combo->itemText(i))
                                             + (icon ? combo->iconSize().width() + 4 : 0));
         }
@@ -3180,17 +3857,7 @@ TEST(HeatmapSettingsDialogLook, EveryComboFitsEveryChoiceAndPagesFitTheViewport)
         }
     }
     EXPECT_GT(checked, 10);
-    EXPECT_GE(iconChoices, 3) << "the candle Style combo's icon-only choices are measured";
-    {
-        auto *style = child<QComboBox>(dialog, "candleStyle");
-        QStyleOptionComboBox option;
-        option.initFrom(style);
-        const int need = style->style()->sizeFromContents(QStyle::CT_ComboBox, &option,
-                                                          QSize(style->iconSize().width() + 4, 24), style).width();
-        EXPECT_EQ(style->width(), need <= 64 ? 64 : need <= 96 ? 96 : 128)
-            << "icon-only: the narrowest preferred width that holds the icon (need " << need << ")";
-    }
-
+    EXPECT_GE(iconChoices, 3) << "the candle Style combo holds its icons and their names";
     chartheader::TickSelectorState loading;
     loading.enabled = true;
     dialog.setTickSelectorState(loading); // Also cover the other empty-state placeholder.
@@ -3229,7 +3896,7 @@ TEST(HeatmapSettingsDialogLook, FieldWidthCountsAChoicesIcon) {
     combo.addItem(QIcon(pixmap), QString());
     const int iconOnly = styled(16 + 4);
     EXPECT_GE(HeatmapSettingsDialog::fieldWidth(&combo), iconOnly) << "the icon is not clipped";
-    EXPECT_EQ(HeatmapSettingsDialog::fieldWidth(&combo), iconOnly <= 64 ? 64 : iconOnly <= 96 ? 96 : 128)
+    EXPECT_EQ(HeatmapSettingsDialog::fieldWidth(&combo), iconOnly <= 72 ? 72 : iconOnly <= 96 ? 96 : 128)
         << "the narrowest preferred width that holds it";
 }
 
@@ -3284,7 +3951,12 @@ TEST(HeatmapSettingsDialogLook, SwatchHexIsUpperCaseRegularWeight) {
     bid->setStopColor(1, "#00ffff");
     auto *swatch = qobject_cast<QPushButton *>(bid->table()->cellWidget(1, 1));
     ASSERT_TRUE(swatch);
-    EXPECT_EQ(swatch->text(), "#00FFFF");
+    auto *hex = qobject_cast<QLineEdit *>(bid->table()->cellWidget(1, 2));
+    ASSERT_TRUE(hex);
+    EXPECT_EQ(hex->text(), "#00FFFF");
+    hex->ensurePolished();
+    EXPECT_EQ(hex->font().weight(), QFont::Normal);
+    EXPECT_EQ(swatch->accessibleDescription(), hex->text());
     EXPECT_EQ(model.settings().bidGradient.back().color, "#00ffff"); // the value keeps its spelling
     ASSERT_TRUE(model.apply({{"candleWickColor", "#abcdef"}}).isEmpty());
     auto *wick = child<QPushButton>(dialog, "candleWickColor");
@@ -3297,21 +3969,29 @@ TEST(HeatmapSettingsDialogLook, SwatchHexIsUpperCaseRegularWeight) {
         if (colour->objectName().endsWith(".color")) EXPECT_EQ(colour->text(), colour->text().toUpper());
 }
 
-// SET-9: every tab has one fixed width, whichever tab is selected.
-TEST(HeatmapSettingsDialogLook, TabsKeepOneFixedWidth) {
+// Moving among the feature pages never shifts or clips a section name.
+TEST(HeatmapSettingsDialogLook, RailRowsKeepTheSameWidthAndFitTheirNames) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
     dialog.resize(720, 600);
     dialog.show();
-    QTabBar *bar = dialog.tabs()->tabBar();
+    auto *rail = child<QListWidget>(dialog, "settingsSections");
+    ASSERT_TRUE(rail && rail->isVisible());
     std::set<int> widths;
-    for (int selected = 0; selected < bar->count(); ++selected) {
+    for (int selected = 0; selected < rail->count(); ++selected) {
         dialog.tabs()->setCurrentIndex(selected);
         QCoreApplication::processEvents();
-        for (int tab = 0; tab < bar->count(); ++tab) widths.insert(bar->tabRect(tab).width());
+        EXPECT_EQ(rail->currentRow(), selected);
+        for (int row = 0; row < rail->count(); ++row) {
+            auto *item = rail->item(row);
+            const auto box = rail->visualItemRect(item);
+            widths.insert(box.width());
+            EXPECT_GE(box.width(), rail->fontMetrics().horizontalAdvance(item->text()) + 24);
+            EXPECT_GE(box.height(), rail->fontMetrics().height() + 8);
+        }
     }
-    EXPECT_EQ(widths.size(), 1u) << "tab widths differ";
+    EXPECT_EQ(widths.size(), 1u);
 }
 
 // Qt fixes the scene graph backend at the first QQuickWindow of the process,
@@ -3424,7 +4104,7 @@ TEST(TradeBubbleControls, LayerOrderUsesRealQmlBindingAndPersistedChartApiSettin
     EXPECT_TRUE(t.reload("other").tradesAboveCandles);
     EXPECT_FALSE(model.apply({{"tradesAboveCandles","yes"}}).isEmpty());
     check->setChecked(false);
-    child<QPushButton>(dialog,"resetChart")->click();
+    child<QPushButton>(dialog,"resetTrades")->click();
     EXPECT_TRUE(check->isChecked());
     EXPECT_TRUE(t.reload().tradesAboveCandles);
     EXPECT_TRUE(check->isEnabled());
@@ -3670,7 +4350,7 @@ TEST(TradeBubbleControls, GearTogglePresetsAndApiSharePersistedChartSettings) {
     EXPECT_TRUE(sizes->menuAction()->isEnabled());
 }
 
-TEST(TradeBubbleControls, DialogPlacementAndMinimumPersistAndResetWithChartTab) {
+TEST(TradeBubbleControls, DialogPlacementAndMinimumPersistAndResetWithTrades) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
@@ -3695,7 +4375,7 @@ TEST(TradeBubbleControls, DialogPlacementAndMinimumPersistAndResetWithChartTab) 
     ASSERT_TRUE(model.apply({{"bubblePlacement", "auto"}, {"tradeMinNotional", 4321}}, false).isEmpty());
     EXPECT_EQ(placement->currentData().toString(), "auto");
     EXPECT_EQ(minimum->value(), 4321);
-    ASSERT_TRUE(model.resetKeys(HeatmapSettingsDialog::tabKeys("Chart")).isEmpty());
+    ASSERT_TRUE(model.resetKeys(HeatmapSettingsDialog::tabKeys("Trades")).isEmpty());
     EXPECT_EQ(t.reload().bubblePlacement, "individual");
     EXPECT_EQ(t.reload().tradeMinNotional, 0);
 }
@@ -3731,7 +4411,7 @@ TEST(TradeBubbleControls, StyleSlidersPersistPerProductAndReset) {
     EXPECT_DOUBLE_EQ(store->load("ETH-USD").minimumBaseSize,3);
     EXPECT_DOUBLE_EQ(store->load("BTC-USD").minimumBaseSize,.5);
     model.selectSymbol("BTC-USD");
-    child<QPushButton>(dialog,"resetChart")->click();
+    child<QPushButton>(dialog,"resetTrades")->click();
     EXPECT_EQ(store->load("BTC-USD"),trade_bubbles::StyleModel{});
     EXPECT_EQ(opacity->value(),40); EXPECT_EQ(radius->value(),180);
     EXPECT_EQ(minimum->value(),380);
@@ -3752,7 +4432,7 @@ TEST(TradeBubbleControls, AppearanceSlidersLeaveAutomaticMinimumUnpinned) {
     EXPECT_DOUBLE_EQ(store->load("BTC-USD").minimumBaseSize,.5);
     child<QSlider>(dialog,"bubbleStyle.sell.width")->setValue(240);
     EXPECT_DOUBLE_EQ(store->load("BTC-USD").minimumBaseSize,.5);
-    child<QPushButton>(dialog,"resetChart")->click();
+    child<QPushButton>(dialog,"resetTrades")->click();
     child<QSlider>(dialog,"bubbleStyle.ring.opacity")->setValue(70);
     EXPECT_FALSE(store->hasMinimum("BTC-USD"));
 }
@@ -4480,7 +5160,7 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     EXPECT_FALSE(model.apply({{"showVolumeBars", "yes"}}).isEmpty());
     EXPECT_FALSE(model.apply({{"volumeOpacity", "opaque"}}).isEmpty());
     EXPECT_EQ(t.reload("other").volumeBandPercent, 22);
-    child<QPushButton>(dialog, "resetChart")->click();
+    child<QPushButton>(dialog, "resetVolume")->click();
     EXPECT_TRUE(t.reload().showVolumeBars); EXPECT_EQ(band->value(), 22); EXPECT_EQ(opacity->value(), 45);
     const auto reset = heatmap::settingsJson(t.reload());
     const auto defaults = heatmap::settingsJson(model.defaultSettings());
@@ -4508,7 +5188,7 @@ TEST(CandleStyleTest, VolumeEditorsFitTheirValuesAndSuffixesInBothPlacements) {
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
     auto *placement = child<QComboBox>(dialog, "volumePlacement");
-    auto *scroll = child<QScrollArea>(dialog, "chartSettingsScroll");
+    auto *scroll = child<QScrollArea>(dialog, "volumeSettingsScroll");
     ASSERT_TRUE(placement && scroll);
     dialog.resize(590, 540);
     dialog.show();
@@ -4560,7 +5240,7 @@ TEST(CandleStyleTest, VolumeEditorsFitTheirValuesAndSuffixesInBothPlacements) {
     }
 }
 
-TEST(CandleStyleTest, VolumePaneControlsKeepOverlaySizingAndResetPlacementOnlyWithTheChart) {
+TEST(CandleStyleTest, VolumePaneControlsKeepOverlaySizingUntilFullVolumeReset) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     UnifiedGridRenderer renderer;
@@ -4608,7 +5288,7 @@ TEST(CandleStyleTest, VolumePaneControlsKeepOverlaySizingAndResetPlacementOnlyWi
     EXPECT_EQ(band->value(), 22);
     EXPECT_EQ(pane->value(), 119);
     EXPECT_EQ(placement->currentData().toString(), "pane");
-    child<QPushButton>(dialog, "resetChart")->click();
+    child<QPushButton>(dialog, "resetVolume")->click();
     EXPECT_EQ(pane->value(), 64);
     EXPECT_EQ(placement->currentData().toString(), "overlay");
     EXPECT_EQ(heatmap::settingsJson(t.reload())["volumePlacement"], "overlay");
@@ -4657,6 +5337,31 @@ TEST(CandleStyleTest, VolumeAppearanceControlsResetOnlyVolumeStyle) {
     EXPECT_EQ(s.volumeBandPercent, model.defaultSettings().volumeBandPercent);
     EXPECT_DOUBLE_EQ(s.candleBodyFraction, .61);
     EXPECT_EQ(s.candleMaxBodyPx, 46);
+}
+
+TEST(CandleStyleTest, JoinedVolumeSurvivesCustomWidthsAndReloadWithoutChangingCandles) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *join = child<QCheckBox>(dialog, "volumeConnected");
+    auto *custom = child<QCheckBox>(dialog, "volumeCustomWidth");
+    ASSERT_TRUE(join && custom);
+    ASSERT_TRUE(join->isChecked());
+    const auto fraction = model.settings().candleBodyFraction;
+    join->click();
+    EXPECT_FALSE(t.reload().volumeConnected);
+    custom->click();
+    ASSERT_FALSE(join->isEnabled());
+    custom->click();
+    ASSERT_TRUE(join->isEnabled());
+    EXPECT_FALSE(join->isChecked());
+    join->click();
+    custom->click();
+    EXPECT_FALSE(join->isChecked());
+    EXPECT_TRUE(t.reload().volumeConnected);
+    custom->click();
+    EXPECT_TRUE(join->isChecked());
+    EXPECT_DOUBLE_EQ(t.reload().candleBodyFraction, fraction);
 }
 
 TEST(CandleStyleTest, VolumeAppearancePreservesAConfiguredIndependentPair) {

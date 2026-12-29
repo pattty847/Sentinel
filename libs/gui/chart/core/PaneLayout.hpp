@@ -235,17 +235,21 @@ struct PaneResize {
     struct Heights { int volume = 0, cvd = 0, rsi = 0; };
     Heights result(const PaneLayout& layout) const {
         if (std::abs(movement) < .5) return {};
-        double volume = 0, cvd = 0, rsi = 0;
+        // Round cumulative edges in display order. Rounding in a fixed
+        // indicator order can move a divider by a pixel after a reorder.
+        Heights result;
+        double total = 0;
+        int previous = 0;
         for (const auto& pane : layout.panes()) {
-            if (pane.id == PaneLayout::kVolume) volume = pane.height;
-            if (pane.id == PaneLayout::kCvd) cvd = pane.height;
-            if (pane.id == PaneLayout::kRsi) rsi = pane.height;
+            if (pane.id != PaneLayout::kVolume && pane.id != PaneLayout::kCvd && pane.id != PaneLayout::kRsi) continue;
+            total += pane.height;
+            const int edge = int(std::round(total));
+            if (pane.id == PaneLayout::kVolume) result.volume = edge - previous;
+            else if (pane.id == PaneLayout::kCvd) result.cvd = edge - previous;
+            else result.rsi = edge - previous;
+            previous = edge;
         }
-        // Round the combined height once. Fractional panes must not
-        // take an extra pixel from the price pane when the mouse is released.
-        const int rounded = int(std::round(volume));
-        const int both = int(std::round(volume + cvd));
-        return {rounded, both - rounded, int(std::round(volume + cvd + rsi)) - both};
+        return result;
     }
 };
 } // namespace chart

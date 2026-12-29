@@ -56,15 +56,25 @@ TEST(ShellChrome, TablesShareRowGeometryAndHeaderTypography) {
     for (auto* table : tables) {
         table->ensurePolished();
         auto* header = table->horizontalHeader();
-        EXPECT_EQ(table->verticalHeader()->defaultSectionSize(), 22);
-        EXPECT_EQ(table->verticalHeader()->minimumSectionSize(), 22);
-        EXPECT_EQ(table->verticalHeader()->maximumSectionSize(), 22);
+        const auto height = table->verticalHeader()->defaultSectionSize();
+        if (table == gradient.table()) {
+            EXPECT_GE(height, 34);
+            for (int col = 0; col < 3; ++col) {
+                const auto* editor = gradient.table()->cellWidget(0, col);
+                ASSERT_NE(editor, nullptr);
+                EXPECT_GE(height, editor->minimumSizeHint().height()) << col;
+            }
+        } else {
+            EXPECT_EQ(height, 22);
+        }
+        EXPECT_EQ(table->verticalHeader()->minimumSectionSize(), height);
+        EXPECT_EQ(table->verticalHeader()->maximumSectionSize(), height);
         EXPECT_EQ(header->font().pixelSize(), 11);
         EXPECT_EQ(header->font().weight(), QFont::Normal);
         EXPECT_FALSE(header->highlightSections());
         EXPECT_TRUE(header->styleSheet().contains("#93a1af"));
     }
-    EXPECT_EQ(gradient.table()->rowHeight(0), 22);
+    EXPECT_EQ(gradient.table()->rowHeight(0), gradient.table()->verticalHeader()->defaultSectionSize());
     auto* tx = sec.findChild<QTableView*>("secTransactions");
     EXPECT_EQ(tx->model()->headerData(3, Qt::Horizontal, Qt::TextAlignmentRole).toInt(), int(Qt::AlignRight | Qt::AlignVCenter));
     WatchlistDock watch;

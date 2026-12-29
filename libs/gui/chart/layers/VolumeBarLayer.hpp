@@ -5,6 +5,7 @@
 
 class QSGGeometryNode;
 namespace chart {
+class PaneValueAxis;
 // Render-owned geometry. The hosting item supplies the synchronized camera
 // and the vertical surface on which the band ends.
 class VolumeBarLayer final : public IChartLayer {
@@ -14,20 +15,22 @@ public:
     void onRootRebuilt() override;
     QSGNode* createContainer() override;
     void updateNodes(const ChartFrame& frame, LayerNodeContext&) override { render(frame); }
-    bool render(const ChartFrame&, bool fullHeight = false);
+    bool render(const ChartFrame&, PaneValueAxis* axis = nullptr);
 private:
+    void rebuildGeometry(const ChartFrame& frame, PaneValueAxis* axis);
     struct Key {
-        uint64_t revision;
+        uint64_t revision, axis;
         VolumeStyle style;
         QRectF surface, drawRect;
-        double dpr, dataStart, offset, span;
+        double dpr, dataStart, offset, span, clipRight;
         bool snap, drawable;
         bool operator==(const Key&) const = default;
     };
     std::shared_ptr<VolumeState> state_;
     Key key_{};
     QSGGeometryNode* node_ = nullptr;
-    int capacity_ = 0;
+    QSGGeometryNode* edges_ = nullptr; // owned by node_
+    int capacity_ = 0, edgeCapacity_ = 0;
     bool dirty_ = true;
 };
 } // namespace chart

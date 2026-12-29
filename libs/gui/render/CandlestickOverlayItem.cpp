@@ -267,7 +267,7 @@ void CandlestickOverlayItem::updatePolish() {
         return;
     }
     m_volumeLink->state->style = {m_upColor, m_downColor, m_bodyFraction, double(m_maxBodyPx),
-                                 m_volumeBandPercent, m_volumeOpacity};
+                                 m_volumeBandPercent, m_volumeOpacity, m_volumeConnected};
     // currentFrameContext() on a chart still describes the previous sync.
     // Use the same camera as the next frame, including a drag or glide.
     TimeAxisMapping mapping;
@@ -380,6 +380,12 @@ void CandlestickOverlayItem::setVolumeBandPercent(double value) {
     value = std::clamp(value, 10.0, 40.0);
     if (m_volumeBandPercent == value) return;
     m_volumeBandPercent = value; markGeometryDirty(); emit appearanceChanged();
+}
+void CandlestickOverlayItem::setVolumeConnected(bool value) {
+    if (m_volumeConnected == value) return;
+    m_volumeConnected = value;
+    markGeometryDirty();
+    emit appearanceChanged();
 }
 void CandlestickOverlayItem::setVolumeOpacity(double value) {
     if (!std::isfinite(value)) return;

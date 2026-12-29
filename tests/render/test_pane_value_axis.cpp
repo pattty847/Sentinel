@@ -56,6 +56,70 @@ TEST(PaneValueAxis, RefusesAGestureWithoutADrawnMapAndStaysFiniteAtTheLimits) {
         }
     }
 }
+TEST(PaneValueAxis, VolumeScalesFromZeroHoldsItsCeilingAndRestoresZoomAgainstFreshData) {
+    PaneValueAxis axis;
+    axis.publish(axis.volumeMap(500, 1, 81));
+    ASSERT_TRUE(axis.begin(28, true));
+    EXPECT_FALSE(axis.drag(31));
+    ASSERT_TRUE(axis.drag(71));
+    axis.end();
+    auto held = axis.volumeMap(1500, 1, 151);
+    EXPECT_EQ(held.range.min, 0);
+    EXPECT_NEAR(held.range.max, 500 * std::exp(.4), 1e-9);
+    EXPECT_EQ(held.y(0), 151);
+    const auto saved = axis.remembered(true);
+    EXPECT_NEAR(saved.max, held.range.max / 1500., 1e-9);
+    axis.restore(saved, true);
+    EXPECT_FALSE(axis.automatic());
+    EXPECT_FALSE(axis.begin(30)) << "a stale map must not start a drag";
+    EXPECT_FALSE(axis.volumeMap(0, 1, 81).valid());
+    const auto restored = axis.volumeMap(6, 1, 81);
+    EXPECT_EQ(restored.range.min, 0);
+    EXPECT_NEAR(restored.range.max, 6 * saved.max, 1e-9);
+    EXPECT_EQ(axis.volumeMap(1, 1, 81).range, restored.range);
+    EXPECT_TRUE(axis.reset());
+    EXPECT_EQ(axis.volumeMap(2, 1, 81).range.max, 2);
+}
+TEST(PaneValueAxis, KeyboardScalingCompoundsBeforeAnotherFrameWithoutSharingAnotherPanesRange) {
+    auto rsi = drawn(0, 100), volume = drawn(0, 100), cvd = drawn(-7, 9);
+    ASSERT_TRUE(rsi.step(true));
+    ASSERT_TRUE(rsi.step(true));
+    ASSERT_TRUE(volume.step(true, true));
+    EXPECT_EQ(rsi.range({}), (PaneValueRange{18, 82}));
+    EXPECT_EQ(volume.range({}), (PaneValueRange{0, 80}));
+    EXPECT_TRUE(cvd.automatic());
+    EXPECT_TRUE(rsi.step(false));
+    EXPECT_EQ(rsi.range({}), (PaneValueRange{10, 90}));
+    rsi.restore(rsi.remembered(false), false);
+    EXPECT_EQ(rsi.range({}), (PaneValueRange{10, 90}));
+    EXPECT_FALSE(rsi.step(true)) << "restored camera waits for a valid frame";
+}
+TEST(PaneValueAxis, InvalidOrExtremeMemoriesReturnToAutoInsteadOfStrandingAnEmptyPane) {
+    auto axis = drawn(0, 100);
+    for (const auto saved : {PaneValueRange{NAN, 1}, {0, INFINITY}, {0, 0}, {0, .01}, {1, 2}, {0, 1000}}) {
+        axis.restore(saved, true);
+        EXPECT_TRUE(axis.automatic());
+        EXPECT_EQ(axis.volumeMap(4, 1, 81).range.max, 4);
+    }
+    for (const auto saved : {PaneValueRange{-30, -1}, {0, INFINITY}, {100, 131}, {0, .01}, {-200, 219},
+                             {-200, .2}, {99.9, 315}}) {
+        axis.restore(saved, false);
+        EXPECT_TRUE(axis.automatic());
+    }
+}
+TEST(PaneValueAxis, ExtremeZoomIsUsableForInspectionButNeverSavedAsAStartupRange) {
+    PaneValueAxis volume;
+    volume.publish(volume.volumeMap(1000, 1, 65));
+    auto rsi = drawn(0, 100);
+    for (int i = 0; i < 16; ++i) {
+        ASSERT_TRUE(volume.step(false, true));
+        ASSERT_TRUE(rsi.step(true));
+    }
+    EXPECT_FALSE(volume.automatic());
+    EXPECT_FALSE(rsi.automatic());
+    EXPECT_FALSE(volume.remembered(true).valid());
+    EXPECT_FALSE(rsi.remembered(false).valid());
+}
 TEST(PaneTicks, OneAxisUsesOneUnitAndEnoughDecimalsToTellNeighboursApart) {
     EXPECT_EQ(labels(-117, 0), (Labels{"-100", "-50", "0"}));
     EXPECT_EQ(labels(-99, 25.2, 20), (Labels{"-75", "-50", "-25", "0", "25"}));
@@ -63,6 +127,21 @@ TEST(PaneTicks, OneAxisUsesOneUnitAndEnoughDecimalsToTellNeighboursApart) {
     EXPECT_EQ(labels(0, 10'000), (Labels{"0", "2.5k", "5.0k", "7.5k", "10.0k"}));
     EXPECT_EQ(labels(87'120, 87'128), (Labels{"87120", "87122", "87124", "87126", "87128"})) << "not five times 87.1k";
     EXPECT_EQ(labels(30, 70, 40), (Labels{"40", "60"})) << "a bounded oscillator";
+}
+TEST(PaneTicks, VolumeFitsMoreGraduationsWhenTheEndpointsHideTheScale) {
+    const PaneValueMap compact{{0, 105}, 1, 84};
+    const auto ticks = PaneTicks::forVolume(compact, 17, 2);
+    EXPECT_EQ(ticks.step, 25);
+    ASSERT_GE(ticks.count, 4);
+    for (size_t i = 1; i <= 3; ++i) {
+        const double y = compact.y(ticks.values[i]);
+        EXPECT_GE(y, compact.top + 8.5);
+        EXPECT_LE(y, compact.bottom - 8.5);
+        EXPECT_GE(compact.y(ticks.values[i - 1]) - y, 19);
+    }
+    const PaneValueMap tall{{0, 105}, 1, 201};
+    EXPECT_EQ(PaneTicks::forVolume(tall, 17, 2).step, PaneTicks::of(tall, 17 * PaneTicks::kSpacingRows).step);
+    EXPECT_EQ(PaneTicks::forVolume({}, 17, 2).count, 0);
 }
 TEST(PaneTicks, InvalidMapsHaveNoTicks) {
     EXPECT_TRUE(labels(5, 5).empty());

@@ -79,6 +79,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     m_waitingForRows = false;
     m_menuRows.reset();
     if (m_renderer) {
+        m_renderer->layers()->setPaneModel(nullptr);
         disconnect(m_renderer, nullptr, this, nullptr);
         disconnect(m_renderer->layers(), nullptr, this, nullptr);
         disconnect(m_renderer->candles(), nullptr, this, nullptr);
@@ -111,16 +112,18 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     renderer->agentPort().bindFootprintRows(m_model);
     connect(renderer->layers(), &chart::LayerVisibility::footprintSnapshotPosted,
             this, &HeatmapChartControls::readWaitingRowsAfterSync);
-    connect(renderer->layers(), &chart::LayerVisibility::footprintSettingsRequested, this, [this](const QJsonObject& patch) {
-        if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Footprint settings rejected: " << error);
+    const auto hidden = m_model->store().hiddenPaneHeights(m_model->chartId());
+    const auto& appearance = m_model->settings();
+    renderer->layers()->rememberHeights(appearance.cvdStripPx ? appearance.cvdStripPx : hidden.cvd,
+                                        appearance.rsiStripPx ? appearance.rsiStripPx : hidden.rsi);
+    renderer->layers()->setPaneModel(m_model);
+    connect(renderer->layers(), &chart::LayerVisibility::paneSettingsRequested, this, [this](const QString& section) {
+        if (m_hooks.openSettings) m_hooks.openSettings(section);
+    });
+    connect(renderer->layers(), &chart::LayerVisibility::indicatorSettingsRequested, this, [this](const QJsonObject& patch) {
+        if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Indicator settings rejected: " << error);
     });
     connect(renderer->layers(), &chart::LayerVisibility::layerVisibilityChanged, this, &HeatmapChartControls::scheduleSync);
-    connect(renderer->candles(), &chart::ChartLookSettings::paneHeightsRequested, this, [this](int volume, int cvd) {
-        QJsonObject patch;
-        if (volume > 0) patch.insert("volumePanePx", volume);
-        if (cvd > 0) patch.insert("cvdStripPx", cvd);
-        if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Pane heights rejected: " << error);
-    });
     connect(renderer->tpo(), &chart::ChartTpoQml::tpoStyleChanged, this, &HeatmapChartControls::scheduleSync);
     // A style set on the chart itself (the settings dialog, QML) is the saved one too.
     connect(renderer->candles(), &chart::ChartLookSettings::candleStyleChanged, this, [this] {
@@ -200,6 +203,10 @@ double HeatmapChartControls::currentSymbolPrice() const {
 void HeatmapChartControls::applyLadderSettings() {
     if (!m_renderer) return;
     const auto &s = m_model->settings();
+    auto *layers = m_renderer->layers();
+    layers->setPaneOrder(QString::fromStdString(s.paneOrder));
+    layers->setFooterMode(QString::fromStdString(s.footerMode));
+    layers->setRsiStripPx(s.rsiStripPx);
     m_renderer->agentPort().applyFootprintSettings({
         {"flowFooter", s.flowFooter}, {"cvdStripPx", s.cvdStripPx}, {"cvdReset", QString::fromStdString(s.cvdReset)},
         {"cvdStyle", QString::fromStdString(s.cvdStyle)}, {"cvdFillAnchor", QString::fromStdString(s.cvdFillAnchor)},
@@ -208,7 +215,6 @@ void HeatmapChartControls::applyLadderSettings() {
     const AppliedLadder want{s.showLadder, s.ladderWidthPx, s.showWallRadar, s.wallMultiple};
     if (m_appliedLadder == want) return;
     m_appliedLadder = want;
-    auto *layers = m_renderer->layers();
     layers->setLadderWidthPx(s.ladderWidthPx);
     layers->setWallMultiple(s.wallMultiple);
     layers->setLayerEnabled("wallRadar", s.showWallRadar);
@@ -288,7 +294,7 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
     connect(header, &HeaderStripModel::volumeSettingsRequested, this, [this](QQuickItem *anchor) {
         if (!m_hooks.openSettings) return;
-        m_hooks.openSettings("Chart"); // the page that holds the Volume group
+        m_hooks.openSettings("Volume");
         if (m_dialog) m_dialog->focusVolume(anchor);
     });
     // The last entry of each layer menu: that feature's section of the settings.
@@ -522,7 +528,7 @@ void HeatmapChartControls::addOrderFlowMenu(QMenu *menu) {
         entry->setToolTip(tip);
         modes->addAction(entry);
         connect(entry, &QAction::triggered, this, [this, mode] {
-            if (orderFlowAvailable()) m_renderer->layers()->setFooterMode(mode);
+            if (orderFlowAvailable()) m_renderer->layers()->writeFooterMode(mode);
         });
     };
     addMode("Colored cells", "chartMenuFlowCells", "exact",

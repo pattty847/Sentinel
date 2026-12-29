@@ -1,4 +1,5 @@
 #include "chart/core/ProfileTimeframes.hpp"
+#include "chart/core/PaneValueAxis.hpp"
 #include <QPromise>
 // Labels and the liquidity range on the GPU main chart, plus the chart
 // UI follow-ups (owner request 2026-10-02): the header strip adapts to the chart's
@@ -1222,10 +1223,8 @@ TEST(ChartHeader, AnIconChoiceComboTakesACallerNameEqualToAChoiceAsItsOwn) {
     EXPECT_EQ(named.accessibleDescription(), "Palette") << "taken as the helper's own: replaced";
 }
 
-// Settings > Chart > Candles > Style: each candle style is its colour icon, not its name (owner
-// 2026-12-09). The name is the choice's tooltip and accessible text, and while it is current the
-// closed combo's accessible name and quiet tooltip; a pick still reaches the chart and is saved
-// under candleStyle.
+// The setting shows the header icon alongside its style name. The open and
+// closed combo remain accessible, and selections still persist as candleStyle.
 TEST(ChartHeader, SettingsCandleStyleChoicesAreIconsNamedForTooltipsAndScreenReaders) {
     TempStore t;
     HeatmapSettingsModel settings(t.store, "main", t.config);
@@ -1248,7 +1247,7 @@ TEST(ChartHeader, SettingsCandleStyleChoicesAreIconsNamedForTooltipsAndScreenRea
     const auto pixels = [](const QIcon &icon) { return icon.pixmap(QSize(16, 16), 1.0).toImage(); };
     for (int i = 0; i < 3; ++i) {
         SCOPED_TRACE(names[i].toStdString());
-        EXPECT_TRUE(combo->itemText(i).isEmpty()) << "no text";
+        EXPECT_EQ(combo->itemText(i), names[i]);
         ASSERT_FALSE(combo->itemIcon(i).isNull());
         EXPECT_EQ(pixels(combo->itemIcon(i)), pixels(headerMenuIcon(icons[i]))) << "the header's colour icon";
         EXPECT_EQ(combo->itemData(i, Qt::ToolTipRole).toString(), names[i]);
@@ -3964,7 +3963,7 @@ protected:
 
 // Order flow has two separate parts: which panes are on, and how the footer looks. Choosing a
 // style never opens a pane.
-TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPreferences) {
+TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndPersistPanePreferences) {
     auto *menu = header->controlsMenu();
     emit menu->aboutToShow();
     auto *flow = header->chartMenu()->findChild<QMenu *>("chartMenuOrderFlow");
@@ -3985,7 +3984,6 @@ TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPrefe
     EXPECT_TRUE(cells->isChecked());
     for (auto *entry : {footer, cvd, rsi, adaptive}) EXPECT_FALSE(entry->isChecked());
 
-    const auto before = t.settings.allKeys();
     auto *layers = chart->layers();
     adaptive->trigger();
     EXPECT_EQ(layers->footerMode(), "adaptive");
@@ -4002,7 +4000,7 @@ TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPrefe
     EXPECT_EQ(layers->rsiStripPx(), 0);
     rsi->trigger();
     EXPECT_EQ(layers->rsiStripPx(), 104);
-    EXPECT_EQ(t.settings.allKeys(), before);
+    EXPECT_EQ(heatmap::settingsJson(t.reload())["rsiStripPx"], 104);
 
     footer->trigger();
     cvd->trigger();
@@ -4015,6 +4013,7 @@ TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPrefe
     const auto enabled = t.settings.allKeys();
     adaptive->trigger();
     EXPECT_EQ(layers->footerMode(), "adaptive");
+    EXPECT_EQ(heatmap::settingsJson(t.reload())["footerMode"], "adaptive");
     EXPECT_EQ(t.settings.allKeys(), enabled);
     ASSERT_TRUE(model->apply({{"cvdStripPx", 143}, {"flowFooter", false}}).isEmpty());
     controls->syncNow();
@@ -4065,7 +4064,7 @@ TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPrefe
     controls->setRenderer(&fresh);
     EXPECT_EQ(fresh.layers()->cvdStripPx(), 143);
     EXPECT_TRUE(fresh.layers()->flowFooter());
-    EXPECT_EQ(fresh.layers()->rsiStripPx(), 0);
+    EXPECT_EQ(fresh.layers()->rsiStripPx(), 104);
     EXPECT_EQ(fresh.layers()->footerMode(), "exact");
     controls->setRenderer(nullptr);
 }
@@ -5444,8 +5443,8 @@ TEST_F(ChartControls, LabelsToggleAndCurrencyAreAlwaysInTheAppearanceMenu) {
     EXPECT_FALSE(asset->isChecked());
 }
 
-// The dialog's Chart tab edits the same keys, and follows the model.
-TEST_F(ChartControls, DialogChartTabRoundTrip) {
+// Chart text and Heatmap labels follow the same model with separate resets.
+TEST_F(ChartControls, DialogChartAndHeatmapRoundTrip) {
     HeatmapSettingsDialog dialog(model.get(), nullptr);
     controls->setDialog(&dialog);
     EXPECT_EQ(dialog.tabs()->tabText(0), "Chart");
@@ -5472,14 +5471,14 @@ TEST_F(ChartControls, DialogChartTabRoundTrip) {
     minPx->setValue(22);
     maxPx->setValue(18);
     EXPECT_LE(model->settings().textMinPx, model->settings().textMaxPx);
-    // The padding edits its own key; the three sit in the Advanced group.
+    // The padding edits its own key; the three sit in the Chart text group.
     auto *padPx = dialog.findChild<QSpinBox *>("textPadPx");
     ASSERT_TRUE(padPx);
     padPx->setValue(4);
     EXPECT_EQ(model->settings().textPadPx, 4);
     auto *advanced = dialog.findChild<QGroupBox *>("textRuleGroup");
     ASSERT_TRUE(advanced);
-    EXPECT_EQ(advanced->title(), "Advanced");
+    EXPECT_EQ(advanced->title(), "Chart text");
     for (QWidget *w : {static_cast<QWidget *>(minPx), static_cast<QWidget *>(maxPx), static_cast<QWidget *>(padPx)})
         EXPECT_TRUE(advanced->isAncestorOf(w));
     // Reset Chart restores the defaults.
@@ -5487,6 +5486,8 @@ TEST_F(ChartControls, DialogChartTabRoundTrip) {
     EXPECT_EQ(model->settings().textMinPx, 13);
     EXPECT_EQ(model->settings().textMaxPx, 18);
     EXPECT_EQ(model->settings().textPadPx, 2);
+    EXPECT_EQ(model->settings().labelCurrency, "asset");
+    dialog.findChild<QPushButton *>("resetHeatmap")->click();
     EXPECT_EQ(model->settings().labelCurrency, "usd");
 }
 
@@ -7212,7 +7213,7 @@ TEST(FlowFooterKnob, QmlPersistsAgentPatchIsReportedAndRestoreKeepsIt) {
     ASSERT_TRUE(QQmlProperty::write(renderer.layers(), "flowFooter", true)); controls.syncNow();
     EXPECT_TRUE(store.reload().flowFooter);
     EXPECT_EQ(renderer.layers()->footerMode(), "exact");
-    renderer.layers()->setFooterMode("adaptive");
+    ASSERT_TRUE(QQmlProperty::write(renderer.layers(), "footerMode", "adaptive"));
     EXPECT_EQ(renderer.agentPort().footprintSettings()["flowFooter"], true);
     ASSERT_TRUE(model.apply(ChartAgentPort::footprintPatch({{"flowFooter", false}}), false).isEmpty()); controls.syncNow();
     EXPECT_FALSE(renderer.layers()->flowFooter()); EXPECT_TRUE(store.reload().flowFooter);
@@ -7221,7 +7222,7 @@ TEST(FlowFooterKnob, QmlPersistsAgentPatchIsReportedAndRestoreKeepsIt) {
     HeatmapChartControls restored(&restarted); restored.setRenderer(&second);
     EXPECT_TRUE(second.layers()->flowFooter());
     EXPECT_EQ(renderer.layers()->footerMode(), "adaptive");
-    EXPECT_EQ(second.layers()->footerMode(), "exact");
+    EXPECT_EQ(second.layers()->footerMode(), "adaptive");
 }
 
 TEST(FlowFooterKnob, FooterAloneExtendsHistoryAndResetChangesRequestHistory) {
@@ -7377,8 +7378,7 @@ TEST(ChartPaneLayout, VolumePlacementSharesPriceWidthAndRestoresAfterCompression
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapChartControls controls(&model); controls.setRenderer(renderer);
-    renderer->layers()->setFooterMode("adaptive"); // 55 px footer, 298 px minimum stack
-    ASSERT_TRUE(model.apply({{"flowFooter", true}, {"cvdStripPx", 96}}).isEmpty());
+    ASSERT_TRUE(model.apply({{"flowFooter", true}, {"footerMode", "adaptive"}, {"cvdStripPx", 96}}).isEmpty());
     EXPECT_FALSE(volume->isVisible());
     EXPECT_TRUE(overlay->isVisible());
     const auto price = renderer->height();
@@ -7386,7 +7386,7 @@ TEST(ChartPaneLayout, VolumePlacementSharesPriceWidthAndRestoresAfterCompression
     EXPECT_FALSE(overlay->isVisible());
     EXPECT_TRUE(volume->isVisible());
     EXPECT_TRUE(volume->clip());
-    EXPECT_EQ(volume->width(), renderer->width());
+    EXPECT_EQ(volume->width() - volume->property("gutterWidth").toDouble(), renderer->width());
     EXPECT_EQ(volume->height(), 64);
     EXPECT_EQ(renderer->height(), price - 65);
     EXPECT_EQ(footer->y(), renderer->height() + 1);
@@ -7447,8 +7447,8 @@ struct PaneDragScene {
         lower = root->findChild<QQuickItem *>("cvdResizeHandle");
         ASSERT_TRUE(renderer && footer && volume && cvd && time && upper && lower);
         controls.setRenderer(renderer);
-        renderer->layers()->setFooterMode("adaptive"); // drag cases exercise the 55 px layout
-        ASSERT_TRUE(model.apply({{"flowFooter", true}, {"cvdStripPx", 96}, {"volumePlacement", placement}}).isEmpty());
+        ASSERT_TRUE(model.apply({{"flowFooter", true}, {"footerMode", "adaptive"},
+                                 {"cvdStripPx", 96}, {"volumePlacement", placement}}).isEmpty());
         renderer->view()->setTimeframe(60000);
         renderer->view()->setViewport(1'000'000'000, 1'006'000'000, 100, 200);
     }
@@ -7457,8 +7457,245 @@ struct PaneDragScene {
     void move(QPoint at) { QTest::mouseMove(&view, at); }
     void release(QPoint at) { QTest::mouseRelease(&view, Qt::LeftButton, {}, at); }
     void height(double h) { root->setHeight(time->height() + h); }
+    void activate() {
+        view.show();
+        view.requestActivate();
+        ASSERT_TRUE(QTest::qWaitForWindowActive(&view, kHangMs));
+    }
+    QPoint centre(QQuickItem *item) const { return item->mapToScene(item->boundingRect().center()).toPoint(); }
+    QQuickItem *item(const char *name) const { return root->findChild<QQuickItem *>(QLatin1String(name)); }
+    void key(Qt::Key key, Qt::KeyboardModifiers modifiers = {}) { QTest::keyClick(&view, key, modifiers); }
+    QMenu *menu() const {
+        auto *active = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        return active && active->objectName() == "chartPaneMenu" ? active : nullptr;
+    }
 };
 } // namespace
+
+TEST(ChartPaneLayout, VisibleIndicatorsHaveControlsAndAnIndependentValueGutter) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    s.renderer->layers()->showRsi(true);
+    for (const auto &name : {"cvd", "rsi", "volume"}) {
+        const auto *axis = s.root->findChild<QQuickItem *>(QString(name) + "ValueGutter");
+        ASSERT_TRUE(axis) << name;
+        EXPECT_TRUE(axis->isVisible());
+        EXPECT_EQ(axis->x(), s.renderer->width());
+    }
+    for (const auto &name : {"cvd", "rsi", "volume", "flowFooter"}) {
+        const auto *actions = s.root->findChild<QQuickItem *>(QString(name) + "PaneActions");
+        ASSERT_TRUE(actions) << name;
+        EXPECT_TRUE(actions->isVisible());
+        const auto *menu = s.root->findChild<QQuickItem *>(QString(name) + "PaneMenu");
+        ASSERT_TRUE(menu) << name;
+        EXPECT_EQ(menu->property("color").value<QColor>().alpha(), 0) << "resting controls must leave the latest data visible";
+    }
+    EXPECT_FALSE(s.root->findChild<QQuickItem *>("flowFooterValueGutter"));
+}
+
+TEST(ChartPaneLayout, PaneKeysMoveSizeMaximizeAndRestoreWithoutMovingTimeOrResettingHistory) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    s.renderer->layers()->showRsi(true);
+    ASSERT_NO_FATAL_FAILURE(s.activate());
+    auto *tools = s.item("cvdPaneActions");
+    auto *rsi = s.item("rsiPane");
+    ASSERT_TRUE(tools && rsi);
+    tools->forceActiveFocus(Qt::TabFocusReason);
+    ASSERT_TRUE(tools->hasActiveFocus());
+    const auto start = s.renderer->view()->getVisibleTimeStart(), end = s.renderer->view()->getVisibleTimeEnd();
+    QSignalSpy history(s.renderer->layers(), &chart::LayerVisibility::cvdHistoryChanged);
+    QSignalSpy changes(&s.model, &HeatmapSettingsModel::changed);
+    s.key(Qt::Key_Up);
+    EXPECT_EQ(s.store.reload().paneOrder, "cvd,volume,rsi");
+    EXPECT_EQ(s.cvd->y(), s.footer->y() + s.footer->height() + 1);
+    EXPECT_EQ(s.volume->y(), s.cvd->y() + 97);
+    EXPECT_EQ(s.cvd->height(), 96);
+    EXPECT_EQ(s.volume->height(), 64);
+    s.key(Qt::Key_Up); // first visible indicator
+    EXPECT_EQ(changes.count(), 1);
+    s.key(Qt::Key_Up, Qt::ShiftModifier);
+    EXPECT_EQ(s.cvd->height(), 104);
+    EXPECT_EQ(s.store.reload().cvdStripPx, 104);
+    EXPECT_EQ(changes.count(), 2);
+    const auto price = s.renderer->height();
+    s.key(Qt::Key_M);
+    EXPECT_EQ(s.renderer->height(), 80);
+    EXPECT_GT(s.cvd->height(), 104);
+    EXPECT_EQ(s.cvd->y() + s.cvd->height(), s.time->y());
+    EXPECT_FALSE(s.footer->isVisible());
+    EXPECT_FALSE(s.volume->isVisible());
+    EXPECT_FALSE(rsi->isVisible());
+    EXPECT_FALSE(s.lower->isVisible());
+    EXPECT_EQ(s.store.reload().cvdStripPx, 104);
+    s.key(Qt::Key_Down, Qt::ShiftModifier);
+    s.key(Qt::Key_Down);
+    s.key(Qt::Key_Escape);
+    EXPECT_EQ(s.renderer->height(), price);
+    EXPECT_TRUE(s.volume->isVisible() && s.footer->isVisible() && rsi->isVisible());
+    EXPECT_EQ(s.cvd->height(), 104);
+    EXPECT_EQ(s.volume->height(), 64);
+    EXPECT_EQ(changes.count(), 2);
+    EXPECT_EQ(history.count(), 0);
+    EXPECT_EQ(s.renderer->view()->getVisibleTimeStart(), start);
+    EXPECT_EQ(s.renderer->view()->getVisibleTimeEnd(), end);
+    s.key(Qt::Key_Escape);
+    EXPECT_FALSE(tools->hasActiveFocus());
+}
+
+TEST(ChartPaneLayout, EachGearOpensItsOwnSettingsAndMenusUseTheSharedModel) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    s.renderer->layers()->showRsi(true);
+    QString section;
+    HeatmapChartControls::MenuHooks hooks;
+    hooks.openSettings = [&](const QString &tab) { section = tab; };
+    s.controls.setMenuHooks(hooks);
+    ASSERT_NO_FATAL_FAILURE(s.activate());
+    for (const auto *prefix : {"volumePane", "rsiPane", "cvdPane", "flowFooterPane"}) {
+        SCOPED_TRACE(prefix);
+        auto *menu = s.root->findChild<QQuickItem *>(QString(prefix) + "Menu");
+        auto *gear = s.root->findChild<QQuickItem *>(QString(prefix) + "Gear");
+        ASSERT_TRUE(menu && gear && menu->isVisible());
+        section.clear();
+        const auto at = s.centre(menu);
+        s.move(at);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return gear->isVisible(); }, kHangMs));
+        EXPECT_EQ(s.centre(menu), at) << "the menu does not move away from the pointer";
+        s.move(s.centre(gear));
+        QTest::mouseClick(&s.view, Qt::LeftButton, {}, s.centre(gear));
+        EXPECT_EQ(section, QString(prefix) == "volumePane" ? "Volume" : QString(prefix) == "rsiPane" ? "RSI"
+                           : QString(prefix) == "cvdPane" ? "CVD" : "Flow footer");
+    }
+    QTest::mouseClick(&s.view, Qt::RightButton, {}, s.centre(s.footer));
+    auto *footerMenu = s.menu();
+    ASSERT_TRUE(footerMenu);
+    EXPECT_FALSE(footerMenu->findChild<QAction *>("paneResetScale"));
+    EXPECT_FALSE(footerMenu->findChild<QAction *>("paneMaximize"));
+    EXPECT_TRUE(menuAction(footerMenu, "paneFlowAdaptive")->isChecked());
+    menuAction(footerMenu, "paneFlowCells")->trigger();
+    closeMenus();
+    EXPECT_EQ(s.footer->height(), 72);
+    EXPECT_EQ(s.store.reload().footerMode, "exact");
+    QTest::mouseClick(&s.view, Qt::LeftButton, {}, s.centre(s.item("volumePaneMenu")));
+    auto *volumeMenu = s.menu();
+    ASSERT_TRUE(volumeMenu);
+    EXPECT_FALSE(menuAction(volumeMenu, "paneMoveUp")->isEnabled());
+    EXPECT_TRUE(menuAction(volumeMenu, "paneMoveDown")->isEnabled());
+    EXPECT_FALSE(menuAction(volumeMenu, "paneResetScale")->isEnabled());
+    menuAction(volumeMenu, "paneOverlay")->trigger();
+    closeMenus();
+    EXPECT_EQ(s.store.reload().volumePlacement, "overlay");
+    EXPECT_TRUE(s.store.reload().showVolumeBars);
+    EXPECT_FALSE(s.volume->isVisible());
+    EXPECT_TRUE(s.cvd->isVisible());
+}
+
+TEST(ChartPaneLayout, KeyboardMenuHidesAndReopensAnIndicatorAtItsSavedHeight) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    ASSERT_TRUE(s.model.apply({{"rsiStripPx", 123}}).isEmpty());
+    ASSERT_NO_FATAL_FAILURE(s.activate());
+    auto *tools = s.item("rsiPaneActions");
+    ASSERT_TRUE(tools);
+    tools->forceActiveFocus(Qt::TabFocusReason);
+    s.key(Qt::Key_Return);
+    auto *menu = s.menu();
+    ASSERT_TRUE(menu);
+    EXPECT_EQ(menu->activeAction(), menuAction(menu, "paneSettings"));
+    menu->setActiveAction(menuAction(menu, "paneHide"));
+    QTest::keyClick(menu, Qt::Key_Return);
+    closeMenus();
+    EXPECT_FALSE(tools->isVisible());
+    EXPECT_EQ(s.store.reload().rsiStripPx, 0);
+    EXPECT_EQ(s.store.store.hiddenPaneHeights("main").rsi, 123);
+    s.controls.setRenderer(nullptr);
+    s.renderer->layers()->rememberHeights(0, 0);
+    s.controls.setRenderer(s.renderer);
+    s.renderer->layers()->showRsi(true);
+    EXPECT_TRUE(tools->isVisible());
+    EXPECT_EQ(s.item("rsiPane")->height(), 123);
+    EXPECT_EQ(s.store.reload().rsiStripPx, 123);
+}
+
+TEST(ChartPaneLayout, SavedAxesFollowSymbolAndIntervalWhileResetOnlyTouchesTheFocusedPane) {
+    PaneDragScene s;
+    using Axis = HeatmapSettingsStore::PaneAxis;
+    const HeatmapSettingsStore::ScaleKey rsi{"main", "BTC-USD", 60000, Axis::Rsi};
+    const HeatmapSettingsStore::ScaleKey volume{"main", "BTC-USD", 60000, Axis::Volume};
+    s.store.store.savePaneScale(rsi, {10, 80});
+    s.store.store.savePaneScale(volume, {0, 1.5});
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    s.renderer->layers()->showRsi(true);
+    auto *oscillator = s.item("rsiPane");
+    auto *tools = s.item("rsiPaneActions");
+    ASSERT_TRUE(oscillator && tools);
+    const auto automatic = [](QQuickItem *item) { return item->property("valueAutomatic").toBool(); };
+    EXPECT_TRUE(automatic(s.cvd));
+    EXPECT_FALSE(automatic(oscillator));
+    EXPECT_FALSE(automatic(s.volume));
+    s.renderer->view()->setTimeframe(1000);
+    EXPECT_TRUE(automatic(oscillator));
+    EXPECT_TRUE(automatic(s.volume));
+    s.renderer->view()->setTimeframe(60000);
+    EXPECT_FALSE(automatic(oscillator));
+    EXPECT_FALSE(automatic(s.volume));
+    ASSERT_TRUE(s.root->setProperty("symbol", "ETH-USD"));
+    EXPECT_TRUE(automatic(oscillator));
+    EXPECT_TRUE(automatic(s.volume));
+    ASSERT_TRUE(s.root->setProperty("symbol", "BTC-USD"));
+    EXPECT_FALSE(automatic(oscillator));
+    EXPECT_FALSE(automatic(s.volume));
+    ASSERT_NO_FATAL_FAILURE(s.activate());
+    tools->forceActiveFocus(Qt::TabFocusReason);
+    s.key(Qt::Key_Home);
+    EXPECT_TRUE(automatic(oscillator));
+    EXPECT_FALSE(automatic(s.volume));
+    EXPECT_FALSE(s.store.store.loadPaneScale(rsi).valid());
+    EXPECT_EQ(s.store.store.loadPaneScale(volume).max, 1.5);
+}
+
+TEST(ChartPaneLayout, MovedRsiResizesItsNewNeighboursAndMaximizePreservesTheirPreferences) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    ASSERT_TRUE(s.model.apply({{"rsiStripPx", 105}, {"paneOrder", "cvd,rsi,volume"}}).isEmpty());
+    ASSERT_NO_FATAL_FAILURE(s.activate());
+    auto *rsi = s.item("rsiPane");
+    auto *maximize = s.item("rsiPaneMaximize");
+    auto *menu = s.item("rsiPaneMenu");
+    ASSERT_TRUE(rsi && maximize && menu);
+    ASSERT_LT(s.cvd->y(), rsi->y());
+    ASSERT_LT(rsi->y(), s.volume->y());
+    QSignalSpy changes(&s.model, &HeatmapSettingsModel::changed);
+    const auto edge = s.point(rsi, 1);
+    s.press(edge);
+    s.move(edge - QPoint(0, 15));
+    EXPECT_EQ(s.cvd->height(), 81);
+    EXPECT_EQ(rsi->height(), 120);
+    EXPECT_EQ(changes.count(), 0);
+    s.release(edge - QPoint(0, 15));
+    EXPECT_EQ(changes.count(), 1) << "both sizes are one settings edit";
+    EXPECT_EQ(s.store.reload().rsiStripPx, 120);
+    EXPECT_EQ(s.store.reload().cvdStripPx, 81);
+    EXPECT_EQ(s.store.reload().volumePanePx, 64);
+    s.move(s.centre(menu));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return maximize->isVisible(); }, kHangMs));
+    QTest::mouseClick(&s.view, Qt::LeftButton, {}, s.centre(maximize));
+    EXPECT_GT(rsi->height(), 120);
+    EXPECT_FALSE(s.cvd->isVisible());
+    EXPECT_TRUE(maximize->isVisible());
+    s.root->forceActiveFocus();
+    s.key(Qt::Key_Escape);
+    EXPECT_EQ(rsi->height(), 120);
+    EXPECT_EQ(s.cvd->height(), 81);
+    s.height(170);
+    EXPECT_LT(rsi->height(), 120);
+    s.height(640);
+    EXPECT_EQ(rsi->height(), 120);
+    EXPECT_EQ(s.cvd->height(), 81);
+    EXPECT_EQ(changes.count(), 1);
+    EXPECT_EQ(s.store.reload().paneOrder, "cvd,rsi,volume");
+}
 
 TEST(ChartPaneLayout, DraggingTheFirstIndicatorMovesTheFooterWithoutPanningAndSavesOnlyAtRelease) {
     PaneDragScene s;
@@ -7679,6 +7916,50 @@ TEST(ChartPaneLayout, AgentInputUsesCurrentPaneCoordinatesToSaveBothHeights) {
     }
 }
 
+TEST(ChartPaneLayout, AgentInputTargetsMovedRsiAndResetsOnlyTheChosenValueGutter) {
+    PaneDragScene s;
+    using Axis = HeatmapSettingsStore::PaneAxis;
+    const HeatmapSettingsStore::ScaleKey rsi{"main", "BTC-USD", 60000, Axis::Rsi};
+    const HeatmapSettingsStore::ScaleKey volume{"main", "BTC-USD", 60000, Axis::Volume};
+    s.store.store.savePaneScale(rsi, {20, 78});
+    s.store.store.savePaneScale(volume, {0, 1.6});
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    AgentApi::InputDispatcher input;
+    const auto apply = [&](const char *kind, const char *target, double x, double y) {
+        const auto chart = s.renderer->mapRectToScene(s.renderer->boundingRect());
+        return input.apply(&s.view, chart, {kind, target, x, y, 0, {}}).status;
+    };
+    EXPECT_EQ(apply("click", "rsi", 300, 18), 503);
+    ASSERT_TRUE(s.model.apply({{"rsiStripPx", 112}, {"paneOrder", "rsi,volume,cvd"}}).isEmpty());
+    auto *pane = s.item("rsiPane");
+    ASSERT_TRUE(pane && pane->isVisible());
+    EXPECT_LT(pane->y(), s.volume->y());
+    EXPECT_FALSE(pane->property("valueAutomatic").toBool());
+    EXPECT_FALSE(s.volume->property("valueAutomatic").toBool());
+    const auto start = s.renderer->view()->getVisibleTimeStart(), end = s.renderer->view()->getVisibleTimeEnd();
+    const double gutter = s.renderer->width() + 4;
+    EXPECT_EQ(apply("doubleClick", "rsi", pane->width(), 32), 422);
+    ASSERT_EQ(apply("doubleClick", "rsi", gutter, 32), 200);
+    EXPECT_TRUE(pane->property("valueAutomatic").toBool());
+    EXPECT_FALSE(s.store.store.loadPaneScale(rsi).valid());
+    EXPECT_FALSE(s.volume->property("valueAutomatic").toBool());
+    ASSERT_EQ(apply("doubleClick", "volume", gutter, 25), 200);
+    EXPECT_TRUE(s.volume->property("valueAutomatic").toBool());
+    EXPECT_FALSE(s.store.store.loadPaneScale(volume).valid());
+    EXPECT_FALSE(s.renderer->view()->autoPriceScale());
+    ASSERT_EQ(apply("dragStart", "rsi", 300, 1), 200);
+    ASSERT_EQ(apply("dragMove", "rsi", 300, 13), 200);
+    EXPECT_EQ(s.store.reload().rsiStripPx, 112);
+    ASSERT_EQ(apply("dragEnd", "rsi", 300, 1), 200);
+    EXPECT_EQ(s.store.reload().rsiStripPx, 100);
+    EXPECT_EQ(s.store.reload().volumePanePx, 64);
+    EXPECT_EQ(s.store.reload().cvdStripPx, 96);
+    EXPECT_EQ(s.renderer->view()->getVisibleTimeStart(), start);
+    EXPECT_EQ(s.renderer->view()->getVisibleTimeEnd(), end);
+    ASSERT_TRUE(s.model.apply({{"rsiStripPx", 0}}).isEmpty());
+    EXPECT_EQ(apply("click", "rsi", 300, 18), 503);
+}
+
 TEST(ChartPaneLayout, ResizeHostChangeSymbolOrHideAnIndicatorCancelsTheGesture) {
     PaneDragScene s;
     ASSERT_NO_FATAL_FAILURE(s.load());
@@ -7735,7 +8016,7 @@ TEST(ChartPaneLayout, AChartAround110PixelsKeepsPriceAboveTheTimeGutter) {
     }
 }
 
-TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
+TEST(ChartHeader, VolumeLegendOpensVolumeAndReturnsFocus) {
     QMainWindow window;
     auto *dock = new ChartDock(&window);
     window.addDockWidget(Qt::RightDockWidgetArea, dock);
@@ -7761,7 +8042,7 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     int opens = 0;
     HeatmapChartControls::MenuHooks hooks;
     hooks.openSettings = [&](const QString &tab) {
-        EXPECT_EQ(tab, "Chart");
+        EXPECT_EQ(tab, "Volume");
         ++opens;
         dialog.show();
         dialog.activateWindow();
@@ -7799,13 +8080,25 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     auto checkLegend = [&](bool enabled) {
         EXPECT_TRUE(gear->isVisible());
         EXPECT_EQ(gear->property("barsVisible").toBool(), enabled);
-        EXPECT_EQ(label->property("font").value<QFont>().strikeOut(), !enabled);
+        EXPECT_FALSE(label->property("font").value<QFont>().strikeOut());
         EXPECT_EQ(label->property("color").value<QColor>(), QColor(enabled ? "#E6EDF3" : "#8A94A0"));
         EXPECT_EQ(pane->isVisible(), enabled);
-        EXPECT_EQ(gear->y() + gear->height() + 5, renderer->height());
+        if (enabled) {
+            EXPECT_EQ(gear->x() + label->x(), 7);
+            EXPECT_EQ(gear->y(), pane->y() + 4);
+        } else {
+            EXPECT_EQ(label->property("text").toString(), "Vol off");
+            EXPECT_GT(QQmlProperty::read(gear, "border.color").value<QColor>().alpha(), 0);
+            EXPECT_EQ(gear->y() + gear->height() + 5, renderer->height());
+        }
         EXPECT_EQ(QuickTabChain::items(view).indexOf(gear), index);
     };
     checkLegend(false);
+    QTest::mouseMove(view, gear->mapToScene(gear->boundingRect().center()).toPoint());
+    auto *tip = root->findChild<QObject *>("paneActionToolTip");
+    ASSERT_TRUE(tip);
+    EXPECT_EQ(tip->property("text").toString(), "Volume is off. Open Volume settings to show bars.");
+    EXPECT_LE(gear->x() + gear->width(), renderer->width());
     dialog.resize(560, 430);
     for (const auto key : {Qt::Key_Space, Qt::Key_Return, Qt::Key_Enter}) {
         dialog.tabs()->setCurrentIndex(1);
@@ -7813,7 +8106,7 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
         const int before = opens;
         QTest::keyClick(view, key);
         ASSERT_EQ(opens, before + 1);
-        ASSERT_EQ(dialog.tabs()->currentIndex(), 0);
+        ASSERT_EQ(dialog.tabs()->tabText(dialog.tabs()->currentIndex()), "Volume");
         auto *show = dialog.findChild<QCheckBox *>("showVolumeBars");
         ASSERT_TRUE(show);
         ASSERT_TRUE(QTest::qWaitFor([&] { return show->hasFocus() && !show->visibleRegion().isEmpty(); }, kHangMs));
@@ -7846,7 +8139,7 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     EXPECT_EQ(renderer->view()->getVisibleTimeStart(), start);
     QTest::mouseMove(view, point);
     ASSERT_TRUE(QTest::qWaitFor([&] { return gear->width() > 42; }, kHangMs));
-    const QPoint icon = gear->mapToScene({42, 12}).toPoint();
+    const QPoint icon = gear->mapToScene({gear->width() - 14, 12}).toPoint();
     QTest::mouseMove(view, icon);
     ASSERT_TRUE(gear->property("expanded").toBool());
     QTest::mouseClick(view, Qt::LeftButton, {}, icon);
@@ -7860,7 +8153,7 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     EXPECT_FALSE(gear->hasActiveFocus());
     EXPECT_FALSE(gear->property("expanded").toBool());
 
-    // The very same gesture away from the legend pans the price pane.
+    // Away from the legend the same gesture pans the shared time axis.
     const QPoint dragEnd = outside + (outside - point);
     QTest::mousePress(view, Qt::LeftButton, {}, outside);
     QTest::mouseMove(view, dragEnd);

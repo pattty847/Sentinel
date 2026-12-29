@@ -13,7 +13,7 @@ struct VolumeWindow {
     bool operator==(const VolumeWindow&) const = default;
 };
 struct VolumeSnapshot {
-    struct Bar { qint64 start; double volume; bool up; };
+    struct Bar { qint64 start; double volume; bool up; qint64 explicitEnd = 0; };
     VolumeWindow window;
     std::vector<Bar> bars;
     double maximum = 0;
@@ -21,6 +21,7 @@ struct VolumeSnapshot {
 struct VolumeStyle {
     QColor up, down;
     double fraction = 0.85, maxBodyPx = 71, bandPercent = 22, opacity = 0.45;
+    bool connected = false;
     bool operator==(const VolumeStyle&) const = default;
 };
 

@@ -1,6 +1,5 @@
 #include <QQuickView>
 #include <QLabel>
-#include <QDoubleSpinBox>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMenuBar>
@@ -114,16 +113,6 @@ std::function<MarketHealth::ChartFacts()> chartHealthProvider(UnifiedGridRendere
         // Snapshot availability and tile completeness do not prove coverage.
         return facts;
     };
-}
-
-void setLiquidityRangeUnits(HeatmapSettingsDialog *dialog, const QString &symbol) {
-    const QString baseUnit = symbol.section('-', 0, 0);
-    for (const char *name : {"sensitivityMin", "sensitivityMax"}) {
-        if (auto *spin = dialog->findChild<QDoubleSpinBox *>(name)) {
-            spin->setSuffix(QStringLiteral(" %1").arg(baseUnit));
-            spin->setAccessibleDescription(QStringLiteral("Base-asset size per heatmap cell, in %1; independent of label currency").arg(baseUnit));
-        }
-    }
 }
 }
 
@@ -409,8 +398,7 @@ void MainWindowGPU::setupUI() {
         m_heatmapControls->setHeader(m_header);
         connect(m_header, &HeaderStripModel::liquidityRangeSettingsRequested, this, [this]() {
             if (auto* dialog = openHeatmapSettingsDialog()) {
-                for (int i = 0; i < dialog->tabs()->count(); ++i)
-                    if (dialog->tabs()->tabText(i) == QLatin1String("Look")) dialog->tabs()->setCurrentIndex(i);
+                dialog->selectSection("Heatmap");
                 dialog->activateWindow();
             }
         });
@@ -442,8 +430,7 @@ void MainWindowGPU::setupUI() {
         HeatmapChartControls::MenuHooks hooks;
         hooks.openSettings = [this](const QString& tab) {
             if (auto* dialog = openHeatmapSettingsDialog()) {
-                for (int i = 0; i < dialog->tabs()->count(); ++i)
-                    if (dialog->tabs()->tabText(i) == tab) dialog->tabs()->setCurrentIndex(i);
+                dialog->selectSection(tab);
                 dialog->activateWindow();
             }
         };
@@ -498,14 +485,11 @@ HeatmapSettingsDialog* MainWindowGPU::openHeatmapSettingsDialog() {
         m_heatmapSettingsDialog = new HeatmapSettingsDialog(m_heatmapSettings.get(), renderer, this);
         m_heatmapSettingsDialog->setTpoDefaults(GuiConfigStore::instance().clientConfig().tpo);
         m_heatmapControls->setDialog(m_heatmapSettingsDialog);
-        connect(this, &MainWindowGPU::symbolChanged, m_heatmapSettingsDialog,
-                [dialog = m_heatmapSettingsDialog](const QString &symbol) { setLiquidityRangeUnits(dialog, symbol); });
     } else {
         m_heatmapSettingsDialog->setRenderer(renderer);
         m_heatmapSettingsDialog->refreshFromModel();
     }
     m_heatmapSettingsDialog->show();
-    setLiquidityRangeUnits(m_heatmapSettingsDialog, m_currentSymbol);
     m_heatmapSettingsDialog->raise();
     return m_heatmapSettingsDialog;
 }

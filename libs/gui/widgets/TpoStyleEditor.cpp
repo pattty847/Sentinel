@@ -27,7 +27,7 @@ struct ElementSpec {
 };
 
 constexpr std::array<ElementSpec, TpoStyleEditor::kElements> kSpecs{{
-    {"cells", "Cells", &tpo::StyleModel::cells, false, true, true, " px gap", 4,
+    {"cells", "Cells", &tpo::StyleModel::cells, false, true, true, " px", 4,
      "Cell fill (colour from the theme). Opacity lets candles show through; width is the gap between cells."},
     {"letters", "Letters", &tpo::StyleModel::letters, true, true, true, " px", 20,
      "Period letters. Off draws blocks. Width is the largest letter size."},
@@ -63,6 +63,8 @@ TpoStyleEditor::TpoStyleEditor(QWidget* parent) : QWidget(parent) {
     layout->addLayout(form);
 
     auto* grid = new QGridLayout();
+    grid->setHorizontalSpacing(6);
+    grid->setColumnStretch(0, 1);
     int column = 0;
     for (const char* header : {"Element", "Show", "Colour", "Opacity", "Width"})
         grid->addWidget(new QLabel(header, this), 0, column++);
@@ -82,18 +84,26 @@ void TpoStyleEditor::buildRow(int index, QGridLayout* grid) {
     const QString name = QStringLiteral("tpoStyle.") + spec.key;
     auto* label = new QLabel(spec.label, this);
     label->setToolTip(spec.help);
+    label->setWordWrap(true);
     row.visible = new QCheckBox(this);
     row.visible->setObjectName(name + ".visible");
+    label->setBuddy(row.visible);
+    row.visible->setAccessibleName(tr("Show %1").arg(spec.label));
     row.color = new QToolButton(this);
     row.color->setObjectName(name + ".color");
+    row.color->setAccessibleName(tr("%1 colour").arg(spec.label));
     row.color->setEnabled(spec.color);
     row.opacity = new QSpinBox(this);
     row.opacity->setObjectName(name + ".opacity");
+    row.opacity->setAccessibleName(tr("%1 opacity").arg(spec.label));
+    row.opacity->setKeyboardTracking(false);
     row.opacity->setRange(0, 100);
     row.opacity->setSuffix("%");
     row.opacity->setEnabled(spec.opacity);
     row.width = new QDoubleSpinBox(this);
     row.width->setObjectName(name + ".width");
+    row.width->setAccessibleName(index == 0 ? tr("Cell gap") : tr("%1 width").arg(spec.label));
+    row.width->setKeyboardTracking(false);
     row.width->setRange(0.0, spec.widthMax);
     row.width->setDecimals(1);
     row.width->setSingleStep(1.0);

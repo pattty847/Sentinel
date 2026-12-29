@@ -231,10 +231,18 @@ set(WIDGET_SOURCES
     "widgets/OrderBookDock.cpp"
     "widgets/LeanGaugeWidget.cpp"
     "widgets/SecApiClient.cpp"
+    "widgets/SecContact.cpp"
     "widgets/SecFilingDock.cpp"
+    "widgets/SecFinancialData.cpp"
+    "widgets/SecFinancialOverview.cpp"
+    "widgets/SecStatementChart.cpp"
+    "widgets/SecStatementsDialog.cpp"
     "widgets/ServiceLocator.cpp"
     "widgets/StatusBar.cpp"
     "widgets/HeatmapSettingsDialog.cpp"
+    "widgets/ChartSettingsPreviews.cpp"
+    "widgets/ChartSettingsNavigation.cpp"
+    "widgets/HeatmapGradientEditor.cpp"
     "widgets/TpoStyleEditor.cpp"
     "widgets/HeatmapTelemetryDock.cpp"
     "widgets/HeaderStripModel.cpp"
@@ -431,6 +439,7 @@ qt6_add_qml_module(sentinel_gui_lib
         render/ChartPaneItem.hpp
         render/ChartPaneItem.cpp
         chart/shell/PaneLayoutQml.hpp
+        chart/shell/PaneMenu.cpp
         render/TradeBubbleOverlayItem.hpp
         render/TradeBubbleOverlayItem.cpp
         render/CandlestickOverlayItem.hpp
@@ -450,6 +459,7 @@ qt6_add_qml_module(sentinel_gui_lib
         qml/LayerReadout.qml
         qml/ChartToolTip.qml
         qml/DepthChartView.qml
+        qml/PaneActions.qml
         qml/DrawingPicker.qml
         qml/StockChartView.qml
         qml/header/ChartHeader.qml

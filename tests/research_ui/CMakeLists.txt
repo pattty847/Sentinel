@@ -1,5 +1,5 @@
 include(${CMAKE_SOURCE_DIR}/tests/TestResourceRegistration.cmake)
-add_executable(test_research_ui test_research_ui.cpp)
+add_executable(test_research_ui test_research_ui.cpp test_sec_requests.cpp test_financials.cpp)
 target_include_directories(test_research_ui PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_research_ui PRIVATE sentinel_gui_lib GTest::gtest Qt6::Widgets Qt6::Test Qt6::Quick)
 add_test(NAME ResearchUiTests COMMAND test_research_ui)
