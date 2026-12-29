@@ -72,7 +72,10 @@ Qt's generic data directory (`~/Library/Application Support` on macOS).
 Without the image the chart shows loading text.
 
 Each stdin line contains the generation and interval in milliseconds separated by a
-space. Each stdout line is JSON with that generation and either `bars` or `status`.
+space. The GUI sends the latest pending selection. Repeating an interval on the
+next generation retries it. A jump in generations can mean a quick switch away
+and back, so the child republishes the page and keeps its refresh schedule.
+Each stdout line is JSON with that generation and either `bars` or `status`.
 Rows contain UTC start ms, exclusive UTC end ms, open, high, low, close and volume.
 Run `cd stocks && ../.venv/bin/python -m unittest test_equity_feed` for offline checks.
 

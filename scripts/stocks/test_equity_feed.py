@@ -720,6 +720,20 @@ class StoredSources(unittest.IsolatedAsyncioTestCase):
             del self.yahoo.calls[calls:]
             return page
 
+    async def test_coalesced_switch_back_publishes_for_the_new_generation_without_a_retry(self):
+        async with Visit(self) as visit:
+            for ms in (feed.FIFTEEN, feed.DAY):
+                self.assertEqual(await visit.select(ms), [1])
+                bars = visit.bars
+                requests = len(self.yahoo.calls)
+                # The GUI has already switched away and back. Only its last
+                # pending selection reached the child, so one id was skipped.
+                visit.chart.select(visit.chart.generation + 2, ms)
+                await visit.settle()
+                self.assertEqual(visit.bars, bars)
+                self.assertEqual(len(self.yahoo.calls), requests)
+                self.assertEqual(await visit.select(ms), [1])  # explicit retry
+
     async def test_switches_and_a_quick_return_reuse_both_sources(self):
         async with Visit(self) as visit:
             self.assertEqual(await visit.select(feed.FIFTEEN), [1])

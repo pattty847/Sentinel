@@ -61,8 +61,10 @@ class Chart:
     def select(self, generation, ms):
         if generation <= self.generation or ms not in (*INTRADAY, DAY, 7 * DAY, 30 * DAY):
             return
-        if ms == self.ms:
-            # An explicit retry reaches the provider however recent the stored page is.
+        # Qt sends only the latest pending selection. A skipped generation
+        # can be a round trip (15m → 4h → 15m). Republish for its new id.
+        if ms == self.ms and generation == self.generation + 1:
+            # A consecutive repeat is an explicit retry, even on a fresh page.
             self.pages.pop(self.intraday, None)
             self.label = "Cached"
             self.failures = 0
