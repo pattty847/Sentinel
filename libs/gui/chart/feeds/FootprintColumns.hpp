@@ -169,6 +169,47 @@ inline auto drawnBars(const FlowSeriesBuffer::Series& series, VisibleTime time, 
     const auto hi = series.bars.lower_bound(end);
     return std::pair{first < end && time.start < time.end ? series.bars.upper_bound(first) : hi, hi};
 }
+// Only on menu open and commit. The camera tick is a display choice and can
+// be coarser than the prices actually available in the cached trade bars.
+struct ManualGrid {
+    FootprintStep minimum;
+    int64_t maxScale = 0;
+    bool accepts(FootprintStep step) const {
+        return step.multipleOf(minimum) && step.multipleOf({1, maxScale});
+    }
+};
+inline ManualGrid manualGrid(const FlowSeriesBuffer::Series& series, const MappingFrameContext& frame) {
+    const auto& cam = frame.raster;
+    const auto visible = frame.viewportDragging ? VisibleTime{cam.drawnStartMs, cam.drawnEndMs} : visibleTime(frame);
+    auto [it, end] = drawnBars(series, visible, double(frame.activeTimeframeMs));
+    ManualGrid grid;
+    for (; it != end; ++it) {
+        const auto& bar = it->second.bar;
+        if (it->first != bar.startMs || bar.timeframeMs != frame.activeTimeframeMs) return {};
+        const auto native = FlowNativeRows::read(bar);
+        if (!native.complete) return {};
+        if (!native.extent) continue;
+        grid.minimum = grid.minimum.units ? grid.minimum.commonMultiple(native.step) : native.step;
+        if (!grid.minimum.units) return {};
+        grid.maxScale = std::max<int64_t>(bar.priceScale, grid.maxScale);
+    }
+    return grid;
+}
+
+inline std::vector<FootprintStep> manualSteps(ManualGrid grid, FootprintStep current) {
+    std::vector<FootprintStep> steps;
+    if (!grid.minimum.units) return steps;
+    for (const auto multiple : {1, 2, 4, 5, 10, 20, 25, 50, 100, 200, 500, 1000}) {
+        if (grid.minimum.units > INT64_MAX / multiple) break;
+        const auto step = footprintStep(grid.minimum.units * multiple, grid.minimum.scale);
+        if (grid.accepts(step)) steps.push_back(step);
+    }
+    if (grid.accepts(current) && std::find(steps.begin(), steps.end(), current) == steps.end())
+        steps.insert(std::lower_bound(steps.begin(), steps.end(), current, [](auto a, auto b) {
+            return a.price() < b.price();
+        }), current);
+    return steps;
+}
 inline FootprintStep visibleStep(const FlowSeriesBuffer::Series& series, const MappingFrameContext& frame, VisibleTime visible) {
     FlowNativeRows grid;
     auto [it, end] = drawnBars(series, {frame.raster.drawnStartMs, frame.raster.drawnEndMs}, double(frame.activeTimeframeMs));

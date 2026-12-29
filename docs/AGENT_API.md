@@ -327,7 +327,10 @@ the state even if the layer is hidden or incompatible data pauses the display.
 Send `{"footprintRowMode":"auto"}` to release it in any of those states. The command
 leaves the heatmap tick alone and is available only on the layers route.
 
-The UI calls `auto` Adaptive and `fixed` Locked. In `heatmap/state`, divide
+The UI calls `auto` Adaptive and `fixed` Manual. **Footprint > Tick size** also
+allows a specific compatible manual price. The API still captures the current
+increment and reports the current selection immediately during a pan, even when
+the chart key briefly defers a loading notice. In `heatmap/state`, divide
 `manualTickUnits` by the price scale to compare the preset with `footprintRowStep`.
 `tick` is the grid step chosen for the current view in price units. It can be coarser
 than the preset at a wide zoom. `drawnTickUnits` identifies the last rendered

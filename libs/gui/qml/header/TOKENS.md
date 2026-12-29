@@ -108,14 +108,14 @@ is off (only a detached chart turns them off):
 |---|---|
 | Candles | Candle, Hollow, Line (one of three, each with its icon) |
 | Heatmap | Extend to price axis (checkable, the extend icon); Tick size >; the liquidity range (Auto fit or Fixed, slider and value); Palette > |
-| Footprint | Numbers, Lock footprint rows; Fill >, Brightness scale >, Candle >, Dust threshold >; Tick size > |
+| Footprint | Numbers, Tick size >; Fill >, Brightness scale >, Candle >, Dust threshold > |
 | MP | Measure, Squares, Session, Naked levels (sections) |
 
 Each ends with its settings entry ("Heatmap settings…"; Candles has Candle and Volume settings),
 which opens that section of the chart settings and stays live without a chart.
 
-The tick is one submenu shared by the Heatmap and Footprint menus (the footprint bins on the
-heatmap's tick).
+Heatmap sets the resting order grid. Footprint has its own Tick size submenu for Adaptive
+grouping or a manual price per row. Both show the active value on the parent entry.
 
 Tick and Palette have no icon yet. To give one an icon, add its SVG as
 `resources/icons/header/color/tick.svg` or `palette.svg`: 24 x 24 viewBox, in colour, drawn like

@@ -8,6 +8,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <vector>
 #include <mutex>
 
 class IGridDataSource;
@@ -98,6 +99,7 @@ public:
     void setRowLookup(RowLookup lookup);
     void refreshRows();
     FootprintSelection rowSelection() const;
+    std::vector<FootprintStep> manualRowSteps() const;
     bool pending() const { return timer_.isActive(); }
     // Deterministic GUI-side binning; also usable by a later consumer of bar totals.
     // Rows merge into price bands sized for the stage (footprintBandRows).

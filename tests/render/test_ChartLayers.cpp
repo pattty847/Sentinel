@@ -1131,6 +1131,7 @@ TEST(HeatmapLayer, AfterRenderingWithoutHostCallbacksConsumesFrameRequest) {
 
 // Flow-backed footprint cells: independent of the ladder cases above.
 #include "chart/feeds/FlowFeed.hpp"
+#include "chart/feeds/FootprintColumns.hpp"
 #include "chart/layers/FootprintCellsLayer.hpp"
 #include "chart/core/FlowInk.hpp"
 #include "chart/shell/LayerVisibility.hpp"
@@ -1376,6 +1377,41 @@ FlowSeriesBuffer::Series lockableSeries(double nativeTick = 1) {
     bar.baseVolume = bar.sellVol + bar.buyVol;
     return series;
 }
+TEST(FootprintFixed, ManualMenuOnlyOffersWholeVisibleTradeIntervals) {
+    using Step = chart::FootprintStep;
+    using namespace chart::footprint;
+    auto frame = footprintFrame();
+    auto series = lockableSeries();
+    auto &first = series.bars[0].bar;
+    first.nativeTick = .1;
+    first.priceScale = 100;
+    auto &second = series.bars[1000].bar;
+    second = first;
+    second.startMs = 1000;
+    second.nativeTick = .25;
+    second.priceScale = 1000;
+    frame.raster = chart_raster::computeRaster({0, 2000, 0, 40, {}, 1000, 2, 300, 119, 1.25}, {});
+    const auto grid = manualGrid(series, frame);
+    ASSERT_EQ(grid.minimum, (Step{1, 2}));
+    const auto choices = manualSteps(grid, {7, 2});
+    ASSERT_GE(choices.size(), 3u);
+    EXPECT_EQ(choices.front(), grid.minimum);
+    EXPECT_EQ(choices[1], (Step{1, 1}));
+    EXPECT_NE(std::find(choices.begin(), choices.end(), (Step{7, 2})), choices.end());
+    for (const auto price : choices) {
+        EXPECT_TRUE(price.multipleOf({1, 10}));
+        EXPECT_TRUE(price.multipleOf({1, 4}));
+    }
+    second.buyVol += 1;
+    EXPECT_TRUE(manualSteps(manualGrid(series, frame), {1, 1}).empty());
+    frame.viewportValid = true;
+    frame.viewportTimeStart = 0;
+    frame.viewportTimeEnd = 1000;
+    EXPECT_EQ(manualGrid(series, frame).minimum, (Step{1, 10})) << "bad overscan must not disable visible prices";
+    EXPECT_EQ((Step{INT64_MAX, 1}.commonMultiple({2, 1})), Step{});
+    EXPECT_TRUE(manualSteps({Step{INT64_MAX, 1}, 100}, {}).empty());
+}
+
 TEST(FootprintFixed, MixedWholeNativeBinsStayOnTenWhateverTheCameraTick) {
     auto frame = footprintFrame();
     auto series = lockableSeries();
@@ -2992,7 +3028,7 @@ TEST(FootprintFixed, MovingAPausedWindowKeepsANeutralCueUntilRowsAreReplaced) {
         publish();
         ASSERT_EQ(layer.pauseIssue(frame), Issue::Capacity);
         const auto full = message();
-        ASSERT_TRUE(full.contains("Toomanyrows.Zoominorunlockrows"));
+        ASSERT_TRUE(full.contains("Toomanyrows.ZoominoruseAdaptive"));
         const auto compact = [&](int width, int height, const QString& expected) {
             const auto bounds = frame.context.surfaceBounds;
             frame.context.surfaceBounds = {0, 0, double(width), double(height)};
@@ -3010,7 +3046,7 @@ TEST(FootprintFixed, MovingAPausedWindowKeepsANeutralCueUntilRowsAreReplaced) {
             cam.drawnStartMs += ms; cam.drawnEndMs += ms;
             draw();
             EXPECT_EQ(layer.pauseIssue(frame), Issue::Loading);
-            EXPECT_EQ(message(), "Footprintpaused.Checkingrows.Unlockrows");
+            EXPECT_EQ(message(), "Footprintpaused.Checkingrows.UseAdaptive");
             EXPECT_FALSE(layer.drawing());
             EXPECT_EQ(look.coverage.barCount, 0);
             EXPECT_TRUE(layer.cards().empty());
@@ -3024,8 +3060,8 @@ TEST(FootprintFixed, MovingAPausedWindowKeepsANeutralCueUntilRowsAreReplaced) {
             EXPECT_FALSE(static_cast<QSGSimpleRectNode*>(root->firstChild())->rect().isEmpty());
         };
         for (int i = 0; i < 20; ++i) move(1500);
-        compact(260, 36, QStringLiteral("Rowspaused.Unlockrows"));
-        compact(128, 56, QStringLiteral("RowspausedUnlockrows"));
+        compact(260, 36, QStringLiteral("Rowspaused.UseAdaptive"));
+        compact(128, 56, QStringLiteral("RowspausedUseAdaptive"));
         compact(128, 36, QStringLiteral("Rowspaused"));
         for (int i = 0; i < 6; ++i) {
             move(1000);

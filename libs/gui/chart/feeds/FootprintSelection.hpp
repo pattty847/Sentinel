@@ -17,9 +17,9 @@ struct FootprintSelection {
     }
 
     QString pauseReason() const {
-        if (rows.issue == FootprintRowIssue::Capacity) return QStringLiteral("Too many rows. Zoom in or unlock rows");
-        if (rows.issue == FootprintRowIssue::Incompatible) return QStringLiteral("Rows do not align. Unlock rows");
-        return QStringLiteral("Invalid trade data. Unlock rows");
+        if (rows.issue == FootprintRowIssue::Capacity) return QStringLiteral("Too many rows. Zoom in or use Adaptive");
+        if (rows.issue == FootprintRowIssue::Incompatible) return QStringLiteral("Rows do not align. Use Adaptive");
+        return QStringLiteral("Invalid trade data. Use Adaptive");
     }
 
     QString reason() const {

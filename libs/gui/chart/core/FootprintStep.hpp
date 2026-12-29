@@ -33,6 +33,15 @@ struct FootprintStep {
         return {std::gcd(units, other.units), scale * factor};
     }
 
+    // Smallest price interval containing whole bins from *both* sources.
+    // Steps are reduced, so the numerator uses LCM and the denominator GCD.
+    FootprintStep commonMultiple(FootprintStep other) const {
+        if (!units || !other.units) return {};
+        const auto factor = other.units / std::gcd(units, other.units);
+        if (units > INT64_MAX / factor) return {};
+        return {units * factor, std::gcd(scale, other.scale)};
+    }
+
     // Exact whole rows in this step, or zero if it cannot be represented on grid.
     int64_t multipleOf(FootprintStep grid) const {
         if (!units || !grid.units || units % grid.units || grid.scale % scale) return 0;

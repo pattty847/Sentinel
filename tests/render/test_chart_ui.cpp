@@ -460,7 +460,7 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
         {"headerProfiles", "Market profile from the trade feed (TPO and volume)"},
         {"headerCandlesMenu", "Candle style: Candle"},
         {"headerHeatmapMenu", "Heatmap options: tick $5, liquidity 0.05 – 50 BTC, Tide palette, extend off"},
-        {"headerFootprintMenu", "Footprint options: tick $5, numbers on, fill by brightness, brightness per candle, spine candle, dust 2,500 USD"},
+        {"headerFootprintMenu", "Footprint options: numbers on, fill by brightness, brightness per candle, spine candle, dust 2,500 USD"},
         {"headerProfileMenu", "Market profile options: Time, 15m squares, Day, naked levels Off"},
         {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart PNG and copy the image"},
         {"headerFullscreen", "Enter fullscreen (F11)"}, {"headerSettings", "Chart menu: settings, order flow, overlays and layouts"},
@@ -1121,7 +1121,10 @@ TEST(ChartHeader, TickAndPaletteTakeTheirIconWhenItsSvgIsAdded) {
     EXPECT_TRUE(palette->isIconVisibleInMenu());
     EXPECT_EQ(colourAt(tick->icon()), QColor("#2EBD85")) << "the dropped SVG, in its own colours";
     EXPECT_EQ(colourAt(palette->icon()), QColor("#F6465D"));
-    EXPECT_TRUE(model.footprintMenu()->actions().contains(tick)) << "the one Tick entry, in every menu that has it";
+    EXPECT_FALSE(model.footprintMenu()->actions().contains(tick));
+    auto *rows = model.footprintMenu()->findChild<QMenu *>("footprintMenuRows");
+    ASSERT_TRUE(rows);
+    EXPECT_EQ(colourAt(rows->menuAction()->icon()), QColor("#2EBD85"));
 }
 
 // A choice with an icon in the owner's set shows the icon, not its name (owner 2026-12-09), and
@@ -2173,7 +2176,7 @@ TEST(ChartHeader, TickMenuRetainsUnavailableValueResolutionWarningAndDisabledRea
         EXPECT_TRUE(chevron->property("tip").toString().endsWith("\n" + state.indicator));
         EXPECT_EQ(chevron->width(), strip.control("headerFootprintMenu")->width()) << "the mark adds no width";
         EXPECT_TRUE(strip.model.heatmapMenu()->actions().contains(tickMenu->menuAction()));
-        EXPECT_TRUE(strip.model.footprintMenu()->actions().contains(tickMenu->menuAction())) << "one tick, two entries";
+        EXPECT_FALSE(strip.model.footprintMenu()->actions().contains(tickMenu->menuAction()));
     }
     auto *offered = menuAction(tickMenu, "controlsTickPreset", 0);
     ASSERT_TRUE(offered);
@@ -4575,7 +4578,7 @@ TEST(FootprintKnobs, EffectiveIntervalExplainsRowModeAndUnavailableStates) {
     rows.step = {18, 1};
     header.setFootprintRows(rows, "18", {}, false);
     const auto status = [&] { return header.property("footprintStatus").toString(); };
-    EXPECT_TRUE(status().contains("Tick $2")) << status().toStdString();
+    EXPECT_FALSE(status().contains("Tick $2")) << status().toStdString();
     EXPECT_FALSE(status().contains("Tick $5"));
     EXPECT_TRUE(status().contains("$18/row")) << status().toStdString();
     EXPECT_TRUE(status().contains("Adaptive"));
@@ -4583,12 +4586,12 @@ TEST(FootprintKnobs, EffectiveIntervalExplainsRowModeAndUnavailableStates) {
     header.setFootprintOptions("both", "view", "spine", 0, true);
     rows.fixed = true;
     header.setFootprintRows(rows, "18", {}, false);
-    EXPECT_TRUE(status().contains("Locked"));
+    EXPECT_TRUE(status().contains("Manual"));
     EXPECT_FALSE(status().contains("2,500"));
     EXPECT_TRUE(status().contains("0.01 BTC")) << status().toStdString();
     tick.manualUnits = 100;
     header.setTickSelectorState(tick);
-    EXPECT_TRUE(status().contains("Tick $1"));
+    EXPECT_FALSE(status().contains("Tick $1"));
     EXPECT_TRUE(status().contains("$18/row"));
     header.setBaseAssetSymbol("ETH-USD");
     EXPECT_TRUE(status().contains("0.01 ETH"));
@@ -4612,7 +4615,7 @@ TEST(FootprintKnobs, RowFeedbackFitsTheStyledMenuAt400LogicalPixels) {
     HeaderStripModel header;
     header.setChartAttached(true);
     auto *menu = header.footprintMenu();
-    auto *lock = menuAction(menu, "footprintMenuLockRows");
+    auto *lock = menuAction(menu, "footprintMenuRows");
     ASSERT_TRUE(lock);
     const auto dir = qEnvironmentVariable("SENTINEL_HEADER_SHOT_DIR");
     chart::FootprintSelection selection;
@@ -4623,6 +4626,7 @@ TEST(FootprintKnobs, RowFeedbackFitsTheStyledMenuAt400LogicalPixels) {
     const auto check = [&](const QString &name, bool fixed, const QString &price, Issue issue) {
         SCOPED_TRACE(name.toStdString());
         selection.rows.fixed = fixed;
+        selection.rows.step = price.isEmpty() ? chart::FootprintStep{} : chart::FootprintStep{1, 8};
         selection.rows.issue = issue;
         shownPrice = price;
         header.openMenu("footprint", nullptr);
@@ -4632,12 +4636,23 @@ TEST(FootprintKnobs, RowFeedbackFitsTheStyledMenuAt400LogicalPixels) {
         const auto row = menu->actionGeometry(lock);
         const auto screen = menu->screen()->availableGeometry();
         ASSERT_FALSE(pixels.isNull());
-        EXPECT_EQ(headerMenuLabel(lock), "Lock footprint rows");
+        EXPECT_EQ(headerMenuLabel(lock), "Tick size");
         const QString value = headerMenuValue(lock);
         const QString step = price.contains(" x") ? price : "$" + price; // the row's price unit
         if (!price.isEmpty()) EXPECT_TRUE(value.contains(step)) << value.toStdString();
         if (issue == Issue::None && !fixed) EXPECT_EQ(value, "Adaptive · " + step);
-        EXPECT_EQ(lock->isChecked(), fixed);
+        ASSERT_TRUE(lock->menu());
+        EXPECT_FALSE(lock->isCheckable());
+        auto *adaptive = menuAction(lock->menu(), "footprintMenuAdaptive");
+        ASSERT_TRUE(adaptive);
+        EXPECT_EQ(adaptive->isChecked(), !fixed);
+        if (fixed) {
+            auto *saved = menuAction(lock->menu(), "footprintMenuSaved");
+            ASSERT_TRUE(saved);
+            EXPECT_TRUE(saved->isChecked());
+            EXPECT_EQ(headerMenuLabel(saved), step);
+            EXPECT_TRUE(adaptive->isEnabled());
+        }
         EXPECT_EQ(lock->isEnabled(), fixed || issue == Issue::None);
         if (issue != Issue::None) {
             EXPECT_TRUE(lock->toolTip().contains(selection.reason()));
@@ -4681,12 +4696,12 @@ TEST_F(ChartControls, FootprintRowLockExplainsWhyHiddenRowsCannotBeCaptured) {
     chart->layers()->setFootprintEnabled(false);
     auto *menu = header->footprintMenu();
     emit menu->aboutToShow();
-    auto *lock = menuAction(menu, "footprintMenuLockRows");
+    auto *lock = menuAction(menu, "footprintMenuRows");
     ASSERT_TRUE(lock);
-    EXPECT_TRUE(lock->isCheckable());
+    EXPECT_FALSE(lock->isCheckable());
     EXPECT_FALSE(lock->isEnabled());
     EXPECT_FALSE(lock->isChecked());
-    EXPECT_EQ(headerMenuLabel(lock), "Lock footprint rows");
+    EXPECT_EQ(headerMenuLabel(lock), "Tick size");
     EXPECT_EQ(headerMenuValue(lock), "Hidden");
     EXPECT_FALSE(header->tickMenu()->actions().contains(lock));
     const auto port = chart->agentPort();
@@ -4708,10 +4723,11 @@ TEST_F(ChartControls, FootprintRowSwitchesKeepTheSameStepIndependentAndRejectASt
     chart->view()->setTimeframe(1000);
     controls->setRenderer(chart.get());
     auto* menu = header->footprintMenu();
-    auto* lock = menuAction(menu, "footprintMenuLockRows");
+    auto* lock = menuAction(menu, "footprintMenuRows");
     const auto port = chart->agentPort();
     emit menu->aboutToShow();
-    ASSERT_TRUE(lock->isChecked() && lock->isEnabled());
+    ASSERT_TRUE(lock->menu() && lock->isEnabled());
+    EXPECT_TRUE(menuAction(lock->menu(), "footprintMenuSaved")->isChecked());
     EXPECT_TRUE(lock->text().contains("0.125"));
     const auto shown = port.footprintRows();
     EXPECT_TRUE(shown.rows.fixed);
@@ -4720,11 +4736,11 @@ TEST_F(ChartControls, FootprintRowSwitchesKeepTheSameStepIndependentAndRejectASt
     EXPECT_EQ(port.footprintRows().rows.step, step);
     chart->setActiveSymbol("BTC-USD");
     EXPECT_FALSE(port.footprintRows().matches(shown));
-    lock->trigger();
+    menuAction(lock->menu(), "footprintMenuAdaptive")->trigger();
     EXPECT_TRUE(port.footprintRows().rows.fixed);
     emit menu->aboutToShow();
     chart->view()->setTimeframe(60000);
-    lock->trigger();
+    menuAction(lock->menu(), "footprintMenuAdaptive")->trigger();
     EXPECT_EQ(port.footprintRows().rows.step, step);
     EXPECT_TRUE(port.footprintRows().rows.fixed);
     header->openMenu("footprint", nullptr);
@@ -4732,7 +4748,10 @@ TEST_F(ChartControls, FootprintRowSwitchesKeepTheSameStepIndependentAndRejectASt
     menu->setActiveAction(menu->actions().first());
     QTest::keyClick(menu, Qt::Key_Down);
     ASSERT_EQ(menu->activeAction(), lock);
-    QTest::keyClick(menu, Qt::Key_Return);
+    QTest::keyClick(menu, Qt::Key_Right);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return lock->menu()->isVisible(); }, kHangMs));
+    ASSERT_EQ(lock->menu()->activeAction(), menuAction(lock->menu(), "footprintMenuAdaptive"));
+    QTest::keyClick(lock->menu(), Qt::Key_Return);
     EXPECT_FALSE(port.footprintRows().rows.fixed) << "unlock while hidden";
     EXPECT_FALSE(t.store.loadFootprintRows("main", "BTC-USD", 60000).units);
     EXPECT_EQ(t.store.loadFootprintRows("main", "ETH-USD", 60000), step);
@@ -4748,11 +4767,12 @@ TEST_F(ChartControls, FootprintRowSwitchesKeepTheSameStepIndependentAndRejectASt
     chart->view()->setTimeframe(100);
     chart->layers()->setFootprintEnabled(true);
     emit menu->aboutToShow();
-    ASSERT_TRUE(lock->isChecked() && lock->isEnabled());
+    ASSERT_TRUE(lock->menu() && lock->isEnabled());
+    EXPECT_TRUE(menuAction(lock->menu(), "footprintMenuSaved")->isChecked());
     EXPECT_EQ(port.footprintRows().rows.issue, chart::FootprintRowIssue::Unsupported);
     EXPECT_TRUE(lock->text().contains(QString::number(large.units)));
     EXPECT_EQ(port.footprintSettings()["footprintRowStep"].toInteger(), large.units);
-    lock->trigger();
+    menuAction(lock->menu(), "footprintMenuAdaptive")->trigger();
     EXPECT_FALSE(port.footprintRows().rows.fixed);
     EXPECT_FALSE(t.store.loadFootprintRows("main", "BTC-USD", 100).units);
     EXPECT_FALSE(port.applyFootprintPatch(*model, {{"footprintRowMode", "fixed"}}).isEmpty());
@@ -4794,8 +4814,8 @@ TEST_F(ChartControls, FootprintMenuOptionsReachTheChartAndPersist) {
     QMenu *menu = header->footprintMenu();
     strip->click("headerFootprintMenu");
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
-    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Lock footprint rows", "|", "Fill", "Brightness scale", "Candle",
-                                             "Dust threshold", "|", "Tick size", "|", "Footprint settings…"}));
+    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Tick size", "|", "Fill", "Brightness scale", "Candle",
+                                             "Dust threshold", "|", "Footprint settings…"}));
     const auto values = [&] {
         emit menu->aboutToShow();
         QStringList shown;
@@ -4809,7 +4829,7 @@ TEST_F(ChartControls, FootprintMenuOptionsReachTheChartAndPersist) {
     ASSERT_EQ(menuEntries(fill), (QStringList{"Brightness", "Profile (length)", "Both"}));
     EXPECT_TRUE(fill->menuAction()->isEnabled());
     EXPECT_TRUE(fill->actions().first()->isChecked());
-    EXPECT_TRUE(menu->actions().contains(header->tickMenu()->menuAction())) << "the heatmap's tick, one menu";
+    EXPECT_FALSE(menu->actions().contains(header->tickMenu()->menuAction()));
     QAction *numbers = menuAction(menu, "footprintMenuNumbers");
     EXPECT_TRUE(numbers->isChecked()) << "numbers on by default";
     EXPECT_TRUE(numbers->isEnabled()) << "live while the footprint is off";
@@ -5396,7 +5416,7 @@ TEST_F(ChartControls, RadioGroupsAreExactlyTheOneOfSeveralChoices) {
     emit header->controlsMenu()->aboutToShow();
     emit header->heatmapMenu()->aboutToShow();
     const QStringList switches{"controlsCandles", "controlsHeatmap", "controlsFootprint", "controlsProfiles", "heatmapMenuExtend",
-                               "footprintMenuNumbers", "footprintMenuLockRows", "chartMenuFlowFooter", "chartMenuCvd", "chartMenuRsi",
+                               "footprintMenuNumbers", "chartMenuFlowFooter", "chartMenuCvd", "chartMenuRsi",
                                "chartMenuTrades", "chartMenuLadder", "chartMenuWallRadar", "chartMenuLabels", "chartMenuTelemetry",
                                "chartFullscreenAction"};
     int choices = 0;
@@ -6665,8 +6685,9 @@ TEST_F(ChartControls, FootprintRowLabelUsesTheSymbolsDisplayUnitWhileTheApiKeeps
     chart->setActiveSymbol(symbol);
     auto *menu = header->footprintMenu();
     emit menu->aboutToShow();
-    auto *lock = menuAction(menu, "footprintMenuLockRows");
-    ASSERT_TRUE(lock && lock->isChecked());
+    auto *lock = menuAction(menu, "footprintMenuRows");
+    ASSERT_TRUE(lock && lock->menu());
+    EXPECT_TRUE(menuAction(lock->menu(), "footprintMenuSaved")->isChecked());
     EXPECT_TRUE(lock->text().contains("0.01 x1M"));
     EXPECT_EQ(chart->agentPort().footprintSettings()["footprintRowStep"], 1e-8);
 }
@@ -6730,10 +6751,12 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     // No trade, menu open or second controls sync should be needed.
     const auto movePrice = [&](double low) {
         const auto revision = renderer.footprintPresentation()->coverage.revision;
+        const auto previous = header.footprintStatus();
         renderer.view()->setViewport(100000, 102000, low, low + 20);
         draw();
         controls.syncNow();
-        ASSERT_TRUE(header.footprintMenuTip().contains("Waiting"));
+        ASSERT_TRUE(port.footprintRows().reason().contains("Waiting"));
+        EXPECT_EQ(header.footprintStatus(), previous) << "Panning should not flash Loading in the key";
         draw();
         draw();
         ASSERT_TRUE(QTest::qWaitFor([&] { draw(); return port.footprintRows().reason().isEmpty(); }, kHangMs));
@@ -6781,16 +6804,34 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     header.openMenu("footprint", nullptr);
     auto* menu = header.footprintMenu();
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
-    auto* action = menuAction(menu, "footprintMenuLockRows");
+    auto* action = menuAction(menu, "footprintMenuRows");
     ASSERT_TRUE(action && action->isEnabled() && !action->isChecked());
     EXPECT_EQ(headerMenuValue(action), "Adaptive · $5");
     menu->setActiveAction(action);
-    QTest::keyClick(menu, Qt::Key_Return);
+    QTest::keyClick(menu, Qt::Key_Right);
+    auto *steps = action->menu();
+    ASSERT_TRUE(steps);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return steps->isVisible(); }, kHangMs));
+    auto *adaptive = menuAction(steps, "footprintMenuAdaptive");
+    auto *first = menuAction(steps, "footprintMenuManual");
+    ASSERT_TRUE(adaptive && first);
+    EXPECT_TRUE(adaptive->isChecked());
+    EXPECT_EQ(adaptive->actionGroup(), first->actionGroup());
+    EXPECT_EQ(headerMenuLabel(first), "$5") << "Do not offer $1 for $5 source trades";
+    const auto shotDir = qEnvironmentVariable("SENTINEL_HEADER_SHOT_DIR");
+    if (!shotDir.isEmpty()) {
+        EXPECT_TRUE(menu->grab().save(QDir(shotDir).filePath("footprint-parent.png")));
+        EXPECT_TRUE(steps->grab().save(QDir(shotDir).filePath("footprint-prices.png")));
+    }
+    steps->setActiveAction(adaptive);
+    QTest::keyClick(steps, Qt::Key_Down);
+    ASSERT_EQ(steps->activeAction(), first);
+    QTest::keyClick(steps, Qt::Key_Return);
     ASSERT_TRUE(port.footprintRows().rows.fixed);
     EXPECT_EQ(renderer.footprintPresentation()->coverage.barCount, 0);
     EXPECT_TRUE(port.footprintSettings()["footprintRowReason"].toString().contains("Waiting"));
     ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().reason().isEmpty(); }, kHangMs));
-    EXPECT_TRUE(header.footprintMenuTip().contains("Rows locked at 5"));
+    EXPECT_TRUE(header.footprintMenuTip().contains("Manual rows at $5"));
     EXPECT_FALSE(header.footprintMenuTip().contains("Waiting"));
     EXPECT_EQ(renderer.getViewState()->getViewportVersion(), version);
     EXPECT_EQ(renderer.currentFrameContext().raster.tick, before.tick);
@@ -6798,7 +6839,7 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     EXPECT_EQ(renderer.currentFrameContext().raster.drawnMinPrice, before.drawnMinPrice);
     EXPECT_TRUE(model.manualTicks().entries().empty());
     ASSERT_NO_FATAL_FAILURE(movePrice(90));
-    EXPECT_TRUE(header.footprintMenuTip().contains("Rows locked at 5"));
+    EXPECT_TRUE(header.footprintMenuTip().contains("Manual rows at $5"));
     t.settings.sync();
     QSettings again(t.path, QSettings::IniFormat);
     HeatmapSettingsStore store(again);
@@ -6819,12 +6860,14 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().rows.paused(); }, kHangMs));
     EXPECT_TRUE(header.footprintMenuTip().contains(port.footprintRows().reason()));
     EXPECT_EQ(port.footprintSettings()["footprintRowStep"], 5);
-    EXPECT_TRUE(port.footprintSettings()["footprintRowReason"].toString().contains("Unlock"));
+    EXPECT_TRUE(port.footprintSettings()["footprintRowReason"].toString().contains("Adaptive"));
     emit menu->aboutToShow();
-    EXPECT_TRUE(action->isChecked() && action->isEnabled());
+    EXPECT_TRUE(action->isEnabled());
+    ASSERT_TRUE(menuAction(steps, "footprintMenuSaved"));
+    EXPECT_TRUE(menuAction(steps, "footprintMenuSaved")->isChecked());
     EXPECT_TRUE(action->text().contains("Grid mismatch"));
-    EXPECT_TRUE(action->toolTip().contains("Rows do not align. Unlock rows"));
-    EXPECT_TRUE(header.footprintMenuTip().contains("Rows locked at 5"));
+    EXPECT_TRUE(action->toolTip().contains("Rows do not align. Use Adaptive"));
+    EXPECT_TRUE(header.footprintMenuTip().contains("Manual rows at $5"));
     const auto held = post(R"({"footprintRowMode":"fixed"})");
     ASSERT_EQ(held.status, 200) << "repeated fixed cannot recapture";
     EXPECT_EQ(held.data["layers"].toObject().value("footprintRowStep"), 5);
@@ -6834,7 +6877,7 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     EXPECT_FALSE(port.footprintRows().rows.fixed);
     ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().rows.canLock(); }, kHangMs));
     EXPECT_FALSE(header.footprintMenuTip().contains("Waiting"));
-    EXPECT_FALSE(header.footprintMenuTip().contains("Rows locked"));
+    EXPECT_FALSE(header.footprintMenuTip().contains("Manual rows"));
     EXPECT_FALSE(port.applyFootprintPatch(model, lock, &shown).isEmpty()) << "the old command is stale";
     EXPECT_EQ(post(R"({"footprintRowMode":"fixed","footprintNumbers":false})").status, 200);
     EXPECT_FALSE(t.reload().footprintNumbers);
@@ -6852,6 +6895,33 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     menu->hide();
     QCoreApplication::sendPostedEvents(&controls, QEvent::MetaCall);
     EXPECT_TRUE(header.footprintMenuTip().contains(port.footprintRows().reason()));
+    // Manual prices are exact steps, independent of what Adaptive drew and of heatmap memory.
+    ASSERT_EQ(post(R"({"footprintRowMode":"auto"})").status, 200);
+    send(4, 1);
+    ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().rows.canLock(); }, kHangMs));
+    emit menu->aboutToShow();
+    first = menuAction(steps, "footprintMenuManual");
+    ASSERT_TRUE(first);
+    ASSERT_EQ(headerMenuLabel(first), "$1");
+    auto *secondPrice = menuAction(steps, "footprintMenuManual", 1);
+    ASSERT_TRUE(secondPrice);
+    EXPECT_EQ(headerMenuLabel(secondPrice), "$2");
+    secondPrice->trigger();
+    EXPECT_EQ(port.footprintSettings()["footprintRowStep"], 2);
+    ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().reason().isEmpty(); }, kHangMs));
+    emit menu->aboutToShow();
+    EXPECT_TRUE(menuAction(steps, "footprintMenuManual", 1)->isChecked());
+    menuAction(steps, "footprintMenuManual")->trigger();
+    ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().reason().isEmpty(); }, kHangMs));
+    EXPECT_TRUE(port.footprintRows().rows.fixed);
+    EXPECT_EQ(port.footprintSettings()["footprintRowStep"], 1);
+    EXPECT_EQ(t.store.loadFootprintRows("main", "BTC-USD", 1000), (chart::FootprintStep{1, 1}));
+    EXPECT_TRUE(header.footprintStatus().contains("$1/row · Manual"));
+    EXPECT_TRUE(model.manualTicks().entries().empty());
+    EXPECT_EQ(renderer.currentFrameContext().raster.tick, before.tick);
+    const auto manualOne = port.footprintRows();
+    EXPECT_FALSE(port.selectFootprintStep(model, manualOne, {1, 2}).isEmpty());
+    EXPECT_EQ(port.footprintRows().rows.step, manualOne.rows.step);
     // A saved lock remains releasable by itself on a candles-only instrument.
     active = "EQ:AAPL";
     ASSERT_TRUE(t.store.saveFootprintRows("main", active, 14400000, {1, 4}));

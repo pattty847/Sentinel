@@ -980,11 +980,10 @@ QWidget *HeatmapSettingsDialog::buildFootprintTab() {
     form->addRow(footprint);
     auto *grouping = new QGroupBox("Row size", page);
     auto *groupRows = new QFormLayout(grouping);
-    addHelp(groupRows, "Auto combines price levels as you zoom, using the shared tick and each feed's native price step. "
-                       "When the tick is unavailable, the chart uses native price steps. "
-                       "Lock footprint rows in the chart's Footprint menu to keep the current price spacing for this symbol and timeframe. "
-                       "It stays fixed when the heatmap tick changes.",
-            grouping, "Use the Footprint menu to lock the current row size");
+    addHelp(groupRows, "Adaptive groups trade prices as you zoom. It starts from the heatmap grid when available. "
+                       "Choose a manual price in Footprint → Tick size to keep that exact price per row for this symbol "
+                       "and timeframe. Each choice combines whole trade levels.",
+            grouping, "Footprint → Tick size offers Adaptive and manual prices");
     form->addRow(grouping);
     return page;
 }
@@ -1141,7 +1140,7 @@ QWidget *HeatmapSettingsDialog::buildTickTab() {
     form->addRow("Heatmap tick", m_manualTick);
     addHelp(form, "The first suggestion is near 0.01% of the reference price. Picking a preset saves it for this symbol and timeframe. "
                   "At very wide zoom the heatmap can draw a coarser grid. Unsupported columns are dimmed. "
-                  "Footprint rows adapt separately unless locked.", page, "Choose a preset to keep it across zooms");
+                  "Choose Adaptive or a manual price per row in Footprint → Tick size.", page, "Choose a preset to keep it across zooms");
     describe(form, m_manualTick, "Presets some loaded data can build. Picking one remembers it for this symbol and timeframe.");
     // activated: an explicit user choice, including the preset already shown.
     connect(m_manualTick, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {

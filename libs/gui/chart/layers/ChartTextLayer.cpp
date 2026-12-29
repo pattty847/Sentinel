@@ -75,21 +75,21 @@ bool fitsEmptyRun(const FrameContext& frame, const ChartTextAtlas& atlas, const 
 }
 struct PauseText {
     QString message, reason, shortReason, compact;
-    QString action = QStringLiteral("Unlock rows"), shortAction = QStringLiteral("Unlock rows");
+    QString action = QStringLiteral("Use Adaptive"), shortAction = QStringLiteral("Use Adaptive");
 };
 PauseText pauseText(chart::FootprintRowIssue issue) {
     if (issue == chart::FootprintRowIssue::Loading)
-        return {QStringLiteral("Footprint paused. Checking rows. Unlock rows"),
-                QStringLiteral("Checking rows"), QStringLiteral("Checking rows"), QStringLiteral("Rows paused. Unlock rows")};
+        return {QStringLiteral("Footprint paused. Checking rows. Use Adaptive"),
+                QStringLiteral("Checking rows"), QStringLiteral("Checking rows"), QStringLiteral("Rows paused. Use Adaptive")};
     if (issue == chart::FootprintRowIssue::Capacity)
-        return {QStringLiteral("Footprint paused. Too many rows. Zoom in or unlock rows"),
+        return {QStringLiteral("Footprint paused. Too many rows. Zoom in or use Adaptive"),
                 QStringLiteral("Too many rows"), QStringLiteral("Too many rows"), QStringLiteral("Too many rows. Zoom in"),
-                QStringLiteral("Zoom in or unlock rows"), QStringLiteral("Zoom in")};
+                QStringLiteral("Zoom in or use Adaptive"), QStringLiteral("Zoom in")};
     if (issue == chart::FootprintRowIssue::Invalid)
-        return {QStringLiteral("Footprint paused. Invalid trade data. Unlock rows"),
-                QStringLiteral("Invalid trade data"), QStringLiteral("Invalid data"), QStringLiteral("Invalid data. Unlock rows")};
-    return {QStringLiteral("Footprint paused. Rows do not align. Unlock rows"),
-            QStringLiteral("Rows do not align"), QStringLiteral("Grid mismatch"), QStringLiteral("Grid mismatch. Unlock rows")};
+        return {QStringLiteral("Footprint paused. Invalid trade data. Use Adaptive"),
+                QStringLiteral("Invalid trade data"), QStringLiteral("Invalid data"), QStringLiteral("Invalid data. Use Adaptive")};
+    return {QStringLiteral("Footprint paused. Rows do not align. Use Adaptive"),
+            QStringLiteral("Rows do not align"), QStringLiteral("Grid mismatch"), QStringLiteral("Grid mismatch. Use Adaptive")};
 }
 } // namespace
 

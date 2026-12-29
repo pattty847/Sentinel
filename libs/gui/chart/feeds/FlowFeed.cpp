@@ -201,6 +201,16 @@ FootprintSelection FlowFeed::rowSelection() const {
     }
     return selection;
 }
+std::vector<FootprintStep> FlowFeed::manualRowSteps() const {
+    const auto rows = rowSelection().rows;
+    if (!rows.canLock() && !rows.fixed && rows.issue != FootprintRowIssue::Mixed) return {};
+    if (!enabled_ || !ports_.frame || timeframeMs_ < 1000) return {};
+    const auto frame = ports_.frame();
+    const auto* series = buffer_.series(symbol_, timeframeMs_);
+    if (!series || frame.activeTimeframeMs != timeframeMs_ || !frame.raster.valid) return {};
+    const auto grid = footprint::manualGrid(*series, frame);
+    return footprint::manualSteps(grid, rows.issue == FootprintRowIssue::Mixed ? FootprintStep{} : rows.step);
+}
 void FlowFeed::post() {
     const auto status = mailbox_.back().rowStatus();
     const bool changed = status != posted_;

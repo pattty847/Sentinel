@@ -4,6 +4,7 @@
 #include "chart/feeds/FootprintSelection.hpp"
 #include <functional>
 #include <utility>
+#include <vector>
 namespace chart { class ChartViewController; class PublishedFrame; class FrameAck; }
 
 class IGridDataSource;
@@ -27,6 +28,9 @@ public:
     QJsonObject footprintSettings() const;
     void bindFootprintRows(heatmap::HeatmapSettingsModel*) const;
     chart::FootprintSelection footprintRows() const;
+    std::vector<chart::FootprintStep> manualFootprintSteps() const;
+    QString selectFootprintStep(heatmap::HeatmapSettingsModel&, const chart::FootprintSelection& shown,
+                                chart::FootprintStep step) const;
     QString applyFootprintPatch(heatmap::HeatmapSettingsModel&, QJsonObject patch,
                                 const chart::FootprintSelection* shown = nullptr) const;
     static QJsonObject footprintPatch(const QJsonObject&);

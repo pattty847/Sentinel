@@ -93,7 +93,15 @@ signals:
     void heatmapTickShown(qint64 units, double priceScale);
 
 private:
-    enum class RowSync { Controls, MenuOpening, FrameReady };
+    enum class RowSync { Controls, MenuOpening, FrameReady, LoadingExpired };
+    struct RowDisplay {
+        uint64_t generation;
+        double tick, columnPixels, rowPixels, start, low;
+        bool supplied;
+    };
+    std::optional<RowDisplay> m_rowDisplay;
+    QTimer *m_rowLoadingTimer = nullptr;
+    bool deferRowLoading(const chart::FootprintSelection &current, RowSync source);
     void syncFootprintRows(RowSync source = RowSync::Controls);
     void readWaitingRowsAfterSync();
     bool m_waitingForRows = false;

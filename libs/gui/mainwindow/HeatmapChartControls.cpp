@@ -36,6 +36,10 @@ int candleStyleIndex(const std::string &key) {
 
 HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model, QObject *parent)
     : QObject(parent), m_model(model) {
+    m_rowLoadingTimer = new QTimer(this);
+    m_rowLoadingTimer->setSingleShot(true);
+    m_rowLoadingTimer->setInterval(kIndicatorMs + 75);
+    connect(m_rowLoadingTimer, &QTimer::timeout, this, [this] { syncFootprintRows(RowSync::LoadingExpired); });
     m_syncTimer = new QTimer(this);
     m_syncTimer->setSingleShot(true);
     m_syncTimer->setInterval(0);
@@ -78,6 +82,8 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     disconnect(m_rowsAfterSync);
     m_waitingForRows = false;
     m_menuRows.reset();
+    m_rowLoadingTimer->stop();
+    m_rowDisplay.reset();
     if (m_renderer) {
         m_renderer->layers()->setPaneModel(nullptr);
         disconnect(m_renderer, nullptr, this, nullptr);
@@ -266,6 +272,29 @@ void HeatmapChartControls::readWaitingRowsAfterSync() {
                               Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
 }
 
+// During a pan the camera leads the trade publication by a frame or two.
+// Keep the last key only on the same grid. The menu and API always see the
+// current selection, including Loading. A stationary wait must still surface.
+bool HeatmapChartControls::deferRowLoading(const chart::FootprintSelection &current, RowSync source) {
+    const auto frame = m_renderer ? m_renderer->currentFrameContext() : MappingFrameContext{};
+    const auto &cam = frame.raster;
+    const RowDisplay next{current.generation, cam.tick, cam.colPxF, cam.rowPxF, cam.drawnStartMs, cam.drawnMinPrice, cam.tickSupplied};
+    if (m_waitingForRows && m_rowDisplay && source != RowSync::MenuOpening && source != RowSync::LoadingExpired) {
+        const auto &last = *m_rowDisplay;
+        if (last.generation == next.generation && last.tick == next.tick && last.supplied == next.supplied &&
+            qFuzzyCompare(last.columnPixels, next.columnPixels) && qFuzzyCompare(last.rowPixels, next.rowPixels)) {
+            const bool moved = last.start != next.start || last.low != next.low;
+            if (!m_rowLoadingTimer->isActive() || (frame.viewportDragging && moved)) m_rowLoadingTimer->start();
+            m_rowDisplay = next;
+            return true;
+        }
+    }
+    m_rowLoadingTimer->stop();
+    m_rowDisplay.reset();
+    if (current.rows.issue == chart::FootprintRowIssue::None && current.rows.step.units) m_rowDisplay = next;
+    return false;
+}
+
 void HeatmapChartControls::syncFootprintRows(RowSync source) {
     const bool opening = source == RowSync::MenuOpening;
     if (!m_header || (!opening && m_header->footprintMenu()->isVisible())) return;
@@ -273,15 +302,19 @@ void HeatmapChartControls::syncFootprintRows(RowSync source) {
     if (opening) m_menuRows = current;
     m_waitingForRows = current.rows.issue == chart::FootprintRowIssue::Loading;
     if (source != RowSync::FrameReady) readWaitingRowsAfterSync();
-    const auto step = current.rows.step;
-    QString price;
-    if (step.units) {
-        const auto unit = PriceUnits::instance().unitFor(current.symbol);
-        if (unit.scaled()) price = chartheader::tickText(step.units, double(step.scale), unit);
-        else if (step.scale == 1) price = QString::number(step.units);
-        else price = QLocale::c().toString(step.price(), 'f', QLocale::FloatingPointShortest);
-    }
-    m_header->setFootprintRows(current.rows, price, current.reason(), opening);
+    if (deferRowLoading(current, source)) return;
+    const auto unit = PriceUnits::instance().unitFor(current.symbol);
+    const auto price = [unit](chart::FootprintStep step) -> QString {
+        if (!step.units) return {};
+        if (unit.scaled()) return chartheader::tickText(step.units, double(step.scale), unit);
+        if (step.scale == 1) return QString::number(step.units);
+        return QLocale::c().toString(step.price(), 'f', QLocale::FloatingPointShortest);
+    };
+    std::vector<HeaderStripModel::RowChoice> choices;
+    if (opening && m_renderer)
+        for (const auto step : m_renderer->agentPort().manualFootprintSteps())
+            choices.push_back({step.units, step.scale, price(step)});
+    m_header->setFootprintRows(current.rows, price(current.rows.step), current.reason(), opening, choices);
 }
 
 void HeatmapChartControls::setHeader(HeaderStripModel *header) {
@@ -289,6 +322,8 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     disconnect(m_rowsAfterMenu);
     m_waitingForRows = false;
     m_menuRows.reset();
+    m_rowLoadingTimer->stop();
+    m_rowDisplay.reset();
     m_header = header;
     if (!header) return;
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
@@ -346,10 +381,9 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     // Leave an open menu's selection intact until its action has run.
     m_rowsAfterMenu = connect(header->footprintMenu(), &QMenu::aboutToHide, this,
                               [this] { syncFootprintRows(); }, Qt::QueuedConnection);
-    connect(header, &HeaderStripModel::footprintRowsToggled, this, [this](bool locked) {
+    connect(header, &HeaderStripModel::footprintStepRequested, this, [this](qint64 units, qint64 scale) {
         if (m_renderer && m_menuRows) {
-            const QJsonObject patch{{"footprintRowMode", locked ? "fixed" : "auto"}};
-            const auto error = m_renderer->agentPort().applyFootprintPatch(*m_model, patch, &*m_menuRows);
+            const auto error = m_renderer->agentPort().selectFootprintStep(*m_model, *m_menuRows, {units, scale});
             if (!error.isEmpty()) sLog_Warning("Footprint row change rejected: " << error);
         }
         m_menuRows.reset();

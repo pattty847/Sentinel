@@ -569,39 +569,77 @@ QString rowIssue(chart::FootprintRowIssue issue) {
 }
 } // namespace
 
+namespace {
+QString rowPrice(const QString &price) {
+    return price.isEmpty() || price.contains(" x") ? price : QStringLiteral("$") + price;
+}
+} // namespace
+
+void HeaderStripModel::refreshFootprintSteps(const chart::FootprintGrouping &rows, const QString &step,
+                                             const std::vector<RowChoice> &choices) {
+    auto *menu = m_footprintRowsAction->menu();
+    menu->clear();
+    delete menu->findChild<QActionGroup *>();
+    auto *group = new QActionGroup(menu);
+    const auto add = [&](const QString &label, const char *name, qint64 units, qint64 scale, bool checked) {
+        auto *action = menu->addAction(label);
+        action->setObjectName(name);
+        action->setCheckable(true);
+        group->addAction(action);
+        action->setChecked(checked);
+        connect(action, &QAction::triggered, this, [this, units, scale] { emit footprintStepRequested(units, scale); });
+        return action;
+    };
+    auto *adaptive = add("Adaptive", "footprintMenuAdaptive", 0, 1, !rows.fixed);
+    adaptive->setToolTip("Group price levels as you zoom so the rows stay readable.");
+    if (rows.canLock()) setHeaderMenuValue(adaptive, step);
+    menu->addSeparator();
+    auto *heading = menu->addAction("Manual · price per row");
+    heading->setEnabled(false);
+    bool selected = false;
+    for (const auto &choice : choices) {
+        const bool current = rows.step == chart::FootprintStep{choice.units, choice.scale};
+        auto *action = add(rowPrice(choice.price), "footprintMenuManual", choice.units, choice.scale, rows.fixed && current);
+        action->setToolTip("Keep this price per row for this symbol and timeframe, even when zooming.");
+        selected |= current;
+    }
+    if (rows.fixed && !selected)
+        add(step, "footprintMenuSaved", rows.step.units, rows.step.scale, true)->setEnabled(false);
+    if (choices.empty()) heading->setText("Manual · no compatible prices");
+}
+
 void HeaderStripModel::setFootprintRows(const chart::FootprintGrouping &rows, const QString &price,
-                                        const QString &reason, bool opening) {
-    const auto locked = rows.fixed;
+                                        const QString &reason, bool opening, const std::vector<RowChoice> &choices) {
+    const bool locked = rows.fixed;
     const auto status = rowIssue(rows.issue);
-    const auto step = price.isEmpty() || price.contains(" x") ? price : QStringLiteral("$") + price;
-    // The row's value: the locked price per row, or what Adaptive draws now, and what stops it.
-    const auto show = [&](const QString &state) {
+    const auto step = rowPrice(price);
+    if (opening) refreshFootprintSteps(rows, step, choices);
+    const auto show = [&](const QString &state, bool showMode = true) {
         QStringList parts;
-        if (!step.isEmpty() && (locked || state.isEmpty())) parts << step;
+        if (!step.isEmpty() && (locked || state.isEmpty())) {
+            if (showMode) parts << (locked ? QStringLiteral("Manual") : QStringLiteral("Adaptive"));
+            parts << step;
+        }
         if (!state.isEmpty()) parts << state;
-        else if (!locked && !step.isEmpty()) parts.prepend(QStringLiteral("Adaptive"));
         setHeaderMenuValue(m_footprintRowsAction, parts.join(QStringLiteral(" · ")));
     };
-    show(status);
-    // A scaled price can still push the status past the screen edge. Keep
-    // the exact increment and leave the full explanation in both tooltips.
-    if (opening && locked && !status.isEmpty() && m_footprintMenu->screen()) {
+    show(status, status.isEmpty());
+    // Retain the exact increment on narrow displays. The submenu shows the mode.
+    if (opening && locked && m_footprintMenu->screen()) {
         const int width = m_footprintMenu->screen()->availableGeometry().width();
-        if (rows.paused() && m_footprintMenu->sizeHint().width() > width) show(QStringLiteral("Paused"));
-        if (m_footprintMenu->sizeHint().width() > width) show({});
+        const auto tooWide = [&] { return m_footprintMenu->sizeHint().width() > width; };
+        if (rows.paused() && tooWide()) show(QStringLiteral("Paused"), false);
+        if (tooWide()) show({}, false);
     }
-    m_footprintRowsAction->setChecked(locked);
-    m_footprintRowsAction->setEnabled(m_chartAttached && (locked || (!price.isEmpty() && reason.isEmpty())));
-    const auto help = locked ? QStringLiteral("Uncheck to return to Adaptive, which groups price levels as you zoom.")
-                             : QStringLiteral("Keep the current price per row for this symbol and timeframe. Unlocked, rows "
-                                              "adapt: they group more price levels as you zoom out. "
-                                              "The heatmap's tick size stays separate.");
+    m_footprintRowsAction->setEnabled(m_chartAttached && (locked || rows.canLock() || !choices.empty()));
+    const auto help = QStringLiteral("Adaptive groups prices as you zoom. Choose a manual price to keep each row the same size "
+                                     "for this symbol and timeframe. Only whole trade bins can be combined.");
     m_footprintRowsAction->setToolTip(reason.isEmpty() ? help : reason + '\n' + help);
     QString info = status;
-    QString tip = locked ? QStringLiteral("\nRows locked at %1").arg(price) : QString{};
+    QString tip = locked ? QStringLiteral("\nManual rows at %1").arg(step) : QString{};
     if (!price.isEmpty() && rows.issue != chart::FootprintRowIssue::Mixed && !rows.paused() &&
         (locked || rows.canLock())) {
-        info = QStringLiteral("%1/row · %2").arg(step, locked ? "Locked" : "Adaptive");
+        info = QStringLiteral("%1/row · %2").arg(step, locked ? "Manual" : "Adaptive");
         if (!status.isEmpty()) info += QStringLiteral(" · ") + status;
         if (!locked) tip = QStringLiteral("\nAdaptive rows currently span %1 each.").arg(step);
     }
@@ -616,11 +654,7 @@ void HeaderStripModel::setFootprintRows(const chart::FootprintGrouping &rows, co
 
 QString HeaderStripModel::footprintStatus() const {
     if (m_footprintRowsText.isEmpty()) return {};
-    QString text = QStringLiteral("Footprint · ");
-    // The last heatmap draw can belong to an earlier tick when only Footprint is on.
-    if (m_tick.manualUnits > 0)
-        text += QStringLiteral("Tick %1 · ").arg(tickButtonText());
-    text += m_footprintRowsText;
+    QString text = QStringLiteral("Footprint · ") + m_footprintRowsText;
     if (!m_footprintRowsAvailable) return text;
     text += QStringLiteral(" · Dust < %1 %2").arg(QString::number(chart::kFlowBaseFloor), m_baseAsset);
     if (m_footprintDust > 0) text += QStringLiteral(" or < %1").arg(dustText(m_footprintDust));
@@ -669,8 +703,8 @@ QString HeaderStripModel::dustText(double quote) const {
 }
 
 QString HeaderStripModel::footprintMenuTip() const {
-    return QStringLiteral("Footprint options: tick %1, numbers %2, fill by %3, brightness %4, %5 candle, dust %6")
-        .arg(tickButtonText(), m_footprintNumbers ? "on" : "off",
+    return QStringLiteral("Footprint options: numbers %1, fill by %2, brightness %3, %4 candle, dust %5")
+        .arg(m_footprintNumbers ? "on" : "off",
              m_footprintFill == QLatin1String("both") ? QStringLiteral("brightness and length") : m_footprintFill,
              m_footprintIntensity == QLatin1String("window") ? "across visible window" : "per candle",
              m_footprintCandle == QLatin1String("full") ? "full" : "spine", dustText(m_footprintDust)) + m_footprintRowsTip;
@@ -967,12 +1001,12 @@ void HeaderStripModel::buildFootprintMenu() {
                                          "under the dust threshold or missing data.");
     connect(m_footprintNumbersAction, &QAction::triggered, this,
             [this] { emitFootprint("footprintNumbers", !m_footprintNumbers); });
-    m_footprintRowsAction = m_footprintMenu->addAction("Lock footprint rows");
-    m_footprintRowsAction->setObjectName("footprintMenuLockRows");
-    m_footprintRowsAction->setCheckable(true);
+    auto *rows = menuNamed(m_footprintMenu, "Tick size", "footprintMenuRows");
+    setEntryIcon(rows, "tick", m_iconRoot);
+    m_footprintRowsAction = rows->menuAction();
+    m_footprintRowsAction->setObjectName("footprintMenuRows");
     m_footprintRowsAction->setEnabled(false);
     connect(m_footprintMenu, &QMenu::aboutToShow, this, &HeaderStripModel::footprintRowsOpening);
-    connect(m_footprintRowsAction, &QAction::triggered, this, &HeaderStripModel::footprintRowsToggled);
     m_footprintMenu->addSeparator();
     const auto choices = [this](const char *title, const char *name, const char *key, const char *tip,
                                 std::initializer_list<Choice> entries) {
@@ -1005,8 +1039,6 @@ void HeaderStripModel::buildFootprintMenu() {
     other->setCheckable(true);
     other->setEnabled(false);
     dust->addAction(other);
-    m_footprintMenu->addSeparator();
-    m_footprintMenu->addMenu(m_tickMenu);
     addSettingsEntry(m_footprintMenu, "Footprint settings…", "footprintMenuSettings", "Footprint");
 }
 
@@ -1163,7 +1195,7 @@ void HeaderStripModel::refreshTickEntry() {
         !m_tick.enabled               ? m_tick.disabledReason
         : !m_tick.indicator.isEmpty() ? m_tick.indicator
                                       : QStringLiteral("The price step of a heatmap cell, kept for each symbol and timeframe. "
-                                                       "Footprint rows start from it and group more as you zoom out, unless locked."));
+                                                       "Set the price per trade row in Footprint → Tick size."));
 }
 
 void HeaderStripModel::refreshTickMenu() {

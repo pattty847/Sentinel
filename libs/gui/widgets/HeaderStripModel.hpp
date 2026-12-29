@@ -16,8 +16,8 @@
 // - Every menu follows one form: a check mark switches one thing, a dot is one choice of
 //   several, a submenu's row shows the current choice with its unit, and the last entry opens
 //   that feature's section of the settings (settingsSectionRequested).
-// - The tick is one submenu shared by the Heatmap and Footprint menus and the complete
-//   menu. Locking Footprint rows is a separate choice inside the Footprint menu.
+// - Heatmap and the complete menu share a heatmap tick. The Footprint tick is
+//   the effective price per row, either Adaptive or an exact manual price.
 // - The liquidity range (the Heatmap menu's slider row) keeps LiquidityRangeScale's
 //   values, log mapping and drag and keyboard rules; the slider works in 0..1 track
 //   positions through liquidityPress/Move/Release/Cancel/Step.
@@ -216,7 +216,9 @@ public:
     QString palettePreset() const { return m_palette; }
     void setPalettePreset(const QString &preset);
     void setFootprintOptions(const QString &fill, const QString &intensity, const QString &candle, double dustNotional, bool numbers);
-    void setFootprintRows(const chart::FootprintGrouping &rows, const QString &price, const QString &reason, bool opening);
+    struct RowChoice { qint64 units, scale; QString price; };
+    void setFootprintRows(const chart::FootprintGrouping &rows, const QString &price, const QString &reason, bool opening,
+                          const std::vector<RowChoice> &choices = {});
     QString heatmapMenuTip() const;
     QString footprintMenuTip() const;
     QString footprintStatus() const;
@@ -316,7 +318,7 @@ signals:
     // A footprint option and its new value.
     void footprintOptionSelected(const QString &key, const QVariant &value);
     void footprintRowsOpening();
-    void footprintRowsToggled(bool locked);
+    void footprintStepRequested(qint64 units, qint64 scale);
     void layoutsRequested();
     void liquidityRangeSettingsRequested();
     // A menu's settings entry: "Candles", "Volume", "Heatmap", "Footprint" or "TPO".
@@ -357,6 +359,7 @@ private:
     void buildProfileMenus();
     void buildLayerMenus();
     void buildFootprintMenu();
+    void refreshFootprintSteps(const chart::FootprintGrouping &rows, const QString &step, const std::vector<RowChoice> &choices);
     void addRangeRow();
     void refreshControlsMenu();
     void refreshLayerMenus();
