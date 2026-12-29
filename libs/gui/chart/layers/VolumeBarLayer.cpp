@@ -124,7 +124,9 @@ void VolumeBarLayer::rebuildGeometry(const ChartFrame& frame, PaneValueAxis* axi
     candle_pixels::setGeometryCount(*geometry, capacity_, count * 6);
     auto* out = geometry->vertexDataAsColoredPoint2D();
     auto* edgeGeometry = edges_->geometry();
-    const bool wide = count && f.mapping.cellW * f.surfaceDpr >= 4;
+    // A timeframe switch can project several old bars onto one wider column.
+    // Preserve their fills without stacking dark edges over the whole column.
+    const bool wide = count && double(data.window.seriesMs) >= data.window.columnMs && f.mapping.cellW * f.surfaceDpr >= 4;
     candle_pixels::setGeometryCount(*edgeGeometry, edgeCapacity_, wide ? count * 24 : 0);
     auto* const first = wide ? edgeGeometry->vertexDataAsColoredPoint2D() : nullptr;
     auto* edge = first;

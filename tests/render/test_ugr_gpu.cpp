@@ -6657,21 +6657,32 @@ TEST(UgrCandleCpu, VolumeBarsDistinguishTheSelectedSeriesFromTheDrawnCadence) {
         f.raster = chart_raster::computeRaster({begin, begin + 15 * minute, 95, 105, {}, double(tf), 1, 120, 200, 1}, {});
         f.mapping = chart_raster::toMapping(f.raster);
     };
+    const auto edgeVertices = [&] {
+        auto* edges = static_cast<QSGGeometryNode*>(scene.barNode()->firstChild());
+        return edges ? edges->geometry()->vertexCount() : 0;
+    };
     camera(minute); scene.update();
     ASSERT_EQ(scene.geometry()->vertexCount(), 30);
+    EXPECT_GT(edgeVertices(), 0);
     camera(15 * minute); scene.paint();
     EXPECT_EQ(scene.geometry()->vertexCount(), 0);
     scene.update();
     ASSERT_EQ(scene.geometry()->vertexCount(), 30);
+    EXPECT_EQ(edgeVertices(), 0) << "stacked one-minute edges would black out the fifteen-minute column";
     const auto body = bodyForFrame(f, begin + minute, 99, 102);
     const auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
     EXPECT_FLOAT_EQ(v[6].x, body.x.lo);
     EXPECT_FLOAT_EQ(v[8].x, body.x.hi);
+    ASSERT_TRUE(scene.volume.setProperty("volumeConnected", true));
+    scene.update();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 30);
+    EXPECT_EQ(edgeVertices(), 0) << "the same rule applies with joined bars";
     scene.buffer.applyHistory("BTC-USD", 15 * minute, {{begin, begin + 15 * minute, 99, 103, 98, 102, 1}});
     scene.volume.setTimeframeMs(15 * minute); scene.paint();
     EXPECT_EQ(scene.geometry()->vertexCount(), 0);
     scene.update();
     EXPECT_EQ(scene.geometry()->vertexCount(), 6);
+    EXPECT_GT(edgeVertices(), 0) << "restore the edge on the matching series";
 }
 
 TEST(UgrCandleCpu, VolumeBarsRetainThePublishedHorizontalMappingOnTheSameRoot) {
