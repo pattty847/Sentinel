@@ -566,11 +566,9 @@ QWidget *HeatmapSettingsDialog::buildCandlesTab() {
     m_candleWickColor->setObjectName(settingkey::candleWickColor);
     m_candleWickAuto = new QPushButton("Use body colour", candles);
     m_candleWickAuto->setObjectName("candleWickAuto");
-    auto *wickRow = new QWidget(candles);
-    auto *wickLayout = new QHBoxLayout(wickRow);
-    wickLayout->setContentsMargins(0, 0, 0, 0);
-    wickLayout->addWidget(m_candleWickColor);
-    wickLayout->addWidget(m_candleWickAuto);
+    auto *wickRow = new QHBoxLayout;
+    wickRow->addWidget(m_candleWickColor);
+    wickRow->addWidget(m_candleWickAuto);
     candleForm->addRow("Up colour", m_candleUpColor);
     candleForm->addRow("Down colour", m_candleDownColor);
     candleForm->addRow("Wick colour", wickRow);
@@ -596,10 +594,7 @@ QWidget *HeatmapSettingsDialog::buildCandlesTab() {
     nameStyle();
     describe(candleForm, m_candleUpColor, "Choose the colour for candles that close at or above their open. Change it to make up bars easier to spot.");
     describe(candleForm, m_candleDownColor, "Choose the colour for candles that close below their open. Change it to make down bars easier to spot.");
-    const QString wickHelp = "Use a fixed wick colour to separate highs and lows from candle bodies, or Use body colour to match each bar.";
-    describe(candleForm, wickRow, wickHelp);
-    TooltipHelp::instance().setToolTip(m_candleWickColor, {}, wickHelp);
-    TooltipHelp::instance().setToolTip(m_candleWickAuto, {}, wickHelp);
+    describe(candleForm, wickRow, "Use a fixed wick colour to separate highs and lows from candle bodies, or Use body colour to match each bar.");
     m_binder->percent(settingkey::candleBodyOpacity, candleBodyOpacity, sizes, "Candle body opacity: 0% = transparent, 100% = solid; also applies to the close-price line. Lower it to see the heatmap underneath.");
     m_binder->percent(settingkey::candleBodyFraction, candleBodyFraction, sizes, "Body width as a percentage of its time column (30-100%). Narrow columns keep their existing pixel widths.");
     m_binder->number(settingkey::candleMaxBodyPx, candleMaxBodyPx, sizes, "Maximum candle body width in logical pixels (5-120), independent of display scale.");

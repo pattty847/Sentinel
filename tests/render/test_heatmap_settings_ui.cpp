@@ -2965,6 +2965,13 @@ protected:
         scroll->ensureWidgetVisible(field);
         QCoreApplication::processEvents();
     }
+    static void expectCaptionFits(QPushButton *button) {
+        QStyleOptionButton option;
+        option.initFrom(button);
+        option.text = button->text();
+        const auto contents = button->style()->subElementRect(QStyle::SE_PushButtonContents, &option, button);
+        EXPECT_GE(contents.width(), button->fontMetrics().horizontalAdvance(button->text()));
+    }
     int font = -1;
     QFont previousFont = qApp->font();
     QString previousStyle = qApp->styleSheet();
@@ -3339,6 +3346,24 @@ TEST_F(SettingsPresentation, SectionsExposeTheFeatureAndKeepKeyboardAndCompactNa
     EXPECT_EQ(search->text(), "cvd");
 }
 
+TEST_F(SettingsPresentation, DirectCandleSettingsFitBothWickButtonsOnFirstGrab) {
+    for (const auto size : {QSize(702, 720), QSize(480, 450)}) {
+        SCOPED_TRACE(::testing::Message() << size.width() << "x" << size.height());
+        HeatmapSettingsDialog dialog(&model, nullptr);
+        dialog.resize(size);
+        dialog.show();
+        // A direct settings:Candles capture selects and grabs in the same event.
+        ASSERT_TRUE(dialog.selectSection("Candles"));
+        ASSERT_FALSE(dialog.grab().isNull());
+        for (const auto *name : {"candleWickColor", "candleWickAuto"}) {
+            SCOPED_TRACE(name);
+            auto *button = child<QPushButton>(dialog, name);
+            ASSERT_TRUE(button && button->isVisible());
+            expectCaptionFits(button);
+        }
+    }
+}
+
 // macOS renders 10 pt at 10 logical pixels. Exercise its actual text size
 // even on an offscreen platform configured for a different logical DPI.
 TEST_F(SettingsPresentation, SectionHeadersAndCompoundControlsFitBeforeTheNextEventLoop) {
@@ -3424,11 +3449,7 @@ TEST_F(SettingsPresentation, SwatchHexUsesHighContrastInkOnTheActualFill) {
         auto *swatch = child<QPushButton>(dialog, name);
         ASSERT_TRUE(swatch);
         reveal(dialog, swatch);
-        QStyleOptionButton option;
-        option.initFrom(swatch);
-        option.text = swatch->text();
-        const auto contents = swatch->style()->subElementRect(QStyle::SE_PushButtonContents, &option, swatch);
-        EXPECT_GE(contents.width(), swatch->fontMetrics().horizontalAdvance(swatch->text()));
+        expectCaptionFits(swatch);
         const auto image = swatch->grab().toImage();
         const auto inside = image.rect().adjusted(5, 5, -5, -5);
         EXPECT_GT(countColor(image, inside, fill), 50);
