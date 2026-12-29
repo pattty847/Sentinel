@@ -54,6 +54,9 @@ ChartSettingsNavigation::ChartSettingsNavigation(QTabWidget *pages, QWidget *res
     : QWidget(parent), pages_(pages), resets_(resetActions) {
     pages_->setDocumentMode(true);
     pages_->setFocusPolicy(Qt::NoFocus);
+    // QTabWidget still counts the hidden tab bar's minimum width. On
+    // macOS its unscrollable tabs can prevent the compact picker appearing.
+    pages_->setUsesScrollButtons(true);
     pages_->tabBar()->hide();
     pages_->tabBar()->setFocusPolicy(Qt::NoFocus);
 
@@ -152,6 +155,8 @@ void ChartSettingsNavigation::resizeEvent(QResizeEvent *event) {
         widest = std::max(widest, heading_->fontMetrics().horizontalAdvance(pages_->tabText(i)));
     heading_->setMinimumWidth(widest + 4);
     note_->setVisible(!compact && width() >= sections_->width() + widest + note_->sizeHint().width() + 28);
+    // Commit the rail/picker switch before a deep link measures its page.
+    layout()->activate();
 }
 
 void ChartSettingsNavigation::indexPage(int index) {
@@ -243,10 +248,13 @@ void ChartSettingsNavigation::showSection(int index) {
     compact_->setCurrentIndex(compact_->findData(index));
     heading_->setText(pages_->tabText(index));
     highlight(matches_[index].label);
-    // A new vertical scrollbar narrows the viewport on the first show. Let
-    // this page finish that layout before an immediate grab or focus jump.
-    if (auto *page = pages_->currentWidget(); page->isVisible())
+    // Settle the viewport, then the form at its new width. A deep link can
+    // grab or focus a control before the next round of layout requests.
+    if (auto *page = pages_->currentWidget(); page->isVisible()) {
         QCoreApplication::sendPostedEvents(page, QEvent::LayoutRequest);
+        if (auto *scroll = qobject_cast<QScrollArea *>(page))
+            scroll->widget()->layout()->activate();
+    }
     if (!search_->text().isEmpty()) scrollTo(matches_[index].control);
 }
 
