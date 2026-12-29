@@ -1503,7 +1503,16 @@ TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
     std::function<void(QMenu *)> triggerAll = [&](QMenu *menu) {
         for (auto *action : menu->actions()) {
             if (action->menu()) triggerAll(action->menu());
-            else if (!action->isSeparator()) action->trigger();
+            else if (!action->isSeparator()) {
+                action->trigger();
+                // The shortcut reference is application-modal with a standalone strip.
+                if (action->objectName() == "chartShortcutsAction") {
+                    auto *reference = QApplication::activeModalWidget();
+                    ASSERT_TRUE(reference);
+                    EXPECT_EQ(reference->windowTitle(), "Keyboard Shortcuts");
+                    EXPECT_TRUE(reference->close());
+                }
+            }
         }
     };
     triggerAll(model.controlsMenu());
@@ -1511,6 +1520,7 @@ TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
         emit menu->aboutToShow();
         triggerAll(menu);
     }
+    EXPECT_FALSE(QApplication::activeModalWidget());
     quiet("a menu entry");
     // The invokables refuse too.
     model.toggleLayer("heatmap", false);
@@ -2405,6 +2415,11 @@ TEST(ChartHeader, SlashAndEscapeAfterDismissingTheChartMenu) {
     TempStore t;
     HeatmapSettingsModel settings(t.store, "main", t.config);
     HeatmapChartControls controls(&settings);
+    // In the desktop host the first enabled row is Chart settings. Without
+    // its hook Qt may open the next submenu and Escape closes only that level.
+    HeatmapChartControls::MenuHooks hooks;
+    hooks.openSettings = [](const QString &) { ADD_FAILURE() << "Escape must not open settings"; };
+    controls.setMenuHooks(hooks);
     controls.setHeader(&model);
     model.setChartAttached(true);
     QQuickView view;
@@ -2429,13 +2444,18 @@ TEST(ChartHeader, SlashAndEscapeAfterDismissingTheChartMenu) {
     ASSERT_TRUE(button);
     auto *menu = model.chartMenu();
     const auto dismiss = [&] {
+        ASSERT_TRUE(model.acceptsChartKeys());
         for (int i = 0; i < 50 && !button->hasActiveFocus(); ++i) QTest::keyClick(&view, Qt::Key_Tab);
         ASSERT_TRUE(button->hasActiveFocus()) << "Tab reaches the chart menu";
+        ASSERT_FALSE(model.searchOpen());
         QTest::keyClick(&view, Qt::Key_Return);
-        ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible() && menu->activeAction(); }, kHangMs));
+        ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible() && menu->activeAction() && menu->hasFocus(); }, kHangMs));
+        ASSERT_EQ(menu->activeAction()->objectName(), "chartMenuSettings");
+        ASSERT_EQ(QApplication::activePopupWidget(), menu);
         EXPECT_FALSE(model.acceptsChartKeys());
         QTest::keyClick(menu, Qt::Key_Escape);
-        ASSERT_TRUE(QTest::qWaitFor([&] { return !menu->isVisible() && model.acceptsChartKeys(); }, kHangMs));
+        ASSERT_TRUE(QTest::qWaitFor([&] { return !menu->isVisible(); }, kHangMs));
+        ASSERT_TRUE(model.acceptsChartKeys());
         // The offscreen plugin leaves its last popup as the active window.
         // Cocoa must restore the chart unaided. Never refocus a control here.
         if (QGuiApplication::platformName() == "offscreen") view.requestActivate();
