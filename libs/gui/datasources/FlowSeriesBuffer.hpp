@@ -18,6 +18,7 @@ public:
         double prefixDelta = 0;
         std::map<int64_t, Record> bars;
         std::map<int64_t, Range> coverage;
+        sentinel::flow::VwapPrefixes vwapPrefixes;
     };
     void apply(const Batch&, int64_t nowMs, int64_t from = 0, int64_t to = INT64_MAX);
     void setCoverage(const QString&, int64_t tf, const Range&);

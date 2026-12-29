@@ -9,7 +9,7 @@ namespace w = protocol::chunks;
 struct FlowStreamController::FlowWork {
     f::FlowChunkView rows, summary;
     quint64 wantGeneration = 0;
-    std::pair<int64_t, int64_t> vwapWindow{};
+    std::optional<f::FlowChunkWant> vwapWant;
 };
 namespace {
 // FlowChunkFetcher interest ids: chart=1, CVD prefix=2, profiles start at 3.
@@ -77,6 +77,7 @@ void FlowStreamController::initializeFlow() {
     auto& fetch = m_flowChunks->fetcher();
     connect(&fetch, &f::FlowChunkFetcher::availabilityChanged, this, [this](w::Availability a) {
         if (a.instrument != "coinbase:" + m_flowSymbol.toStdString()) return;
+        invalidateVwapHistory();
         m_flowAvailabilityReady = true;
         const auto work = m_flowWork;
         if (work) m_flowChunks->queued([work, from = a.liveFromMs](auto&) {
@@ -91,16 +92,23 @@ void FlowStreamController::initializeFlow() {
         if (key.instrument == "coinbase:" + m_flowSymbol.toStdString()) m_flowProbe.fetched();
         changed(key);
     }, Qt::QueuedConnection);
-    connect(&fetch, &f::FlowChunkFetcher::chunkHidden, this, changed, Qt::QueuedConnection);
-    connect(&fetch, &f::FlowChunkFetcher::chunkRevised, this, changed, Qt::QueuedConnection);
+    const auto revised = [this, changed](const w::Key& key) {
+        if (key.instrument == "coinbase:" + m_flowSymbol.toStdString() && key.channel == "flow.summary")
+            invalidateVwapHistory();
+        changed(key);
+    };
+    connect(&fetch, &f::FlowChunkFetcher::chunkHidden, this, revised, Qt::QueuedConnection);
+    connect(&fetch, &f::FlowChunkFetcher::chunkRevised, this, revised, Qt::QueuedConnection);
     connect(&fetch, &f::FlowChunkFetcher::storeCleared, this, [this] {
         const auto symbol = m_flowSymbol;
         const auto tf = m_flowTimeframeMs, from = m_flowFrom, to = m_flowTo, anchor = m_flowAnchor;
         const auto rows = m_flowRows;
         const auto vwap = m_vwapWindow;
+        auto study = m_vwapWant;
         unsubscribeFlowLive(); m_flowOwnership.clear(); m_flowOwnershipOrder.clear();
         subscribeFlowLive(symbol, tf); setFlowViewport(symbol, tf, from, to, anchor, rows);
-        setVwapWindow(symbol, tf, vwap.first, vwap.second);
+        setVwapWindow(symbol, tf, vwap.first, vwap.second, study ? study->fromMs : 0,
+                      study ? std::move(study->vwapAnchors) : std::vector<int64_t>{});
     }, Qt::QueuedConnection);
 }
 void FlowStreamController::subscribeFlowLive(const QString& symbol, int64_t tf) {
@@ -139,11 +147,12 @@ void FlowStreamController::unsubscribeFlowLive() {
     m_flowTimer.stop(); m_flowViewTimer.stop(); m_flowSecondsTimer.stop();
     m_flowBuffer.clear(); m_flowSummary.clear(); m_flowProbe.reset(); m_flowSeconds.reset();
     m_vwapBuffer.clear(); m_vwapWindow = {}; m_vwapSubscription = 0;
+    m_vwapWant.reset(); ++m_vwapVersion;
     const auto work = std::exchange(m_flowWork, {});
     m_flowChunks->queued([work](auto& fetch) {
         if (work) {
             work->rows.resetLive(); work->summary.resetLive();
-            if (work->vwapWindow.second) { fetch.release(vwapInterest); work->vwapWindow = {}; }
+            if (work->vwapWant) { fetch.release(vwapInterest); work->vwapWant.reset(); }
         }
         fetch.release(1); fetch.release(2);
     });
@@ -161,13 +170,37 @@ void FlowStreamController::setFlowViewport(const QString& symbol, int64_t tf, in
     if (m_flowProbe.on()) m_flowProbe.viewChanged(symbol, tf, from, to, m_flowClock.elapsed());
     m_flowViewTimer.start();
 }
-void FlowStreamController::setVwapWindow(const QString& symbol, int64_t tf, int64_t from, int64_t to) {
+void FlowStreamController::invalidateVwapHistory() {
+    if (!m_vwapWant || m_vwapWant->vwapAnchors.empty()) return;
+    m_vwapBuffer.clear(); m_vwapSubscription = 0;
+    ++m_vwapVersion;
+}
+void FlowStreamController::setVwapWindow(const QString& symbol, int64_t tf, int64_t from, int64_t to,
+                                         int64_t detailFrom, std::vector<int64_t> anchors) {
     if (!m_flowWork || symbol != m_flowSymbol || tf != m_flowTimeframeMs) return;
     if (from < 0 || to < from || from % tf || to % tf || to > INT64_MAX - tf ||
         (to - from) / tf > int64_t(FlowSeriesBuffer::kMaxBuckets)) return;
     const auto window = from < to ? std::pair{from, to} : std::pair<int64_t, int64_t>{};
-    if (window == m_vwapWindow) return;
+    std::optional<f::FlowChunkWant> study;
+    if (window.second && tf != 1000) {
+        if (!anchors.empty()) from = std::min(from, detailFrom);
+        study.emplace("coinbase:" + symbol.toStdString(), "flow.summary", tf, from, to, 0, false);
+        study->vwapAnchors = std::move(anchors);
+        if (!study->vwapAnchors.empty() &&
+            (!f::validWant(*study) || (to - from) / tf > int64_t(FlowSeriesBuffer::kMaxBuckets))) return;
+    }
+    if (window == m_vwapWindow && study == m_vwapWant) return;
+    // A narrower crop can use the current complete suffix. A rollover
+    // can keep the preceding live point until the next bucket arrives.
+    const bool history = (study && !study->vwapAnchors.empty()) ||
+        (m_vwapWant && !m_vwapWant->vwapAnchors.empty());
+    if (history && (!study || !m_vwapWant || study->fromMs < m_vwapWant->fromMs ||
+        study->vwapAnchors != m_vwapWant->vwapAnchors)) {
+        m_vwapBuffer.clear(); m_vwapSubscription = 0;
+    }
     m_vwapWindow = window;
+    m_vwapWant = std::move(study);
+    ++m_vwapVersion;
     if (!window.second) m_vwapBuffer.clear();
     m_flowViewTimer.start();
 }
@@ -180,12 +213,13 @@ void FlowStreamController::refreshFlowView() {
     const auto generation = m_flowGeneration, subscription = m_flowSubscription;
     const auto symbol = m_flowSymbol;
     const auto anchor = m_flowAnchor;
-    const auto vwap = m_vwapWindow;
+    const auto version = m_vwapVersion;
     const bool rows = m_flowRows;
     f::FlowChunkWant want{"coinbase:" + symbol.toStdString(), rows ? "flow.rows" : "flow.summary",
                          m_flowTimeframeMs, m_flowFrom, m_flowTo, m_flowPan};
     auto* cache = &m_flowChunks->cache();
-    m_flowChunks->queued([this, cache, work, generation, subscription, symbol, anchor, rows, want, vwap](auto& fetch) mutable {
+    m_flowChunks->queued([this, cache, work, generation, subscription, symbol, anchor, rows, want,
+                          version, study = m_vwapWant](auto& fetch) mutable {
         if (want.timeframeMs >= 60000 && work->wantGeneration != generation) {
             work->wantGeneration = generation;
             fetch.want(1, want);
@@ -196,28 +230,27 @@ void FlowStreamController::refreshFlowView() {
         }
         // An exact, unpadded summary request. Never widen the footprint
         // request or substitute a drawing's start for the CVD reset.
-        std::optional<f::FlowChunkWant> study;
-        if (vwap.second)
-            study.emplace(want.instrument, "flow.summary", want.timeframeMs, vwap.first, vwap.second, 0, false);
-        if (work->vwapWindow != vwap) {
-            work->vwapWindow = vwap;
-            if (!study || !fetch.want(vwapInterest, *study, false)) fetch.release(vwapInterest);
-        }
         const auto heldAvailability = fetch.availability(want.instrument);
         auto availability = heldAvailability.value_or(w::Availability{});
         availability.instrument = want.instrument;
+        if (study) study->fromMs = f::vwapDetailFrom(*study, availability);
+        if (work->vwapWant != study) {
+            work->summary.clearVwap();
+            work->vwapWant = study;
+            if (!study || !fetch.want(vwapInterest, *study, false)) fetch.release(vwapInterest);
+        }
         work->rows.retention(availability.liveFromMs); work->summary.retention(availability.liveFromMs);
         auto composed = f::paddedFlowView(want);
         auto picture = rows ? work->rows.compose(*cache, composed, availability) : f::FlowViewSnapshot{};
         composed.channel = "flow.summary";
         auto summary = work->summary.compose(*cache, composed, availability, anchor);
-        // Reuse the regular summary whenever it spans every requested
-        // bucket. Otherwise compose from the same live owner and chunk cache.
+        // Short lines can reuse a covering regular summary. Long lines
+        // require current-epoch detail and the worker's verified scalars.
         f::FlowViewSnapshot extra;
-        if (study && (vwap.first < composed.fromMs || vwap.second > composed.toMs))
+        if (study && (!study->vwapAnchors.empty() || study->fromMs < composed.fromMs || study->toMs > composed.toMs))
             extra = work->summary.compose(*cache, *study, availability);
         QMetaObject::invokeMethod(this, [this, generation, subscription, symbol, tf = want.timeframeMs,
-                                        vwap, extra = std::move(extra),
+                                        version, extra = std::move(extra),
                                         ready = bool(heldAvailability),
                                         picture = std::move(picture), summary = std::move(summary)]() mutable {
             m_flowComposing = false;
@@ -227,7 +260,7 @@ void FlowStreamController::refreshFlowView() {
             if (ready && !m_flowAvailabilityReady) { m_flowAvailabilityReady = true; startFlowLive(); }
             m_flowBuffer.replace(symbol, tf, std::move(picture));
             m_flowSummary.replace(symbol, tf, std::move(summary));
-            if (vwap == m_vwapWindow) {
+            if (version == m_vwapVersion && subscription == m_flowSubscription) {
                 m_vwapSubscription = subscription;
                 if (extra.buckets.empty()) m_vwapBuffer.clear();
                 else m_vwapBuffer.replace(symbol, tf, std::move(extra));

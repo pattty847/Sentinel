@@ -295,11 +295,20 @@ reports the effective interval and any coverage problem. Switching symbols,
 timeframes or sources withdraws old results. Vertical guides remain selectable
 without data.
 
-The interval is at least one second. For minute and higher intervals, all VWAP
-drawings share a bounded summary request from the earliest eligible anchor
-bucket through the right edge. It uses the chart's chunk cache and live stream.
-Footprint rows and the CVD reset keep their own ranges. One-second flow shares
-its bounded replay window across these studies.
+The interval is at least one second. On minute and higher time charts, VWAP
+drawings share one unpadded summary request using the chart's chunk cache
+and live stream. Footprint rows and the CVD reset keep their own ranges.
+One-second flow shares its bounded replay window across these studies.
+
+Short VWAPs keep every point from the anchor. For a longer line the flow
+worker sums verified daily, hourly and minute summaries up to the detailed
+window. It walks back once across the distinct anchor buckets, recording
+the cumulative base and quote totals at each one. A gap invalidates only
+anchors that need it. The GUI receives those scalar results with the detailed
+buckets and draws from the preceding midpoint for clipping. Dashed lines
+start their pattern at the first retained point. A narrow live view can
+include earlier buckets of unsealed hours so that replay, corrections and
+delayed closes use the same path as visible live bars.
 
 VWAP starts at the bucket containing the anchor. Each point divides cumulative
 quote volume by cumulative base volume after normalizing each bar by its own
@@ -326,10 +335,14 @@ price rows group into at most 128 contiguous bands. The highlighted point of
 control (POC) is the centre of the highest-volume band, with the lower band
 winning a tie.
 
-One study can span up to 8,194 flow buckets. A GUI publication processes at most
+One study can detail up to 8,194 flow buckets. A GUI publication processes at most
 16,388 buckets and 65,536 profile rows across all studies in drawing order.
 Required history takes priority over an optional neighbor or live point at the
-cap. Larger requests show a limit message.
+cap. Long VWAPs share a limit of 2,048 distinct historical anchor starts and
+2,048 requested summary keys per chart, including their detailed window.
+Whole 16-day chunks can span about 89 years within the recording domain.
+Finer fallback and partial edges reduce that reach. More recent anchors
+take priority when the history limit is reached.
 
 The foreground `DrawingLayer` reads the mailbox only during scene synchronization while
 the GUI is blocked. It projects through the same frame mapping as candles and reuses a

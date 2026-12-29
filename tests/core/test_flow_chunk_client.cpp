@@ -1138,3 +1138,161 @@ TEST_F(FlowFetch, NegativeCoverageNeverFetchesAndReconnectNeedsFreshProof) {
     transport.availability(available(1)); drain();
     EXPECT_FALSE(transport.requests.empty()); // repaired proof cannot be reused across reconnect
 }
+
+TEST(FlowChunkPlan, VwapWaitsForAvailabilityBeforeExtendingIntoTheUnsealedLiveHour) {
+    auto want = view(200, 201, 0, "flow.summary");
+    want.fromMs += 43*M;
+    want.padding = false;
+    want.vwapAnchors = {T};
+    w::Availability unknown;
+    unknown.instrument = Id;
+    EXPECT_EQ(f::vwapDetailFrom(want, unknown), want.fromMs);
+    auto a = available(200);
+    a.liveFromMs = T + 195*H;
+    EXPECT_EQ(f::vwapDetailFrom(want, a), T+200*H);
+    EXPECT_EQ(f::vwapDetailFrom(want, available(201)), want.fromMs);
+}
+
+TEST(FlowChunkPlan, VwapCapsMinuteFallbackBeforeMaterializingYearsAndKeepsTheNearerAnchor) {
+    constexpr int hours = 1'500'000;
+    const auto a = available(hours);
+    auto want = view(hours-1, hours, 0, "flow.summary");
+    want.padding = false;
+    want.fromMs = want.toMs - M;
+    const auto nearer = want.toMs - int64_t(f::kMaxVwapHistoryKeys)*H;
+    want.vwapAnchors = {T, nearer};
+    const auto plan = f::planVwapHistory(want, a);
+    ASSERT_EQ(plan.limitedThroughMs, T);
+    ASSERT_EQ(plan.slices.size(), f::kMaxVwapHistoryKeys);
+    EXPECT_EQ(plan.slices.back().fromMs, nearer);
+    EXPECT_EQ(plan.slices.front().toMs, want.fromMs);
+    const auto keys = f::planFlowChunks(want, a, f::flowChunkEstimate, 0);
+    // The last hour serves both the historical prefix and the visible minute.
+    EXPECT_EQ(keys.size(), f::kMaxVwapHistoryKeys);
+    want.vwapAnchors = {T};
+    EXPECT_TRUE(f::planVwapHistory(want, a).slices.empty());
+    EXPECT_EQ(f::planFlowChunks(want, a, f::flowChunkEstimate, 0).size(), 1u);
+    want.timeframeMs = D;
+    want.fromMs = want.toMs - 200*D;
+    EXPECT_EQ(f::planVwapHistory(want, a).limitedThroughMs, want.fromMs);
+    EXPECT_TRUE(f::planFlowChunks(want, a, f::flowChunkEstimate, 0).empty());
+}
+
+TEST(FlowChunkPlan, VwapPartitionsPartialDaysAndHoursWithoutOverlapAcrossMissingCoarseRuns) {
+    recording::FlowChunkStore::Snapshot s;
+    s.epoch = 1;
+    s.liveFromMs = T + 736*D + 6*H;
+    s.levels[0] = {{T, s.liveFromMs}};
+    s.levels[1] = {{T, T+100*D}, {T+101*D, T+736*D}};
+    s.levels[2] = {{T, T+96*D}, {T+112*D, T+736*D}};
+    auto a = w::parseAvailability(protocol::flowchunks::availability(Id, s));
+    for (const auto tf : {M, 15*M, 90*M, D}) {
+        const auto end = s.liveFromMs/tf*tf;
+        f::FlowChunkWant want{Id, "flow.summary", tf, end-7*tf, end, 0, false};
+        want.vwapAnchors = {(T+12*H+32*M)/tf*tf, (T+2*D+18*H+54*M)/tf*tf};
+        const auto plan = f::planVwapHistory(want, a);
+        EXPECT_LT(plan.slices.size(), 110u);
+        auto cursor = want.fromMs;
+        bool sawMiddle = false;
+        for (const auto& part : plan.slices) {
+            EXPECT_TRUE(a.contains(part.key));
+            EXPECT_EQ(part.key.channel, "flow.summary");
+            EXPECT_EQ(part.toMs, cursor);
+            EXPECT_GE(part.fromMs, part.key.startMs);
+            EXPECT_LE(part.toMs, part.key.startMs + heatmap::chunkSpanMs(part.key.levelMs));
+            EXPECT_EQ(part.fromMs % part.key.levelMs, 0);
+            EXPECT_EQ(part.toMs % part.key.levelMs, 0);
+            sawMiddle |= part.fromMs == want.vwapAnchors.back();
+            cursor = part.fromMs;
+        }
+        EXPECT_EQ(cursor, want.vwapAnchors.front());
+        EXPECT_TRUE(sawMiddle);
+        auto& levels = a.channels.at("flow.summary").levels;
+        levels[0].sealed = {{T, T+100*D+H}, {T+100*D+2*H, s.liveFromMs}};
+        EXPECT_TRUE(f::planVwapHistory(want, a).slices.empty());
+        levels[0].sealed = {{T, s.liveFromMs}};
+    }
+}
+
+TEST(FlowChunkView, VwapRequiresCompleteCurrentSummariesAndLimitsDamageToEarlierAnchors) {
+    using State = f::VwapPrefix::State;
+    auto a = available(3);
+    auto want = view(2, 3, 0, "flow.summary");
+    want.padding = false;
+    want.vwapAnchors = {T+15*M, T+45*M};
+    const auto first = key(0, "flow.summary"), empty = key(1, "flow.summary"), last = key(2, "flow.summary");
+    f::FlowChunkCache cache;
+    f::FlowChunkView state;
+    const auto put = [&](const w::ReplyPtr& r) {
+        cache.put(r->frame.key, r->body, r->frame.epoch, r->frame.contentHash);
+    };
+    const auto read = [&] { return state.compose(cache, want, a); };
+    put(body(key(0))); // A resident footprint must not certify a prefix.
+    put(body(empty, std::span<const f::FlowBar>{}));
+    put(body(last));
+    EXPECT_EQ(read().vwapPrefixes.at(T+45*M).state, State::Missing);
+    auto trade = c::toBars(*body(key(0))->body).front();
+    trade.startMs = T+45*M;
+    trade.baseScale = 10; trade.quoteScale = 100; trade.quoteVolume = 1000;
+    const auto valid = body(first, std::span(&trade, 1));
+    for (const auto bad : {c::Status::Partial, c::Status::Unrecorded}) {
+        auto data = c::toData(*valid->body);
+        data.coverage = {{0, 30, c::Status::Complete}, {30, 31, bad}, {31, 60, c::Status::Complete}};
+        const auto payload = c::encode(data, true);
+        cache.put(first, std::make_shared<const c::FlowChunk>(c::decode(payload, first, 60, 1)), 1, 3);
+        const auto mixed = read();
+        EXPECT_EQ(mixed.vwapPrefixes.at(T+15*M).state, State::Missing);
+        const auto& later = mixed.vwapPrefixes.at(T+45*M);
+        EXPECT_EQ(later.state, State::Complete);
+        EXPECT_DOUBLE_EQ(later.base, .1);
+        EXPECT_DOUBLE_EQ(later.quote, 10);
+        EXPECT_EQ(later.throughMs, T+2*H);
+        EXPECT_EQ(mixed.buckets.size(), 60u);
+    }
+    put(valid);
+    EXPECT_EQ(read().vwapPrefixes.at(T+15*M).state, State::Complete);
+    auto& ch = a.channels.at("flow.summary");
+    ch.unrecordedBeforeMs = T+16*M;
+    EXPECT_EQ(read().vwapPrefixes.at(T+15*M).state, State::Missing);
+    EXPECT_EQ(read().vwapPrefixes.at(T+45*M).state, State::Complete);
+    ch.unrecordedBeforeMs.reset();
+    EXPECT_EQ(read().vwapPrefixes.at(T+15*M).state, State::Complete);
+    ch.epoch = 2;
+    cache.apply(a);
+    EXPECT_TRUE(cache.read(first)); // Stale is still drawable for ordinary consumers.
+    EXPECT_EQ(read().vwapPrefixes.at(T+15*M).state, State::Missing);
+    EXPECT_EQ(read().buckets.at(T+2*H).status, c::Status::Building);
+    for (const auto& k : {first, empty, last}) {
+        ASSERT_TRUE(cache.confirm(k, cache.inspect(k)->hash, 2));
+        EXPECT_EQ(cache.inspect(k)->body->epoch, 1u);
+    }
+    EXPECT_EQ(read().vwapPrefixes.at(T+15*M).state, State::Complete);
+    EXPECT_TRUE(cache.hide(empty));
+    EXPECT_EQ(read().vwapPrefixes.at(T+45*M).state, State::Missing);
+    ASSERT_TRUE(cache.confirm(empty, cache.inspect(empty)->hash, 2));
+    EXPECT_EQ(read().vwapPrefixes.at(T+45*M).state, State::Complete);
+    ch.levels[0].sealed = {{T+H, T+3*H}};
+    EXPECT_EQ(read().vwapPrefixes.at(T+45*M).state, State::Missing);
+}
+
+TEST_F(FlowFetch, HistoricalVwapPinsOnlySummariesReusesWantsAndReleasesEverything) {
+    auto want = view(2, 3, 0, "flow.summary");
+    want.padding = false;
+    want.vwapAnchors = {T+M, T+2*M, T+H};
+    const auto row = body(key());
+    cache.put(key(), row->body, 1, row->frame.contentHash);
+    ASSERT_TRUE(fetch->want(0, want, false));
+    online(available(3));
+    for (size_t i=0; i<transport.requests.size() && i<4; ++i) answer(transport.requests[i]);
+    EXPECT_EQ(fetch->stats().requested, 3u);
+    for (const auto& r : transport.requests) for (const auto& k : r.keys) EXPECT_EQ(k.channel, "flow.summary");
+    cache.setBudget(0);
+    EXPECT_FALSE(cache.inspect(key()));
+    EXPECT_EQ(cache.stats().entries, 3u);
+    for (int i=0; i<20; ++i) ASSERT_TRUE(fetch->want(0, want, false));
+    drain();
+    EXPECT_EQ(fetch->stats().requested, 3u);
+    fetch->release(0);
+    EXPECT_EQ(fetch->stats().wanted, 0u);
+    EXPECT_EQ(cache.stats().entries, 0u);
+}

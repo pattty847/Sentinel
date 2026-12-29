@@ -27,6 +27,13 @@ struct FlowViewBucket {
     std::optional<FlowViewBar> value;
     bool sealed = false; // resolved coverage, including buckets without trades
 };
+struct VwapPrefix {
+    enum class State { Missing, Complete, Limited };
+    State state = State::Missing;
+    int64_t throughMs = 0; // exclusive, start of the first detailed bucket
+    double base = 0, quote = 0;
+};
+using VwapPrefixes = std::map<int64_t, VwapPrefix>;
 struct FlowViewSnapshot {
     std::map<int64_t, FlowViewBucket> buckets;
     // Summary delta before the first drawn bucket, since the caller's fixed
@@ -34,12 +41,14 @@ struct FlowViewSnapshot {
     int64_t anchorMs = -1, prefixThroughMs = 0, loadedFromMs = 0;
     double prefixDelta = 0;
     bool prefixComplete = false;
+    VwapPrefixes vwapPrefixes;
 };
 // One screen on each side of the drawn range, sharing the chart surface cap.
 FlowChunkWant paddedFlowView(FlowChunkWant);
 class FlowChunkView {
 public:
     void resetLive();
+    void clearVwap() { vwap_.reset(); }
     void live(FlowViewBar bar, chunks::Status status);
     void retention(int64_t liveFromMs);
     FlowViewSnapshot compose(FlowChunkCache&, const FlowChunkWant&,
@@ -60,6 +69,14 @@ private:
         std::optional<int64_t> unrecordedBeforeMs;
         std::string channel;
     } prefix_;
-
+    struct VwapState {
+        FlowChunkWant want;
+        protocol::chunks::Channel availability;
+        uint64_t generation = 0;
+        std::vector<PlannedFlowChunk> detail;
+        VwapPrefixes prefixes;
+    };
+    std::optional<VwapState> vwap_;
+    void prepareVwap(FlowChunkCache&, const FlowChunkWant&, const protocol::chunks::Availability&);
 };
 }

@@ -27,8 +27,9 @@ public:
     const FlowSeriesBuffer& flowBuffer(bool summary = false) const {
         return m_flow.flowBuffer(summary);
     }
-    void setVwapWindow(const QString& symbol, int64_t tf, int64_t from, int64_t to) {
-        m_flow.setVwapWindow(symbol, tf, from, to);
+    void setVwapWindow(const QString& symbol, int64_t tf, int64_t from, int64_t to,
+                       int64_t detailFrom = 0, std::vector<int64_t> anchors = {}) {
+        m_flow.setVwapWindow(symbol, tf, from, to, detailFrom, std::move(anchors));
     }
     const FlowSeriesBuffer* vwapBuffer() const { return m_flow.vwapBuffer(); }
     ProfileStreamController& profiles() { return m_profiles; }
