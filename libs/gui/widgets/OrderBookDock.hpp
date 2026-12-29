@@ -75,7 +75,8 @@ private:
     QRect paintPulse(QPainter* painter, const QStyleOptionViewItem& opt, int row, bool bid,
                     const QRect& area, double value, bool cumulative, const QString& label) const;
     void paintSize(QPainter* painter, QStyleOptionViewItem& opt, const QModelIndex& index, const QString& text) const;
-    void paintPrice(QPainter* painter, const QStyleOptionViewItem& opt, const QString& text) const;
+    static QRect sizeTextRect(const QStyleOptionViewItem& opt, int advance);
+    void paintPrice(QPainter* painter, QStyleOptionViewItem& opt, const QString& text) const;
     static void drawFitted(QPainter* painter, const QStyleOptionViewItem& opt, const QString& text, const QColor& color);
     // A size split at a bar edge: glyphs over the bar in `onBar`, the rest in `offBar`.
     // barRight: the bar lies right of `edge` (bids), else left of it (asks).
@@ -153,6 +154,7 @@ private:
     void updateDisplayTimer();
     bool minimized() const;
     void fitColumns();
+    void centerFollowedRows();
     void updateSummary();
     QPointer<IGridDataSource> m_source;
     QPointer<MarketHealth> m_health;

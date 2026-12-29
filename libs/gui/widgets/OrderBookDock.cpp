@@ -34,29 +34,46 @@
 #include <limits>
 
 namespace {
-// The ladder header measures each section's own content (text, style padding, header font):
-// the 11 px header can be wider than the 10 px cells it labels (W-0155: "Sell vol" was clipped).
+// Keep the column wide enough for its header as well as the quantities below it.
 class DomHeader : public QHeaderView {
 public:
     using QHeaderView::QHeaderView;
     int contentWidth(int section) const { return sectionSizeFromContents(section).width(); }
 };
 
+// Leave the last fraction of a price level above the footer. The table can
+// still scroll pixel by pixel when the user pins it away from the market.
+class LadderItem final : public QWidgetItem {
+public:
+    explicit LadderItem(QTableView* table) : QWidgetItem(table), table_(table) {}
+    void setGeometry(const QRect& bounds) override {
+        const int row = table_->verticalHeader()->defaultSectionSize();
+        const int header = table_->horizontalHeader()->sizeHint().height();
+        const int available = bounds.height() - header - 2 * table_->frameWidth();
+        const int remainder = row > 0 && available >= row ? available % row : 0;
+        QWidgetItem::setGeometry(bounds.adjusted(0, 0, 0, -remainder));
+    }
+private:
+    QTableView* table_;
+};
+
 // Size, price and execution cells share a right edge. Only an exceptional
 // number needs a smaller face. Verify the replacement font's real advance
 // since its line height cannot predict glyph widths or hinting at a new size.
-void fitNumber(QStyleOptionViewItem& opt, const QString& text)
+int fitNumber(QStyleOptionViewItem& opt, const QString& text)
 {
-    if (text.isEmpty()) return;
+    if (text.isEmpty()) return 0;
     const int width = std::max(1, opt.rect.width() - 7);
-    const int measured = opt.fontMetrics.horizontalAdvance(text);
-    if (measured <= width) return;
+    int measured = opt.fontMetrics.horizontalAdvance(text);
+    if (measured <= width) return measured;
     const int initial = QFontInfo(opt.font).pixelSize();
     int px = std::max(1, initial * width / measured);
     do {
         opt.font.setPixelSize(px);
         opt.fontMetrics = QFontMetrics(opt.font);
-    } while (--px > 0 && opt.fontMetrics.horizontalAdvance(text) > width);
+        measured = opt.fontMetrics.horizontalAdvance(text);
+    } while (--px > 0 && measured > width);
+    return measured;
 }
 
 // Bars use the opaque part of each side's ramp, above the heatmap's transparent fade.
@@ -280,9 +297,14 @@ void DomBarDelegate::drawFitted(QPainter* painter, const QStyleOptionViewItem& o
 
 QRect DomBarDelegate::sizeTextRect(const QStyleOptionViewItem& opt, const QString& text)
 {
-    if (text.isEmpty()) return {};
+    return sizeTextRect(opt, opt.fontMetrics.horizontalAdvance(text));
+}
+
+QRect DomBarDelegate::sizeTextRect(const QStyleOptionViewItem& opt, int advance)
+{
+    if (advance <= 0) return {};
     const QRect box = opt.rect.adjusted(3, 0, -3, 0);
-    const int width = std::min(box.width(), opt.fontMetrics.horizontalAdvance(text));
+    const int width = std::min(box.width(), advance);
     return {box.right() + 1 - width, opt.rect.top() + 2, width, std::max(0, opt.rect.height() - 4)};
 }
 
@@ -351,8 +373,9 @@ void DomBarDelegate::paintSize(QPainter* painter, QStyleOptionViewItem& opt, con
     }
     if (m_model->dimmed(row, value)) light = theme::text3(); // de-emphasised, never hidden
     const QRect marks = paintPulse(painter, opt, row, bid, area, value, cumulative, label);
-    fitNumber(opt, label); // The Pulse glyph cache stays at the table font.
-    const QRect text = sizeTextRect(opt, label);
+    // Keep Pulse at the table font and reuse the measured advance for the backing.
+    const int advance = fitNumber(opt, label);
+    const QRect text = sizeTextRect(opt, advance);
     if (!cumulative && !best) {
         // Faint depth line: cumulative size from the touch, on the cumulative scale, at 35%
         // and under the text: it stops at the digits' box instead of running through them.
@@ -385,7 +408,7 @@ void DomBarDelegate::paintSize(QPainter* painter, QStyleOptionViewItem& opt, con
     drawSplit(painter, opt, label, onInk, offInk, edge, bid);
 }
 
-void DomBarDelegate::paintPrice(QPainter* painter, const QStyleOptionViewItem& opt, const QString& text) const
+void DomBarDelegate::paintPrice(QPainter* painter, QStyleOptionViewItem& opt, const QString& text) const
 {
     // Leading digits dim, the last three bright: the eye reads the changing part.
     const int split = dimPrefixLength(text);
@@ -394,7 +417,8 @@ void DomBarDelegate::paintPrice(QPainter* painter, const QStyleOptionViewItem& o
     dim.setAlpha(208);
     const QRect area = opt.rect.adjusted(3, 0, -3, 0);
     // One string drawn twice and clipped: no per-row substrings on the paint path.
-    const int tailWidth = opt.fontMetrics.horizontalAdvance(text) - opt.fontMetrics.horizontalAdvance(text, split);
+    const int advance = fitNumber(opt, text);
+    const int tailWidth = advance - opt.fontMetrics.horizontalAdvance(text, split);
     painter->setFont(opt.font);
     painter->setClipRect(QRect(opt.rect.left(), opt.rect.top(), area.right() - tailWidth + 1 - opt.rect.left(), opt.rect.height()));
     painter->setPen(dim);
@@ -426,7 +450,6 @@ void DomBarDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option
     case DomModel::Bid:
     case DomModel::Ask: paintSize(painter, opt, index, text); break;
     case DomModel::Price:
-        fitNumber(opt, text);
         paintPrice(painter, opt, text);
         break;
     default: {
@@ -552,7 +575,8 @@ void OrderBookDock::buildLadder(QVBoxLayout* layout)
     // Grouped rows are filled around the view only: rows a scroll exposes are filled
     // before they paint (bounded: the same visible-plus-margin publication).
     connect(m_table->verticalScrollBar(), &QScrollBar::valueChanged, this, &OrderBookDock::fillExposedRows);
-    layout->addWidget(m_table, 1);
+    layout->addItem(new LadderItem(m_table));
+    layout->setStretch(layout->count() - 1, 1);
 }
 
 void OrderBookDock::buildUi()
@@ -1118,8 +1142,7 @@ bool OrderBookDock::eventFilter(QObject* watched, QEvent* event)
         fitColumns();
         // The viewport may expand after the first quote. Preserve a manually
         // pinned ladder, but centre a quiet, followed book without another tick.
-        if (m_follow && m_model->centerRow() >= 0)
-            m_table->scrollTo(m_model->index(m_model->centerRow(), DomModel::Price), QAbstractItemView::PositionAtCenter);
+        centerFollowedRows();
         updateSummary();
     }
     const bool ladderInput = watched == m_table || watched == m_table->viewport() || watched == m_table->verticalScrollBar();
@@ -1206,11 +1229,21 @@ void OrderBookDock::refreshDisplay()
             m_contentWidget->layout()->activate();
             m_table->doItemsLayout();
         }
-        if (m_follow && m_model->centerRow() >= 0) m_table->scrollTo(m_model->index(m_model->centerRow(), DomModel::Price), QAbstractItemView::PositionAtCenter);
+        centerFollowedRows();
         m_dirty = false;
     }
     updateSummary();
     m_programmaticScroll = false;
+}
+
+void OrderBookDock::centerFollowedRows()
+{
+    const int center = m_model->centerRow();
+    if (!m_follow || center < 0) return;
+    const int row = m_table->verticalHeader()->defaultSectionSize();
+    if (row <= 0) return;
+    const int rowsAbove = (m_table->viewport()->height() / row) / 2;
+    m_table->verticalScrollBar()->setValue((center - rowsAbove) * row);
 }
 
 void OrderBookDock::fitColumns()

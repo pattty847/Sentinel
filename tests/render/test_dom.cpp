@@ -1365,6 +1365,24 @@ TEST_F(DomDock, FollowingAQuietBookRemainsCentredAfterATallViewportOpens) {
     EXPECT_NEAR(center(), table->viewport()->height() / 2, 22);
 }
 
+TEST_F(DomDock, FollowShowsWholePriceLevelsAtEitherEdgeIncludingAfterResize) {
+    source.update({{true, 200, 1}, {false, 200.1, 1}});
+    show();
+    for (int height : {989, 965, 953, 273, 469, 660}) {
+        SCOPED_TRACE(height);
+        dock.resize(260, height);
+        QCoreApplication::processEvents();
+        const int pixels = table->viewport()->height();
+        const int first = table->rowAt(0), last = table->rowAt(pixels - 1);
+        ASSERT_GE(first, 0);
+        ASSERT_GT(last, first);
+        EXPECT_EQ(table->rowViewportPosition(first), 0);
+        EXPECT_EQ(table->rowViewportPosition(last) + table->rowHeight(last), pixels);
+        EXPECT_NEAR(table->visualRect(model->index(model->centerRow(), DomModel::Price)).center().y(),
+                    pixels / 2, table->rowHeight(first));
+    }
+}
+
 TEST_F(DomDock, ScrollPinsPriceAndPositionThenButtonRestoresFollow) {
     source.update({{true, 200, 1}, {false, 200.1, 1}});
     show();
