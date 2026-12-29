@@ -2,6 +2,7 @@
 #include "chart/core/ChartViewController.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
 #include "chart/shell/LayerVisibility.hpp"
+#include "models/ChartInstrument.hpp"
 #include "models/PriceUnits.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include <QQuickItem>
@@ -36,7 +37,8 @@ void ChartLayers::bindFlowFeeds(ChartViewController& view, const PublishedFrame&
 void ChartLayers::bindAxisLabels(ChartViewController& view, LayerVisibility& visibility, QQuickItem& item) {
     const auto redraw = [this, &view, &item] {
         lastPriceLabel.setCountdown(barCountdown.text());
-        lastPriceLabel.setFormat({PriceUnits::instance().unitFor(view.session().symbol)});
+        const auto& symbol = view.session().symbol;
+        lastPriceLabel.setFormat({PriceUnits::instance().unitFor(symbol), instrument::calendarBars(symbol)});
         item.update();
     };
     barCountdown.bind(view, redraw);
