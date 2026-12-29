@@ -24,24 +24,91 @@ def fixture(day="2026-11-27", close="13:00"):
             "timestamp": times, "indicators": {"quote": [fields]}}
 
 
+FULL = [("pre", "04:00", "09:30"), ("regular", "09:30", "16:00"), ("post", "16:00", "20:00")]
+EARLY = [("pre", "04:00", "09:30"), ("regular", "09:30", "13:00"), ("post", "13:00", "17:00")]
+
+
+def four_hour(sessions, rows, day="2026-12-21"):
+    """Parse and roll synthetic (clock, open, high, low, close, volume) rows. Bar times are ET clocks."""
+    periods = {kind: [[{"start": stamp(day, start), "end": stamp(day, end)}]] for kind, start, end in sessions}
+    clocks, *fields = zip(*rows)
+    quote = dict(zip(("open", "high", "low", "close", "volume"), fields))
+    page = feed.parse({"meta": {"tradingPeriods": periods, "exchangeTimezoneName": ET.key},
+                       "timestamp": [stamp(day, clock) for clock in clocks],
+                       "indicators": {"quote": [quote]}}, True)
+    return [tuple(datetime.fromtimestamp(t // 1000, ET).strftime("%H:%M") for t in bar[:2]) + tuple(bar[2:])
+            for bar in feed.roll(page, feed.FOUR)]
+
+
+class FourHour(unittest.TestCase):
+    # Each volume is a different power of two, so a total names the rows in a bar.
+    def test_full_day_groups_through_open_noon_and_close(self):
+        self.assertEqual(four_hour(FULL, [
+            ("04:00", 100, 101, 99, 100, 1), ("07:45", 101, 103, 98, 102, 2),
+            ("08:00", 102, 104, 101, 103, 4), ("09:15", 103, 110, 102, 109, 8),
+            ("09:30", 109, 111, 95, 96, 16), ("11:45", 96, 99, 94, 97, 32),
+            ("12:00", 98, 120, 96, 119, 64), ("15:45", 119, 121, 90, 91, 128),
+            ("16:00", 92, 93, 88, 89, 256), ("19:45", 89, 94, 87, 93, 512),
+        ]), [("04:00", "08:00", 100, 103, 98, 102, 3), ("08:00", "12:00", 102, 111, 94, 97, 60),
+             ("12:00", "16:00", 98, 121, 90, 91, 192), ("16:00", "20:00", 92, 94, 87, 93, 768)])
+
+    def test_sparse_rows_keep_the_schedule_anchor_and_leave_gaps(self):
+        self.assertEqual(four_hour(FULL, [
+            ("05:15", 100, 101, 99, 100, 1), ("09:15", 103, 110, 102, 109, 2),
+            ("09:30", 109, 111, 95, 96, 4), ("17:30", 92, 93, 88, 89, 8),
+        ]), [("04:00", "08:00", 100, 101, 99, 100, 1), ("08:00", "12:00", 103, 111, 95, 96, 6),
+             ("16:00", "20:00", 92, 93, 88, 89, 8)])
+
+    def test_empty_premarket_opens_the_eight_o_clock_bar_at_the_regular_open(self):
+        self.assertEqual(four_hour(FULL, [("09:30", 109, 111, 95, 96, 1), ("12:00", 98, 120, 97, 119, 2)]),
+                         [("08:00", "12:00", 109, 111, 95, 96, 1), ("12:00", "16:00", 98, 120, 97, 119, 2)])
+
+    def test_early_close_groups_through_the_close_and_clips_at_post_end(self):
+        self.assertEqual(four_hour(EARLY, [
+            ("09:15", 103, 110, 102, 109, 1), ("09:30", 109, 111, 95, 96, 2),
+            ("12:45", 98, 120, 97, 119, 4), ("13:00", 119, 125, 118, 124, 8),
+            ("15:45", 124, 126, 93, 94, 16), ("16:00", 95, 96, 91, 92, 32),
+        ], "2026-11-27"), [("08:00", "12:00", 103, 111, 95, 96, 3), ("12:00", "16:00", 98, 126, 93, 94, 28),
+                           ("16:00", "17:00", 95, 96, 91, 92, 32)])
+
+    def test_schedule_break_starts_a_new_anchor(self):
+        self.assertEqual(four_hour(
+            [("pre", "04:00", "09:00"), ("regular", "09:30", "16:00"), ("post", "16:00", "18:00")],
+            [("08:45", 100, 101, 99, 100, 1), ("09:30", 109, 111, 95, 96, 2), ("13:15", 96, 99, 94, 97, 4),
+             ("13:30", 98, 120, 96, 119, 8), ("17:15", 119, 121, 90, 91, 16), ("17:30", 92, 93, 88, 89, 32)],
+        ), [("08:00", "09:00", 100, 101, 99, 100, 1), ("09:30", "13:30", 109, 111, 94, 97, 6),
+            ("13:30", "17:30", 98, 121, 90, 91, 24), ("17:30", "18:00", 92, 93, 88, 89, 32)])
+
+    def test_regular_only_schedule_starts_at_the_open(self):
+        self.assertEqual(four_hour([("regular", "09:30", "13:00")],
+                                   [("09:30", 109, 111, 95, 96, 1), ("12:45", 98, 120, 97, 119, 2)]),
+                         [("09:30", "13:00", 109, 120, 95, 119, 3)])
+
+    def test_days_never_join(self):
+        midnight = stamp("2026-12-22", "00:00")
+        page = {"periods": {"2026-12-21": [[midnight - 7200, midnight, "post"]],
+                            "2026-12-22": [[midnight, midnight + 7200, "pre"]]}}
+        self.assertEqual(feed.bounds(page, midnight - 900, feed.FOUR), (midnight - 7200, midnight))
+        self.assertEqual(feed.bounds(page, midnight, feed.FOUR), (midnight, midnight + 7200))
+
+
 class History(unittest.TestCase):
-    def test_early_close_and_separate_sessions(self):
+    def test_early_close_keeps_source_rows(self):
         page = feed.parse(fixture(), True)
         bars = feed.roll(page, feed.FOUR)
-        self.assertEqual(len(bars), 3)
-        self.assertEqual(bars[1][-1], 28)
-        self.assertEqual(bars[1][1], stamp("2026-11-27", "13:00") * 1000)
-        self.assertEqual(bars[2][0], bars[1][1])
+        self.assertEqual([bar[-1] for bar in bars], [24, 10])
         self.assertFalse(page["holes"])
+        self.assertEqual(len(page["rows"]), 17)
         self.assertEqual(page["rows"][0][1] - page["rows"][0][0], 900)
 
-    def test_dst_and_regular_stub(self):
-        for day, utc in [("2026-03-06", 14), ("2026-03-09", 13)]:
+    def test_dst_keeps_new_york_clock(self):
+        for day, utc in [("2026-03-06", 13), ("2026-03-09", 12), ("2026-10-30", 12), ("2026-11-02", 13)]:
             page = feed.parse(fixture(day, "16:00"), True)
             bars = feed.roll(page, feed.FOUR)
-            self.assertEqual(bars[1][0] // 3600000 % 24, utc)
-            self.assertEqual(bars[2][:2], [stamp(day, c) * 1000 for c in ("13:30", "16:00")])
-            self.assertEqual(bars[2][-1], 20)
+            self.assertEqual(bars[0][0] // 3600000 % 24, utc)
+            self.assertEqual([bar[:2] for bar in bars], [[stamp(day, c) * 1000 for c in pair] for pair in
+                             (("08:00", "12:00"), ("12:00", "16:00"), ("16:00", "20:00"))])
+            self.assertEqual([bar[-1] for bar in bars], [24, 32, 2])
 
     def test_unknown_schedule_and_gap(self):
         data = fixture()
@@ -155,16 +222,34 @@ class Replay(unittest.IsolatedAsyncioTestCase):
         from market.provisional import QuoteSummary
         p = feed.parse(fixture(), True)
         q = QuoteSummary()
-        bar = feed.roll(p, feed.FOUR)[1]
-        stamp = bar[0] // 1000
+        bar, following = feed.roll(p, feed.FOUR)
+        # Premarket and regular quotes share the bar that holds the open.
+        opening = stamp("2026-11-27", "09:30")
         for i, price in enumerate([13, 8, 11]):
-            self.assertTrue(q.add(p, feed.FOUR, {"price": price, "quoteTime": stamp + i, "dayVolume": 400 - i}))
-        self.assertFalse(q.add(p, feed.FOUR, {"price": 1, "quoteTime": stamp + 1}))
-        self.assertIsNone(q.join(None, stamp, stamp + 3))
-        self.assertEqual(q.join(bar, stamp, stamp + 3)[2:], [10, 13, 8, 11, 28])
-        self.assertIsNone(q.join(bar, stamp + 2, stamp + 3))
-        self.assertIsNone(q.join(bar, stamp, bar[1] // 1000))
-        self.assertFalse(q.add(p, feed.DAY, {"price": 45, "quoteTime": bar[1] // 1000, "marketHours": "regular"}))
+            self.assertTrue(q.add(p, feed.FOUR, {"price": price, "quoteTime": opening - 1 + i, "dayVolume": 400 - i}))
+        self.assertFalse(q.add(p, feed.FOUR, {"price": 1, "quoteTime": opening}))
+        self.assertIsNone(q.join(None, opening - 1, opening + 2))
+        self.assertEqual(q.join(bar, opening - 1, opening + 2), [*bar[:2], 10, 13, 8, 11, 24])
+        self.assertIsNone(q.join(following, opening - 1, opening + 2))
+        self.assertIsNone(q.join(bar, opening + 1, opening + 2))
+        noon = stamp("2026-11-27", "12:00")
+        self.assertEqual(bar[1], noon * 1000)
+        self.assertIsNone(q.join(bar, opening, noon))
+        # Noon starts a new bar. The 13:00 early close does not.
+        close = stamp("2026-11-27", "13:00")
+        for quote_time, price in [(noon, 14), (close - 1, 7), (close, 10)]:
+            self.assertTrue(q.add(p, feed.FOUR, {"price": price, "quoteTime": quote_time}))
+        self.assertIsNone(q.join(bar, noon, close + 1))
+        self.assertEqual(q.join(following, noon, close + 1), [*following[:2], 10, 14, 7, 10, 10])
+
+    def test_daily_provisional_rejects_extended_quotes(self):
+        from market.provisional import QuoteSummary
+        p = feed.parse(fixture(), True)
+        q = QuoteSummary()
+        opening, close = (stamp("2026-11-27", clock) for clock in ("09:30", "13:00"))
+        for quote_time, accepted in [(opening - 1, False), (opening, True), (close, False), (close - 1, True)]:
+            quote = {"price": 45, "quoteTime": quote_time, "marketHours": "regular"}
+            self.assertEqual(q.add(p, feed.DAY, quote), accepted)
 
     async def test_calendar_switches_reuse_daily_until_refresh(self):
         import asyncio

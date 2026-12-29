@@ -1,4 +1,4 @@
-"""Split-only Yahoo OHLC, in exchange calendar periods or explicit trading segments."""
+"""Split-only Yahoo OHLC, in exchange calendar periods or announced trading sessions."""
 import json
 import math
 import time
@@ -60,6 +60,19 @@ def segment_at(periods, stamp):
     return next((p for p in periods.get(day, []) if p[0] <= stamp < p[1]), None)
 
 
+def session_at(periods, stamp):
+    """Announced periods that touch form one session. A break or a new day starts another."""
+    start, end, _ = segment_at(periods, stamp)
+    day = sorted(periods[datetime.fromtimestamp(stamp, ET).date().isoformat()])
+    for left, right, _ in reversed(day):
+        if left < start <= right:
+            start = left
+    for left, right, _ in day:
+        if left <= end < right:
+            end = right
+    return start, end
+
+
 def parse(data, intraday):
     meta = data["meta"]
     if meta["exchangeTimezoneName"] != ET.key:
@@ -114,7 +127,7 @@ def parse(data, intraday):
 
 def bounds(page, stamp, ms):
     if ms == FOUR:
-        start, end, _ = segment_at(page["periods"], stamp)
+        start, end = session_at(page["periods"], stamp)
         left = start + (stamp - start) // 14400 * 14400
         return left, min(left + 14400, end)
     day = datetime.fromtimestamp(stamp, ET).replace(hour=0, minute=0, second=0, microsecond=0)
