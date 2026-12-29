@@ -3347,7 +3347,7 @@ TEST_F(SettingsPresentation, SectionsExposeTheFeatureAndKeepKeyboardAndCompactNa
 }
 
 TEST_F(SettingsPresentation, DirectCandleSettingsFitBothWickButtonsOnFirstGrab) {
-    for (const auto size : {QSize(702, 720), QSize(480, 450)}) {
+    for (const auto size : {QSize(702, 720), QSize(600, 720), QSize(480, 450)}) {
         SCOPED_TRACE(::testing::Message() << size.width() << "x" << size.height());
         HeatmapSettingsDialog dialog(&model, nullptr);
         dialog.resize(size);
@@ -3355,12 +3355,19 @@ TEST_F(SettingsPresentation, DirectCandleSettingsFitBothWickButtonsOnFirstGrab) 
         // A direct settings:Candles capture selects and grabs in the same event.
         ASSERT_TRUE(dialog.selectSection("Candles"));
         ASSERT_FALSE(dialog.grab().isNull());
+        EXPECT_EQ(dialog.size(), size);
+        // A field in the next group catches a late change to the height of the first group.
+        auto *wickWidth = child<QSpinBox>(dialog, "candleWickWidth");
+        ASSERT_TRUE(wickWidth);
+        const auto origin = wickWidth->mapTo(&dialog, QPoint{});
         for (const auto *name : {"candleWickColor", "candleWickAuto"}) {
             SCOPED_TRACE(name);
             auto *button = child<QPushButton>(dialog, name);
             ASSERT_TRUE(button && button->isVisible());
             expectCaptionFits(button);
         }
+        QCoreApplication::processEvents();
+        EXPECT_EQ(wickWidth->mapTo(&dialog, QPoint{}), origin);
     }
 }
 
