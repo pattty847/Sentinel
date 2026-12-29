@@ -6406,6 +6406,22 @@ TEST(UgrCandleCpu, ConnectedVolumeSharesTimeEdgesButPreservesMissingAndShortSess
         EXPECT_LT(v[8].x, v[12].x);
     }
 }
+TEST(UgrCandleCpu, JoinedVolumeKeepsTheSharedBoundaryExactForAPartiallyVisibleBar) {
+    VolumeCpuScene scene(1000, 1.5, 31);
+    ASSERT_TRUE(scene.volume.setProperty("volumeConnected", true));
+    auto& f = scene.provider.frame;
+    // Leave two device pixels of the first column at the left of the plot.
+    f.raster.free = true;
+    f.raster.leftF += 29;
+    f.mapping = chart_raster::toMapping(f.raster);
+    scene.update();
+    ASSERT_GE(scene.geometry()->vertexCount(), 12);
+    const auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
+    ASSERT_LT(v[0].x, 0.f);
+    EXPECT_FLOAT_EQ(v[6].x, 2.f / 1.5f);
+    EXPECT_EQ(v[2].x, v[6].x);
+}
+
 TEST(UgrCandleCpu, InsetVolumeEdgesLeaveTheBarBoundsAndSmallMarksIntact) {
     for (const double dpr : {1., 1.5, 2.}) {
         VolumeCpuScene scene(1000, dpr, 40);

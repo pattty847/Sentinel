@@ -140,7 +140,9 @@ void VolumeBarLayer::rebuildGeometry(const ChartFrame& frame, PaneValueAxis* axi
         const auto& bar = data.bars[size_t(i)];
         const auto x = column(bar, f, style, key_.snap);
         const double h = std::min(1., bar.volume / ceiling) * height * style.bandPercent / 100.0;
-        const auto lo = std::min(x.lo, float(rightEdge)), hi = std::min(x.hi, float(rightEdge));
+        // QRectF reconstructs the right edge from left + width. Subtract in
+        // double so a partly offscreen bar still meets its neighbour exactly.
+        const double lo = std::min(x.lo, float(rightEdge)), hi = std::min(x.hi, float(rightEdge));
         const QRectF rect(lo, bottom - h, hi - lo, h);
         quad(out, rect, bar.up ? style.up : style.down, style.opacity);
         if (wide) border.draw(edge, rect, x.hi > rightEdge, bar.volume > ceiling);
