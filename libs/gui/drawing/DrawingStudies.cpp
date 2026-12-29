@@ -154,20 +154,32 @@ StudyResult calculateStudy(const Drawing& d,const Series* s,int64_t tf,double ri
     // frame clock. A later bucket can never be an eligible live anchor.
     const auto cutoff=profile ? now : closed+tf;
     if (!(a>=0 && z>=0 && a<cutoff && z<cutoff)) return fail("Invalid or future anchor");
-    const auto from=int64_t(std::min(a,z))/tf*tf;
+    auto from=int64_t(std::min(a,z))/tf*tf;
     if (profile && std::max(a,z)>=closed) return fail("Range includes open bucket");
     const auto window=vwapWindow(right,now,tf);
     const auto end=profile ? int64_t(std::max(a,z))/tf*tf+tf : window.through;
     out.through=end;
     if (end<from || (end==from && !window.preview)) return fail("No visible buckets");
+    VwapTotals totals;
+    if (!profile && tf>=60000 && s && s->vwapPrefixes.contains(from)) {
+        using State=sentinel::flow::VwapPrefix::State;
+        const auto& prefix=s->vwapPrefixes.at(from);
+        if (prefix.state==State::Limited) return fail("Range exceeds study limit");
+        if (prefix.state!=State::Complete || prefix.throughMs<=from || prefix.throughMs>end ||
+            prefix.throughMs%tf || !std::isfinite(prefix.base) || !std::isfinite(prefix.quote) ||
+            prefix.base<0 || prefix.quote<0 || (!prefix.base && prefix.quote))
+            return fail("Incomplete flow coverage beyond detail limit");
+        totals={prefix.base,prefix.quote};
+        from=prefix.throughMs;
+    }
     const auto count=size_t((end-from)/tf);
+    if (!profile && tf>=60000 && !s) return fail("Flow unavailable");
     if (count>FlowSeriesBuffer::kMaxBuckets) return fail("Range exceeds study limit");
     if (!budget.buckets || count>budget.buckets) return fail("Chart study budget reached");
     if (!s || s->coverage.empty()) return fail(profile ? "Footprint rows needed" : "Flow unavailable");
     budget.buckets-=count;
     const bool extend=!profile && window.to>end && count<FlowSeriesBuffer::kMaxBuckets && budget.buckets;
     if (!profile) out.curve.reserve(count+size_t(extend && window.preview));
-    VwapTotals totals;
     bool waitingForClose=false;
     ProfileRows rows;
     for (auto t=from;t<end;t+=tf) {

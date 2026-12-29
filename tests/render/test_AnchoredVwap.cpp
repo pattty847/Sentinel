@@ -12,6 +12,7 @@
 #include "protocol/SentinelStreamClientParseHelpers.hpp"
 #include <QCoreApplication>
 #include <QTest>
+#include <algorithm>
 #include <future>
 #include <iostream>
 #include <set>
@@ -42,6 +43,41 @@ Json wireBar(quint64 id,const f::FlowBar& b,int revision,bool closed,bool comple
             {"complete",complete},{"closed",closed},{"source","live"},{"price_scale",b.priceScale},
             {"row_tick_units",1},{"encoding","FLB1/base64"},
             {"bar",QByteArray(reinterpret_cast<const char*>(data.data()),data.size()).toBase64().toStdString()}};
+}
+
+constexpr int64_t D=24*H, origin=946684800000LL, latest=origin+736*D+6*H;
+constexpr int64_t old=origin+12*H+32*M+123, later=origin+14*H+54*M+321;
+// Artificial prints straddle both anchors. Every 16:00 UTC hour is
+// observed quiet. Whole days vary in price, volume and native scales.
+constexpr std::pair<int64_t,int> weights[]={
+    {origin+12*H+31*M,20000}, {origin+12*H+32*M,30000}, {origin+14*H+53*M,40000}
+};
+std::pair<double,double> directTotals(int64_t from,int64_t to) {
+    int64_t base=0,quote=0;
+    for (auto t=from;t<to;t+=M) {
+        if (t%D/H==16) continue;
+        const auto day=(t-origin)/D;
+        auto volume=day%7+1;
+        for (const auto& [at,extra]:weights) if (at==t) volume+=extra;
+        base+=volume;
+        quote+=volume*(84+day%37);
+    }
+    return {double(base),double(quote)};
+}
+std::vector<f::FlowBar> syntheticBars(int64_t start,int64_t step) {
+    std::vector<f::FlowBar> bars;
+    for (auto t=start;t<start+heatmap::chunkSpanMs(step);t+=step) {
+        if (step!=D && t%D/H==16) continue;
+        const auto day=(t-origin)/D;
+        const auto price=int(84+day%37), scale=day%2 ? 100 : 10;
+        auto volume=(step==D ? 23*60 : step/M)*(day%7+1);
+        for (const auto& [at,extra]:weights) if (t<=at && at<t+step) volume+=extra;
+        auto b=trade(t,price,int(volume*scale),step);
+        b.baseScale=scale; b.quoteScale=day%3 ? 1 : 1000;
+        b.quoteVolume=volume*price*b.quoteScale;
+        bars.push_back(std::move(b));
+    }
+    return bars;
 }
 }
 
@@ -215,6 +251,58 @@ struct FlowDataSourceTest : testing::Test {
         client().handleMessage(msg.dump());
         decodeBarrier();
         if (reconcile) feed.reconcile();
+    }
+    void historyScreen(int64_t tf,int64_t right,int bars=8) {
+        env.tf=view.session().timeframeMs=tf;
+        view.viewPtr()->setViewport(right-bars*tf,right,80,135);
+        box.camera=chart_raster::toMapping(view.camera().rasterCameraNow());
+        ASSERT_TRUE(box.camera.valid);
+        const auto [from,to]=port.flowViewWindow();
+        source.subscribeFlowLive(symbol,tf);
+        source.setFlowViewport(symbol,tf,from,to,latest-6*H,true);
+        feed.reconcile(); settle();
+    }
+    void advertiseHistory() {
+        recording::FlowChunkStore::Snapshot a;
+        a.epoch=1; a.liveFromMs=latest;
+        a.levels[0]={{origin,latest}};
+        a.levels[1]={{origin,latest-6*H}};
+        a.levels[2]={{origin,latest-6*H}};
+        emit client().chunkAvailabilityReceived(w::parseAvailability(
+            protocol::flowchunks::availability("coinbase:BTC-USD",a)));
+        settle();
+        ASSERT_NE(subscription(),0u);
+    }
+    void fillHistory(std::vector<w::Key>& requests) {
+        for (int round=0;round<96;++round) {
+            settle();
+            client().m_ioc.restart(); client().m_ioc.poll();
+            auto writes=std::exchange(client().m_writeQueue,{});
+            if (writes.empty()) break;
+            for (const auto& data:writes) {
+                const auto msg=Json::parse(data);
+                if (msg.at("type")!="chunk_request") continue;
+                const auto step=msg.at("level_ms").get<int64_t>();
+                const bool rows=msg.at("channel")=="flow.rows";
+                ASSERT_TRUE(step==M || step==H || step==D);
+                for (int64_t start:msg.at("starts")) {
+                    ASSERT_GE(start,origin); ASSERT_LT(start,latest);
+                    if (rows) ASSERT_GE(start,latest-D);
+                    w::Frame frame;
+                    frame.key={"coinbase:BTC-USD",msg.at("channel").get<std::string>(),step,rows?1u:0u,start};
+                    requests.push_back(frame.key);
+                    frame.epoch=1;
+                    frame.endMs=frame.committedThroughMs=start+heatmap::chunkSpanMs(step);
+                    frame.payload=f::chunks::encode(f::chunks::fromBars(syntheticBars(start,step),step,start,
+                        uint32_t(heatmap::chunkSpanMs(step)/step)),!rows);
+                    frame.contentHash=w::contentHash(frame);
+                    client().handleBinaryMessage(std::make_shared<std::vector<uint8_t>>(
+                        heatmap::encodeChunkEnvelope(msg.at("req").get<quint64>(),w::encode(frame))));
+                }
+            }
+            decodeBarrier();
+        }
+        feed.reconcile();
     }
     const chart::StudyResult* result() {
         return box.study(box.active->front());
@@ -714,4 +802,110 @@ TEST_F(FlowDataSourceTest, FullHistoryHasPriorityAtThePerDrawingAndPublicationCa
     EXPECT_TRUE(live.provisional);
     EXPECT_EQ(budget.buckets,0u);
     EXPECT_TRUE(run(edge).message.contains("budget"));
+}
+
+TEST_F(FlowDataSourceTest, TwoYearsOfSummariesSeedTwoZoomedLinesAndKeepLiveCorrectionsIndependentOfCvd) {
+    for (const auto tf : {M,15*M}) {
+        SCOPED_TRACE(tf);
+        box.now=latest+12000;
+        historyScreen(tf,latest+2*tf);
+        advertiseHistory();
+        std::vector<w::Key> requests;
+        fillHistory(requests);
+        const auto* original=source.flowBuffer(true).series(tf);
+        ASSERT_TRUE(original);
+        const auto cvd=original->prefixDelta;
+        const auto through=original->prefixThroughMs;
+        ASSERT_GT(cvd,0);
+        requests.clear();
+        anchor(old);
+        auto other=box.book->marks.front();
+        other.id=2; other.a.setX(later);
+        box.book->marks.push_back(other);
+        feed.reconcile();
+        fillHistory(requests);
+        EXPECT_LT(requests.size(),64u);
+        if (tf==M) EXPECT_GE(requests.size(),46u);
+        for (const auto& key:requests) EXPECT_EQ(key.channel,"flow.summary");
+        ASSERT_TRUE(source.vwapBuffer());
+        const auto* series=source.vwapBuffer()->series(tf);
+        ASSERT_TRUE(series);
+        EXPECT_LE(series->coverage.size(),10u);
+        for (const auto& [t,b]:series->bars) EXPECT_TRUE(b.bar.rows.empty());
+        const auto* after=source.flowBuffer(true).series(tf);
+        ASSERT_TRUE(after);
+        EXPECT_EQ(after->anchorMs,latest-6*H);
+        EXPECT_EQ(after->prefixThroughMs,through);
+        EXPECT_DOUBLE_EQ(after->prefixDelta,cvd);
+        for (const auto& d:box.book->marks) {
+            const auto* line=box.study(d);
+            ASSERT_TRUE(line);
+            ASSERT_FALSE(line->curve.empty()) << line->message.toStdString();
+            EXPECT_LT(line->curve.front().x(),box.camera.viewStartMs);
+            EXPECT_DOUBLE_EQ(line->curve.back().x(),latest-.5*tf);
+            for (const auto point:{line->curve.front(),line->curve.back()}) {
+                const auto [base,quote]=directTotals(int64_t(d.a.x())/tf*tf,int64_t(point.x()+.5*tf));
+                EXPECT_NEAR(point.y(),quote/base,1e-11);
+            }
+        }
+        const auto beforePan=result()->curve;
+        historyScreen(tf,latest-3*tf); fillHistory(requests);
+        ASSERT_TRUE(result()); ASSERT_FALSE(result()->curve.empty());
+        const auto pan=result()->curve.back();
+        const auto common=std::find_if(beforePan.begin(),beforePan.end(),[&](auto p){return p.x()==pan.x();});
+        ASSERT_NE(common,beforePan.end());
+        EXPECT_NEAR(common->y(),pan.y(),1e-11);
+        historyScreen(tf,latest+2*tf); fillHistory(requests);
+        requests.clear();
+        const auto [base,quote]=directTotals(old/tf*tf,latest);
+        send(wireBar(subscription(),trade(latest,123,125,tf),1,false));
+        ASSERT_TRUE(result()); ASSERT_TRUE(result()->provisional);
+        EXPECT_NEAR(result()->curve.back().y(),(quote+123*125)/(base+125),1e-11);
+        send(wireBar(subscription(),trade(latest,116,750,tf),2,false));
+        ASSERT_TRUE(result()); ASSERT_TRUE(result()->provisional);
+        EXPECT_NEAR(result()->curve.back().y(),(quote+116*750)/(base+750),1e-11);
+        box.now+=tf;
+        feed.reconcile();
+        send(wireBar(subscription(),trade(latest,112,750,tf),3,true));
+        fillHistory(requests);
+        EXPECT_TRUE(requests.empty());
+        ASSERT_TRUE(result()); ASSERT_FALSE(result()->curve.empty());
+        EXPECT_FALSE(result()->provisional);
+        EXPECT_DOUBLE_EQ(result()->curve.back().x(),latest+.5*tf);
+        EXPECT_NEAR(result()->curve.back().y(),(quote+112*750)/(base+750),1e-11);
+        box.book->marks.clear(); feed.reconcile(); settle();
+        EXPECT_EQ(requestedWindow().second,0);
+        EXPECT_TRUE(box.studies.empty());
+    }
+}
+
+TEST_F(FlowDataSourceTest, NarrowViewInsideUnsealedHourKeepsEarlierLiveMinutesAndTheExactLimitPreview) {
+    box.now=latest+50*M+10000;
+    historyScreen(M,latest+52*M);
+    advertiseHistory();
+    for (int minute=0;minute<50;++minute) {
+        const auto bar=trade(latest+minute*M,104,10);
+        flow().onFlowBarsReceived(std::make_shared<Client::FlowBatch>(
+            protocol::clientparse::parseFlowLive(wireBar(subscription(),bar,1,true))));
+    }
+    anchor(old);
+    std::vector<w::Key> requests;
+    fillHistory(requests);
+    const auto now=latest+50*M;
+    send(wireBar(subscription(),trade(now,126,100),1,false));
+    const auto check=[&](int64_t start,int correction) {
+        const auto [base,quote]=directTotals(start/M*M,latest);
+        ASSERT_TRUE(result()); ASSERT_FALSE(result()->curve.empty()) << result()->message.toStdString();
+        EXPECT_TRUE(result()->provisional);
+        EXPECT_DOUBLE_EQ(result()->curve.back().x(),now+M*.5);
+        EXPECT_NEAR(result()->curve.back().y(),(quote+500*104+100*126+correction)/(base+600),1e-11);
+    };
+    check(old,0);
+    // Offscreen, but inside this hour and therefore present only in replay.
+    send(wireBar(subscription(),trade(latest+M,119,10),2,true));
+    check(old,150);
+    const auto atCap=now-int64_t(FlowSeriesBuffer::kMaxBuckets)*M;
+    anchor(atCap);
+    fillHistory(requests);
+    check(atCap,150);
 }

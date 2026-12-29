@@ -846,11 +846,17 @@ CVD/footer. The GUI's `FlowSeriesBuffer` retains the drawn range plus one screen
 pages or its own padding cache. The fetcher's padded immutable bodies survive pans and symbol/timeframe switches.
 
 For minute and higher intervals, anchored VWAP adds one unpadded
-`flow.summary` interest while drawings need it.
-If the ordinary summary misses part of that range, the worker composes a bounded
-study view from the same chunk cache and live owner, also capped at 8,194 buckets.
-The study never expands `flow.rows` or changes the CVD prefix. One-second charts
-use the existing FHE1 replay, subject to its shared size and retention limits.
+`flow.summary` interest while drawings need it. The worker reuses the ordinary
+summary for short lines when it covers the request. Longer lines share up
+to 2,048 summary keys including the detailed view of at most 8,194 buckets.
+This demand pins only summaries, even when footprint rows are warm. Before
+the detailed view the planner uses disjoint whole UTC days, hours and minute
+edges, falling back to finer sealed levels within the key limit. Each slot
+requires complete coverage and a visible summary confirmed under the current
+epoch. The worker reuses scaled base and quote totals across live updates
+until the request, availability or cache generation changes. The study never
+expands `flow.rows` or changes the CVD prefix. One-second charts use the
+existing FHE1 replay, subject to its shared size and retention limits.
 
 `cvdHistoryAnchor` is the day, week or market profile session open (in the chart zone) for the earliest visible bucket;
 visible-reset mode supplies no earlier anchor. A separate summary want covers anchor-to-view without padding. Composition caches and extends a running scalar prefix, invalidated by cache changes or relevant live changes, and folds

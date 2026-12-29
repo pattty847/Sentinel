@@ -78,10 +78,11 @@ void FlowChunkFetcher::replan(bool countCacheHits) {
     std::set<Key> wanted;
     for (const auto& [chart, view] : charts_) {
         const auto a = availability_.find(view.instrument); if (a == availability_.end()) continue;
-        const auto heldKey = [this, &a](Key key) {
+        const auto heldKey = [this, &a, &view](Key key) {
             // Only current rows substitute for summary demand. A stale or hidden
             // rows entry must not force the smaller summary to revalidate rows.
-            if (key.channel == "flow.summary") {
+            // Historical VWAP keeps the small summaries themselves pinned.
+            if (key.channel == "flow.summary" && view.vwapAnchors.empty()) {
                 auto rows = key; rows.channel = "flow.rows"; rows.priceStep = 1;
                 if (current(rows) && !unavailable_.contains(rows) && a->second.contains(rows)) return rows;
             }

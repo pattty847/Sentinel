@@ -8,10 +8,52 @@ namespace sentinel::flow {
 namespace {
 using Status = chunks::Status;
 struct Parts {
-    int64_t covered = 0;
+    int64_t covered = 0, missingSealed = 0;
     bool partial = false, recorded = false, unrecorded = false;
     std::vector<FlowBar> bars;
 };
+// A confirmed not_modified can leave the immutable body's original epoch
+// intact. Trust the entry's confirmation, never stale reads or row aliases.
+FlowChunkCache::Body verifiedSummary(FlowChunkCache& cache, const protocol::chunks::Key& key,
+                                     const protocol::chunks::Availability& a) {
+    const auto held = cache.inspect(key);
+    if (!held || held->hidden || held->stale || held->epoch != a.epoch(key) ||
+        held->body->key != key || !a.contains(key)) return {};
+    return held->body;
+}
+
+struct Sum {
+    double value = 0, correction = 0;
+    void add(double volume) {
+        const auto increment = volume - correction;
+        const auto next = value + increment;
+        correction = (next - value) - increment;
+        value = next;
+    }
+};
+
+bool accumulateSlice(const chunks::FlowChunk& c, const VwapSlice& slice, Sum& base, Sum& quote) {
+    const auto first = (slice.fromMs - c.key.startMs) / c.key.levelMs;
+    const auto last = (slice.toMs - c.key.startMs) / c.key.levelMs;
+    if (first < 0 || last > c.slotCount || last <= first) return false;
+    // The decoder guarantees sorted, contiguous coverage. An absent bar
+    // contributes zero only if its own slot is explicitly complete.
+    auto covered = first;
+    for (const auto& run : c.coverage) {
+        if (run.toSlot <= first || run.fromSlot >= last) continue;
+        if (run.fromSlot > covered || run.status != Status::Complete) return false;
+        covered = run.toSlot;
+    }
+    if (covered < last) return false;
+    auto bar = std::lower_bound(c.slot.begin(), c.slot.end(), first);
+    for (; bar != c.slot.end() && *bar < last; ++bar) {
+        const auto i = size_t(bar - c.slot.begin());
+        const auto& grid = c.grids[c.grid.empty() ? 0 : c.grid[i]];
+        base.add(double(c.baseVol[i]) / grid.baseScale);
+        quote.add(double(c.quoteVol[i]) / grid.quoteScale);
+    }
+    return true;
+}
 Status coverage(const chunks::FlowChunk& chunk, int slot) {
     for (const auto& run : chunk.coverage)
         if (slot >= run.fromSlot && slot < run.toSlot) return run.status;
@@ -84,7 +126,51 @@ FlowChunkWant paddedFlowView(FlowChunkWant want) {
     want.fromMs = std::max(want.fromMs, want.toMs - int64_t(heatmap::kMaxChartSurfaceBars) * tf);
     return want;
 }
-void FlowChunkView::resetLive() { live_.clear(); prefix_ = {}; }
+void FlowChunkView::resetLive() { live_.clear(); prefix_ = {}; clearVwap(); }
+
+void FlowChunkView::prepareVwap(FlowChunkCache& cache, const FlowChunkWant& want,
+                                const protocol::chunks::Availability& availability) {
+    const auto channel = availability.channels.find(want.channel);
+    if (channel == availability.channels.end() || availability.instrument != want.instrument || !validWant(want)) {
+        clearVwap();
+        return;
+    }
+    const auto generation = cache.generation();
+    if (vwap_ && vwap_->generation == generation && vwap_->want == want &&
+        vwap_->availability == channel->second) return;
+    auto& state = vwap_.emplace();
+    state.want = want;
+    state.generation = generation;
+    state.availability = channel->second;
+    auto plan = planVwapHistory(want, availability);
+    state.detail = std::move(plan.detail);
+    for (const auto anchor : want.vwapAnchors) {
+        auto& prefix = state.prefixes[anchor];
+        if (anchor <= plan.limitedThroughMs) prefix.state = VwapPrefix::State::Limited;
+    }
+    auto slice = plan.slices.begin();
+    auto end = want.fromMs;
+    Sum base, quote;
+    for (auto it = want.vwapAnchors.rbegin(); it != want.vwapAnchors.rend(); ++it) {
+        if (*it <= plan.limitedThroughMs) break;
+        const auto previous = end;
+        while (end > *it) {
+            if (slice == plan.slices.end() || slice->toMs != end || slice->fromMs < *it) return;
+            const auto body = verifiedSummary(cache, slice->key, availability);
+            if (!body || !accumulateSlice(*body, *slice, base, quote)) return;
+            end = slice->fromMs;
+            ++slice;
+        }
+        // Replay minutes may have moved out of the detailed window as
+        // their hour sealed. A later fence must not revive those previews.
+        auto live = live_.lower_bound(end);
+        while (live != live_.end() && live->first < previous) {
+            retired_[live->first] = live->first + want.timeframeMs;
+            live = live_.erase(live);
+        }
+        state.prefixes[*it] = {VwapPrefix::State::Complete, want.fromMs, base.value, quote.value};
+    }
+}
 void FlowChunkView::retention(int64_t from) {
     if (from > liveFromMs_ && prefix_.through > liveFromMs_) prefix_ = {};
     liveFromMs_ = std::max(liveFromMs_, from);
@@ -132,10 +218,29 @@ FlowViewSnapshot FlowChunkView::compose(FlowChunkCache& cache, const FlowChunkWa
     if (reuse) scanFrom = prefix_.through;
     auto scan = want; scan.fromMs = scanFrom; scan.toMs = to;
     std::map<int64_t, Parts> parts;
-    for (const auto& item : planFlowChunks(scan, availability, flowChunkEstimate, 0,
-             [&](const auto& key) { return bool(cache.read(key)); })) {
-        if (auto body = cache.read(item.key)) collect(parts, *body, tf,
-            std::max(scanFrom, unrecorded.value_or(scanFrom)), to, want.channel == "flow.rows");
+    const auto recordedFrom = std::max(scanFrom, unrecorded.value_or(scanFrom));
+    if (!want.vwapAnchors.empty()) {
+        prepareVwap(cache, want, availability);
+        if (vwap_) {
+            out.vwapPrefixes = vwap_->prefixes;
+            for (const auto& item : vwap_->detail) {
+                if (const auto body = verifiedSummary(cache, item.key, availability)) {
+                    collect(parts, *body, tf, recordedFrom, to, false);
+                } else {
+                    // A stale or outstanding sealed key cannot be replaced by
+                    // an earlier live value. Mixed unsealed buckets stay live.
+                    const auto lo = std::max(recordedFrom, item.key.startMs);
+                    const auto hi = std::min(to, item.key.startMs + heatmap::chunkSpanMs(item.key.levelMs));
+                    for (auto t = lo / tf * tf; t < hi; t += tf)
+                        parts[t].missingSealed += std::min(hi, t + tf) - std::max(t, lo);
+                }
+            }
+        }
+    } else {
+        for (const auto& item : planFlowChunks(scan, availability, flowChunkEstimate, 0,
+                 [&](const auto& key) { return bool(cache.read(key)); })) {
+            if (auto body = cache.read(item.key)) collect(parts, *body, tf, recordedFrom, to, want.channel == "flow.rows");
+        }
     }
     // Only the verified prefix supplies negative coverage. An absent sealed
     // hour after it remains Building, including newest-first recovery holes.
@@ -158,7 +263,8 @@ FlowViewSnapshot FlowChunkView::compose(FlowChunkCache& cache, const FlowChunkWa
             }
             live_.erase(time);
             if (time + tf > liveFromMs_) retired_[time] = time + tf;
-        } else if (const auto live = live_.find(time); live != live_.end() && !retired_.contains(time)) {
+        } else if (const auto live = live_.find(time); live != live_.end() && !retired_.contains(time) &&
+                   (want.vwapAnchors.empty() || p == parts.end() || p->second.covered + p->second.missingSealed < tf)) {
             bucket = live->second;
         }
         if (time < from) {

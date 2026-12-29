@@ -79,7 +79,8 @@ FlowSeriesBuffer::MemoryApprox FlowSeriesBuffer::approxMemory() const {
         out.bars += s.bars.size();
         out.coverageRanges += s.coverage.size();
         out.nodeBytes += s.bars.size() * (sizeof(decltype(s.bars)::value_type) + node) +
-            s.coverage.size() * (sizeof(decltype(s.coverage)::value_type) + node);
+            s.coverage.size() * (sizeof(decltype(s.coverage)::value_type) + node) +
+            s.vwapPrefixes.size() * (sizeof(decltype(s.vwapPrefixes)::value_type) + node);
         for (const auto& [start, record] : s.bars) {
             out.rows += record.bar.rows.size();
             out.rowBytes += record.bar.rows.capacity() * sizeof(sentinel::flow::Row);
@@ -99,6 +100,7 @@ void FlowSeriesBuffer::replace(const QString& symbol, int64_t tf, sentinel::flow
     auto& s = m_series[tf];
     s.anchorMs = snapshot.anchorMs; s.prefixThroughMs = snapshot.prefixThroughMs;
     s.loadedFromMs = snapshot.loadedFromMs; s.prefixDelta = snapshot.prefixDelta;
+    s.vwapPrefixes = std::move(snapshot.vwapPrefixes);
     for (auto& [time, bucket] : snapshot.buckets) {
         using S = sentinel::flow::chunks::Status;
         const auto status = bucket.status == S::Complete ? Status::Complete :

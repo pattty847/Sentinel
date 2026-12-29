@@ -2,6 +2,7 @@
 #include "drawing/DrawingStudies.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "datasources/RemoteGridDataSource.hpp"
+#include <set>
 
 namespace chart {
 DrawingStudyFeed::DrawingStudyFeed(QObject* parent,DrawingMailbox& box,ChartViewController& view,
@@ -83,19 +84,35 @@ const FlowSeriesBuffer::Series* DrawingStudyFeed::summary(const QString& symbol,
     if (!window.to) { releaseWindow(); return nullptr; }
     auto from=window.to;
     const auto limit=int64_t(FlowSeriesBuffer::kMaxBuckets)*tf;
+    // The immediately preceding midpoint is needed to clip the first
+    // visible segment, including when the viewport begins inside a bar.
+    const auto left=box_.camera.viewStartMs;
+    auto detailFrom=window.to;
+    if (tf>=60000 && std::isfinite(left) && left>=0 && left<window.to) {
+        const auto bucket=int64_t(std::min(left,double(window.through)))/tf*tf;
+        detailFrom=std::max<int64_t>(0,bucket+(bucket+tf*.5<left ? 0 : -tf));
+    }
+    std::set<int64_t> anchors;
     auto include=[&](const Drawing& d) {
         if (d.tool!=DrawingTool::Vwap || !(d.a.x()>=0 && d.a.x()<window.to)) return;
         const auto start=int64_t(d.a.x())/tf*tf;
         if (start==window.through && !window.preview) return;
-        if (window.through-start<=limit) from=std::min(from,start);
+        if (window.to-start>limit && detailFrom<window.to && window.through-detailFrom<=limit &&
+            start<detailFrom) {
+            anchors.insert(start);
+            if (anchors.size()>sentinel::flow::kMaxVwapAnchors) anchors.erase(anchors.begin());
+        } else if (window.through-start<=limit) from=std::min(from,start);
     };
     for (const auto& d:*box_.active)
         if (!box_.draft || d.id!=box_.draft->id) include(d);
     if (box_.draft && !box_.dragging()) include(*box_.draft);
+    if (!anchors.empty() && from==window.to) from=detailFrom;
     if (from<window.to) {
         demandSymbol_=symbol;
         demandTf_=tf;
-        remote->setVwapWindow(symbol,tf,from,from+std::min(limit,window.to-from));
+        const auto begin=anchors.empty() ? from : std::min(from,detailFrom);
+        remote->setVwapWindow(symbol,tf,from,begin+std::min(limit,window.to-begin),
+                              begin,{anchors.begin(),anchors.end()});
     } else releaseWindow();
     const auto* buffer=remote->vwapBuffer();
     return buffer && buffer->symbol()==symbol ? buffer->series(tf) : nullptr;
