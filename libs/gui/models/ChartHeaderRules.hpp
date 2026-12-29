@@ -21,6 +21,7 @@ struct TickSelectorState {
     QString indicator;                 // veiled availability (empty: none)
     sentinel::PriceDisplayUnit unit;   // the symbol's display unit (PEPE: x1M)
     bool shownBuildable = false;       // a saved tick hidden by the menu can still draw
+    bool suggested = false;            // reference preset, no explicit choice for this symbol/timeframe
     bool operator==(const TickSelectorState &) const = default;
     // The tick the selector shows: the locked preset.
     int64_t shownUnits() const { return manualUnits; }

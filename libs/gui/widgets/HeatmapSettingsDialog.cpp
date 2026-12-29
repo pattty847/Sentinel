@@ -1138,9 +1138,10 @@ QWidget *HeatmapSettingsDialog::buildTickTab() {
     auto *form = new QFormLayout(page);
     m_manualTick = new QComboBox(page);
     m_manualTick->setObjectName("manualTick");
-    form->addRow("Tick preset", m_manualTick);
-    addHelp(form, "The tick is remembered per symbol and timeframe. A fresh selection starts at the symbol's "
-                  "reference tick, snapped to an offered preset. Columns that cannot build the tick are veiled.", page, "Saved for this symbol and timeframe");
+    form->addRow("Heatmap tick", m_manualTick);
+    addHelp(form, "The first suggestion is near 0.01% of the reference price. Picking a preset saves it for this symbol and timeframe. "
+                  "At very wide zoom the heatmap can draw a coarser grid. Unsupported columns are dimmed. "
+                  "Footprint rows adapt separately unless locked.", page, "Choose a preset to keep it across zooms");
     describe(form, m_manualTick, "Presets some loaded data can build. Picking one remembers it for this symbol and timeframe.");
     // activated: an explicit user choice, including the preset already shown.
     connect(m_manualTick, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
@@ -1287,10 +1288,17 @@ void HeatmapSettingsDialog::setTickSelectorState(const chartheader::TickSelector
     m_manualTick->setEnabled(!state.offeredUnits.empty());
     // With no presets the reason is live state and stays when tooltips are quiet.
     const QString none = QStringLiteral("No loaded data offers presets yet (the GPU renderer loads them).");
-    const QString tip = state.offeredUnits.empty() ? none : QStringLiteral("Presets some loaded data can build. Picking one locks Manual.");
+    const QString tip = state.offeredUnits.empty() ? none : QStringLiteral("Choose a heatmap tick for this symbol and timeframe. Presets depend on the loaded data.");
     const QString quiet = state.offeredUnits.empty() ? none : QString();
     auto *form = qobject_cast<QFormLayout *>(m_manualTick->parentWidget()->layout());
-    if (form) describe(form, m_manualTick, tip, quiet);
+    if (form) {
+        auto *label = qobject_cast<QLabel *>(form->labelForField(m_manualTick));
+        const QString title = !state.enabled || state.manualUnits <= 0 ? tr("Heatmap tick")
+                              : state.suggested ? tr("Suggested tick") : tr("Manual tick");
+        if (label) label->setText(title);
+        m_manualTick->setAccessibleName(title);
+        describe(form, m_manualTick, tip, quiet);
+    }
     else TooltipHelp::instance().setToolTip(m_manualTick, quiet, tip);
 }
 

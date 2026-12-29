@@ -507,6 +507,7 @@ TEST(HeatmapTickChoice, FreshSymbolAndTimeframeUseTheReferencePreset) {
             if (tf == 5 * minute) snapshot->resolution.columns.clear();
             layer.chooseTickForTest(snapshot, merged, view);
             EXPECT_EQ(layer.manualTickUnits(), expected) << symbol << " tf=" << tf;
+            EXPECT_TRUE(layer.tickSuggested());
             EXPECT_EQ(layer.tickUnits(), expected) << "draws at the reference preset at this zoom";
             const auto offered = layer.offeredTickUnits();
             EXPECT_NE(std::find(offered.begin(), offered.end(), expected), offered.end());
@@ -537,6 +538,7 @@ TEST(HeatmapTickChoice, RememberedManualTickWinsOverReferenceDefault) {
         layer.chooseTickForTest(snapshot, {}, {double(epoch), double(epoch + tf), 46'490, 46'510});
         EXPECT_EQ(layer.manualTickUnits(), expected);
         EXPECT_EQ(layer.tickUnits(), expected);
+        EXPECT_FALSE(layer.tickSuggested());
     }
 }
 

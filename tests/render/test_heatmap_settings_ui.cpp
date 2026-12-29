@@ -2279,7 +2279,7 @@ TEST(HeatmapSettingsDialogTest, QuietTooltipsDropFieldDescriptionsAndKeepTheDisa
     ticks.offeredUnits = {100, 500};
     ticks.drawnUnits = 100;
     dialog.setTickSelectorState(ticks);
-    EXPECT_EQ(manualTick->toolTip(), "Presets some loaded data can build. Picking one locks Manual.");
+    EXPECT_EQ(manualTick->toolTip(), "Choose a heatmap tick for this symbol and timeframe. Presets depend on the loaded data.");
     TooltipHelp::instance().setExplanatory(false);
     EXPECT_TRUE(gpuCap->toolTip().isEmpty());
     EXPECT_TRUE(labelOf(gpuCap)->toolTip().isEmpty());
@@ -2369,7 +2369,12 @@ TEST(HeatmapSettingsDialogTest, NoAvailabilityOffersNoPresets) {
     st.drawnUnits = 1000;
     st.manualUnits = 1000;
     st.offeredUnits = {1000, 2000, 5000};
+    st.suggested = true;
     dialog.setTickSelectorState(st);
+    EXPECT_EQ(preset->accessibleName(), "Suggested tick");
+    st.suggested = false;
+    dialog.setTickSelectorState(st);
+    EXPECT_EQ(preset->accessibleName(), "Manual tick");
     EXPECT_EQ(preset->count(), 3);
     EXPECT_TRUE(preset->isEnabled());
     EXPECT_EQ(preset->currentData().toLongLong(), 1000);

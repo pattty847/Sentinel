@@ -2228,7 +2228,14 @@ TEST(ChartHeader, QuietTickTooltipKeepsTheVeilAndLearningModeExplains) {
     const int before = changed.size();
     help.setExplanatory(true);
     EXPECT_GT(changed.size(), before) << "the strip re-reads the tooltip when the mode changes";
-    EXPECT_EQ(model.tickToolTip(), "$0.1\nLocked tick $0.1. Presets: what some loaded data can build.");
+    EXPECT_EQ(model.tickToolTip(), "$0.1\nManual tick for this symbol and timeframe. Presets depend on the loaded data.");
+    state.suggested = true;
+    model.setTickSelectorState(state);
+    EXPECT_TRUE(model.tickToolTip().contains("Suggested"));
+    EXPECT_EQ(headerMenuValue(model.tickMenu()->menuAction()), "Suggested $0.1");
+    state.suggested = false;
+    model.setTickSelectorState(state);
+    EXPECT_EQ(headerMenuValue(model.tickMenu()->menuAction()), "Manual $0.1");
     help.setExplanatory(false);
     state.indicator = "Drawn tick $0.1: columns are veiled";
     model.setTickSelectorState(state);
@@ -4544,7 +4551,7 @@ TEST(ChartHeader, DepthScaleUsesDrawnTickAndActualCellUnitsWithoutMovingSavedHan
     display.bid = QColor("#5AD5EF");
     display.ask = QColor("#FFAE78");
     header.setDepthScale(display);
-    EXPECT_EQ(header.liquidityStatus(), "0.1–50 ETH · Auto fit · Log · Tick $5");
+    EXPECT_EQ(header.liquidityStatus(), "0.1–50 ETH · Auto fit · Log · Drawn $5/row");
     EXPECT_EQ(header.tickButtonText(), "$2");
     EXPECT_EQ(header.liqText(), "0.05 – 25 ETH");
     EXPECT_EQ(header.bidTint(), display.bid);
@@ -4560,10 +4567,16 @@ TEST(ChartHeader, DepthScaleUsesDrawnTickAndActualCellUnitsWithoutMovingSavedHan
 
 TEST(FootprintKnobs, EffectiveIntervalExplainsRowModeAndUnavailableStates) {
     HeaderStripModel header;
+    HeaderStripModel::TickSelectorState tick;
+    tick.manualUnits = 200;
+    tick.drawnUnits = 500; // A hidden heatmap can retain its previous draw.
+    header.setTickSelectorState(tick);
     chart::FootprintGrouping rows;
     rows.step = {18, 1};
     header.setFootprintRows(rows, "18", {}, false);
     const auto status = [&] { return header.property("footprintStatus").toString(); };
+    EXPECT_TRUE(status().contains("Tick $2")) << status().toStdString();
+    EXPECT_FALSE(status().contains("Tick $5"));
     EXPECT_TRUE(status().contains("$18/row")) << status().toStdString();
     EXPECT_TRUE(status().contains("Adaptive"));
     EXPECT_TRUE(status().contains("2,500"));
@@ -4572,6 +4585,13 @@ TEST(FootprintKnobs, EffectiveIntervalExplainsRowModeAndUnavailableStates) {
     header.setFootprintRows(rows, "18", {}, false);
     EXPECT_TRUE(status().contains("Locked"));
     EXPECT_FALSE(status().contains("2,500"));
+    EXPECT_TRUE(status().contains("0.01 BTC")) << status().toStdString();
+    tick.manualUnits = 100;
+    header.setTickSelectorState(tick);
+    EXPECT_TRUE(status().contains("Tick $1"));
+    EXPECT_TRUE(status().contains("$18/row"));
+    header.setBaseAssetSymbol("ETH-USD");
+    EXPECT_TRUE(status().contains("0.01 ETH"));
     rows.fixed = false;
     rows.issue = chart::FootprintRowIssue::Mixed;
     header.setFootprintRows(rows, "18", "Different intervals", false);
@@ -4584,6 +4604,7 @@ TEST(FootprintKnobs, EffectiveIntervalExplainsRowModeAndUnavailableStates) {
     header.setFootprintRows(rows, {}, "Depth unavailable", false);
     EXPECT_TRUE(status().contains("Unavailable"));
     EXPECT_FALSE(status().contains("No trades"));
+    EXPECT_FALSE(status().contains("Dust"));
 }
 
 TEST(FootprintKnobs, RowFeedbackFitsTheStyledMenuAt400LogicalPixels) {

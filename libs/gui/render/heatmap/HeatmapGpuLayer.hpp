@@ -125,6 +125,7 @@ public:
     int64_t tfMs() const { return tfMs_; }
     const std::string &symbol() const { return symbol_; }
     bool manualTickLocked() const { return manualUnits_ > 0; }
+    bool tickSuggested() const { return manualUnits_ > 0 && !tickMemory_.get(symbol_, tfMs_); }
     int64_t manualTickUnits() const { return manualUnits_; }
     void resetManualTick();
     int64_t tickUnits() const { return tickUnits_; } // chosen for the last frame

@@ -3,6 +3,7 @@
 #include "config/GuiConfigStore.hpp"
 #include "datasources/EquityFeed.hpp"
 #include "chart/core/ExecutionAxis.hpp"
+#include "chart/core/ChartNumberFormat.hpp"
 #include "models/ChartInstrument.hpp"
 #include <QFutureWatcher>
 #include <QDir>
@@ -499,8 +500,9 @@ QString HeaderStripModel::presetText() const {
 
 QString HeaderStripModel::tickToolTip() const {
     if (!m_tick.enabled) return m_tick.disabledReason;
-    QString tip = QStringLiteral("Locked tick %1. Presets: what some loaded data can build.")
-                      .arg(chartheader::tickText(m_tick.manualUnits, m_tick.priceScale, m_tick.unit));
+    QString tip = m_tick.suggested
+        ? QStringLiteral("Suggested from the reference price. Select a preset to keep it for this symbol and timeframe.")
+        : QStringLiteral("Manual tick for this symbol and timeframe. Presets depend on the loaded data.");
     if (!m_tick.indicator.isEmpty()) tip += QStringLiteral("\n") + m_tick.indicator;
     // Quiet tooltips keep the live state (the veil indicator); the preset
     // explanation needs learning mode.
@@ -604,7 +606,9 @@ void HeaderStripModel::setFootprintRows(const chart::FootprintGrouping &rows, co
         if (!locked) tip = QStringLiteral("\nAdaptive rows currently span %1 each.").arg(step);
     }
     if (!reason.isEmpty()) tip += (locked ? QStringLiteral(". ") : QStringLiteral("\n")) + reason;
-    if (m_footprintRowsTip == tip && m_footprintRowsText == info) return;
+    const bool available = rows.issue == chart::FootprintRowIssue::None && !price.isEmpty();
+    if (m_footprintRowsTip == tip && m_footprintRowsText == info && m_footprintRowsAvailable == available) return;
+    m_footprintRowsAvailable = available;
     m_footprintRowsTip = tip;
     m_footprintRowsText = info;
     emit optionsChanged();
@@ -612,9 +616,14 @@ void HeaderStripModel::setFootprintRows(const chart::FootprintGrouping &rows, co
 
 QString HeaderStripModel::footprintStatus() const {
     if (m_footprintRowsText.isEmpty()) return {};
-    QString text = QStringLiteral("Footprint · ") + m_footprintRowsText;
-    if (m_footprintDust > 0)
-        text += QStringLiteral(" · Dust < %1 quote").arg(LiquidityRangeScale::amountText(m_footprintDust));
+    QString text = QStringLiteral("Footprint · ");
+    // The last heatmap draw can belong to an earlier tick when only Footprint is on.
+    if (m_tick.manualUnits > 0)
+        text += QStringLiteral("Tick %1 · ").arg(tickButtonText());
+    text += m_footprintRowsText;
+    if (!m_footprintRowsAvailable) return text;
+    text += QStringLiteral(" · Dust < %1 %2").arg(QString::number(chart::kFlowBaseFloor), m_baseAsset);
+    if (m_footprintDust > 0) text += QStringLiteral(" or < %1").arg(dustText(m_footprintDust));
     return text;
 }
 
@@ -633,8 +642,12 @@ QString HeaderStripModel::liquidityStatus() const {
     if (!showDepthScale()) return m_depthScale.notice;
     const auto level = [this](double base) { return LiquidityRangeScale::amountText(base * m_depthScale.factor); };
     auto text = QStringLiteral("%1–%2 %3 · %4 · Log").arg(level(m_range.low()), level(m_range.high()), m_baseAsset, rangeMode());
-    if (m_tick.drawnUnits > 0)
-        text += QStringLiteral(" · Tick ") + chartheader::tickText(m_tick.drawnUnits, m_tick.priceScale, m_tick.unit);
+    if (m_tick.drawnUnits > 0) {
+        const auto drawn = chartheader::tickText(m_tick.drawnUnits, m_tick.priceScale, m_tick.unit);
+        text += m_tick.manualUnits > 0 && m_tick.manualUnits != m_tick.drawnUnits
+                    ? QStringLiteral(" · Drawn %1/row").arg(drawn)
+                    : QStringLiteral(" · Tick ") + drawn;
+    }
     return text;
 }
 
@@ -1144,7 +1157,8 @@ void HeaderStripModel::shareGearEntries(QMenu *into, std::initializer_list<const
 void HeaderStripModel::refreshTickEntry() {
     if (!m_tickMenu) return;
     m_tickMenu->menuAction()->setEnabled(!m_equity && m_chartAttached && m_tick.enabled);
-    setHeaderMenuValue(m_tickMenu->menuAction(), m_tick.enabled && m_tick.shownUnits() > 0 ? tickButtonText() : QString());
+    const QString mode = m_tick.suggested ? QStringLiteral("Suggested ") : QStringLiteral("Manual ");
+    setHeaderMenuValue(m_tickMenu->menuAction(), m_tick.enabled && m_tick.shownUnits() > 0 ? mode + tickButtonText() : QString());
     m_tickMenu->menuAction()->setToolTip(
         !m_tick.enabled               ? m_tick.disabledReason
         : !m_tick.indicator.isEmpty() ? m_tick.indicator

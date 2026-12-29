@@ -22,6 +22,12 @@ struct ChartFrame {
     bool rasterChanged = false;
     bool ready = false;
     double linePrice = 0; // FrameInputs::linePrice
+
+    // Panning alone does not change the text fit. Compare both cell dimensions
+    // against the final camera so intermediate zoom frames do not replace it.
+    bool zoomTransition() const {
+        return context.raster.colPxF != rest.colPxF || context.raster.rowPxF != rest.rowPxF;
+    }
 };
 
 } // namespace chart

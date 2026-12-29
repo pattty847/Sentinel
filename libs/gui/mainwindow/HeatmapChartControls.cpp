@@ -818,6 +818,7 @@ chartheader::TickSelectorState HeatmapChartControls::tickSelectorState() const {
         return st;
     }
     st.drawnUnits = layer->tickUnits();
+    st.suggested = layer->tickSuggested();
     st.offeredUnits = layer->offeredTickUnits();
     st.shownBuildable = layer->manualTickBuildable();
     st.priceScale = layer->priceScale();

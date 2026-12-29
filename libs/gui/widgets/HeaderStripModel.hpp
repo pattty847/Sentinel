@@ -406,6 +406,7 @@ private:
     bool m_footprintNumbers = true;
     QString m_footprintRowsTip;
     QString m_footprintRowsText;
+    bool m_footprintRowsAvailable = false;
     DepthScale m_depthScale;
     bool m_profiles = false;
     QString m_profileMeasure = QStringLiteral("time");

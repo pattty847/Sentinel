@@ -198,7 +198,7 @@ void HeatmapLayer::submitLabels(const ChartFrame& snapshot, LayerNodeContext& co
     style.tick = gpu->drawStyle().tick;
     style.palette = gpu->palette();
     style.opacity = gpu->drawStyle().opacity;
-    style.zoomTransition = frame.raster.colPxF != snapshot.rest.colPxF || frame.raster.rowPxF != snapshot.rest.rowPxF;
+    style.zoomTransition = snapshot.zoomTransition();
     m_gpuLabels.layout(cells, context.atlas, frame.mapping, frame.surfaceDpr, style,
                        m_heatmapLabelGlyphs, &m_gpuLabelColumns);
     const auto& st = m_gpuLabels.stats();

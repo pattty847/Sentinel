@@ -143,9 +143,10 @@ inline int formatChartNumber(double value, char (&out)[24], NumberStyle style = 
     return formatChartNumber(value < 0, number_format::shortest(std::abs(value)), out, style);
 }
 enum class FlowTier { Empty, Dust, Normal, Heavy };
+inline constexpr double kFlowBaseFloor = .01;
 inline FlowTier flowTier(double volume, double price, double maximum, double dustNotional) {
     if (!std::isfinite(volume) || volume <= 0) return FlowTier::Empty;
-    if (volume < .01 || volume * price < dustNotional) return FlowTier::Dust;
+    if (volume < kFlowBaseFloor || volume * price < dustNotional) return FlowTier::Dust;
     return volume > .55 * maximum ? FlowTier::Heavy : FlowTier::Normal;
 }
 inline double flowTextAlpha(FlowTier tier) {
