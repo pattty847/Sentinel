@@ -1198,7 +1198,7 @@ TEST_F(MainWindowSymbolLifecycle, YahooPipeDecodesAndReusesTheProcess) {
     EquitySelection selection(makeEquityFeed(QCoreApplication::applicationFilePath()));
     selection.showStatus = [](const QString&) {};
     int count = 0;
-    for (qint64 ms : {86400000LL, 2592000000LL}) {
+    for (qint64 ms : {86400000LL, 900000LL, 2592000000LL}) {
         selection.select("EQ:PIPE", ms, &buffer);
         CandleSeriesBuffer::CandleBar bar;
         ASSERT_TRUE(QTest::qWaitFor([&] { return buffer.newestBar("EQ:PIPE", ms, bar); }, 10000));
@@ -1206,6 +1206,40 @@ TEST_F(MainWindowSymbolLifecycle, YahooPipeDecodesAndReusesTheProcess) {
         EXPECT_EQ(bar.timeEndMs, ms + 200);
         EXPECT_EQ(bar.volume, ++count);
     }
+}
+
+TEST_F(MainWindowSymbolLifecycle, FifteenMinuteChoiceStaysWithItsTickerAndLeavesThePairAlone) {
+    MainWindowGPU window;
+    MainWindowSymbolLifecyclePeer::fixture(window, makeEquityFeed(QCoreApplication::applicationFilePath()));
+    auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
+    ASSERT_TRUE(renderer);
+    auto* buffer = qobject_cast<CandleSeriesBuffer*>(renderer->candleBuffer());
+    ASSERT_TRUE(buffer);
+    auto* input = window.findChild<ChartDock*>()->header();
+    auto* source = ServiceLocator::dataSource();
+    const auto arrives = [&](const QString& symbol, qint64 ms) {
+        EXPECT_EQ(input->timeframeMs(), ms);
+        EXPECT_EQ(MainWindowSymbolLifecyclePeer::state(window).activeTimeframeMs, ms);
+        CandleSeriesBuffer::CandleBar bar;
+        return QTest::qWaitFor([&] { return buffer->newestBar(symbol, ms, bar); }, 10000)
+            && bar.timeEndMs - bar.timeStartMs == ms;
+    };
+    connected(window);
+    emit source->subscriptionAcknowledged("BTC-USD");
+    input->selectTimeframe(60000);
+    select(window, input, "PIPE");
+    EXPECT_TRUE(arrives("EQ:PIPE", 86400000)); // a first visit stays daily
+    EXPECT_TRUE(input->submitTimeframe("15").isEmpty());
+    EXPECT_TRUE(arrives("EQ:PIPE", 900000));
+    EXPECT_FALSE(input->submitTimeframe("5").isEmpty());
+    select(window, input, "LONG");
+    EXPECT_TRUE(arrives("EQ:LONG", 86400000));
+    select(window, input, "PIPE");
+    EXPECT_TRUE(arrives("EQ:PIPE", 900000));
+    select(window, input, "BTC-USD");
+    emit source->subscriptionAcknowledged("BTC-USD");
+    EXPECT_EQ(input->timeframeMs(), 60000);
+    EXPECT_EQ(renderer->view()->getCurrentTimeframe(), 60000);
 }
 
 TEST_F(MainWindowSymbolLifecycle, SameSelectionRestartsFinishedWorker) {
