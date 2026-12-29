@@ -1026,7 +1026,10 @@ int amberRun(QMenu *menu, QAction *action) {
     const qreal dpr = pixels.devicePixelRatio();
     const QRect row = menu->actionGeometry(action);
     int best = 0;
-    for (int y = int(row.top() * dpr); y < int((row.bottom() + 1) * dpr); ++y) {
+    // Search the underline strip. The Extend artwork itself contains an amber
+    // arrow whose antialiased pixels can match the mark colour at high DPI.
+    const int belowIcon = row.center().y() + headertokens::menuIconPx / 2 - 1;
+    for (int y = int(belowIcon * dpr); y < int((row.bottom() + 1) * dpr); ++y) {
         int run = 0;
         for (int x = int(row.left() * dpr); x < int((row.left() + 30) * dpr); ++x) {
             const QColor c = pixels.pixelColor(x, y);
@@ -1637,7 +1640,7 @@ TEST(ChartHeader, TabScrollsEachControlIntoViewAtTheNarrowestDock) {
 // Each menu opens under the strip control that asked, as a native QMenu: left-aligned
 // under drop-downs, right-aligned under the gear and layouts.
 TEST(ChartHeader, MenusOpenUnderTheirControl) {
-    StripView strip(790); // inside the offscreen screen (no menu is moved to fit), every fixed control shown
+    StripView strip(790); // every fixed control shown, even on a scaled offscreen screen
     HeatmapChartControls::MenuHooks hooks;
     hooks.saveLayout = [] {};
     TempStore t;
@@ -1667,11 +1670,15 @@ TEST(ChartHeader, MenusOpenUnderTheirControl) {
         strip.click(name);
         ASSERT_TRUE(menu->isVisible());
         const QRect at = strip.globalRect(anchor);
-        EXPECT_EQ(menu->geometry().top(), at.bottom() + 1);
         const QRect screen = menu->screen()->availableGeometry();
-        if (right) EXPECT_EQ(menu->geometry().right(), at.right());
-        else if (at.left() + menu->width() - 1 <= screen.right()) EXPECT_EQ(menu->geometry().left(), at.left());
-        else EXPECT_EQ(menu->geometry().right(), screen.right()) << "Qt keeps a menu on the screen";
+        const auto popup = menu->geometry();
+        if (at.bottom() + menu->height() <= screen.bottom()) EXPECT_EQ(popup.top(), at.bottom() + 1);
+        else EXPECT_NEAR(popup.top(), screen.top(), 1) << "Qt fits an overheight menu to the screen";
+        const int desiredLeft = right ? at.right() - menu->width() + 1 : at.left();
+        if (desiredLeft + menu->width() - 1 > screen.right())
+            EXPECT_NEAR(popup.right(), screen.right(), 1) << "the native frame can add a pixel when clipped";
+        else if (desiredLeft < screen.left()) EXPECT_NEAR(popup.left(), screen.left(), 1);
+        else EXPECT_EQ(popup.left(), desiredLeft);
         closeMenus();
     }
 }
@@ -4668,7 +4675,10 @@ TEST(FootprintKnobs, RowFeedbackFitsTheStyledMenuAt400LogicalPixels) {
         EXPECT_TRUE(screen.contains(menu->geometry()));
         EXPECT_TRUE(menu->rect().contains(row));
         const int y = qRound(row.center().y() * pixels.devicePixelRatio());
-        EXPECT_EQ(pixels.pixelColor(pixels.width() - 1, y), headertokens::popupLine());
+        // At fractional scale the last device pixel can have only partial
+        // coverage. Sample inside the 1 logical pixel border.
+        const int border = qCeil((menu->width() - 1) * pixels.devicePixelRatio());
+        EXPECT_EQ(pixels.pixelColor(border, y), headertokens::popupLine());
         if (!dir.isEmpty()) {
             qInfo() << "Footprint menu" << name << screen.size() << menu->sizeHint() << menu->size() << row;
             EXPECT_TRUE(pixels.save(QDir(dir).filePath(name + ".png")));
@@ -4712,6 +4722,32 @@ TEST_F(ChartControls, FootprintRowLockExplainsWhyHiddenRowsCannotBeCaptured) {
     EXPECT_FALSE(port.applyFootprintPatch(*model, {{"footprintRowMode", "fixed"}, {"footprintNumbers", false}}).isEmpty());
     EXPECT_TRUE(model->settings().footprintNumbers);
     EXPECT_TRUE(t.reload().footprintNumbers);
+}
+
+TEST_F(ChartControls, FineDailyAuctionRowsAndAdaptiveMinutesStayIndependent) {
+    constexpr int day = 86400000, minute = 60000;
+    controls->setRenderer(nullptr);
+    const chart::FootprintStep dollar{1, 1};
+    ASSERT_TRUE(t.store.saveFootprintRows("main", "BTC-USD", day, dollar));
+    chart->view()->setTimeframe(day);
+    controls->setRenderer(chart.get());
+    const auto port = chart->agentPort();
+    const auto daily = port.footprintRows();
+    ASSERT_TRUE(daily.rows.fixed);
+    EXPECT_EQ(daily.rows.step, dollar);
+    chart->view()->setTimeframe(minute);
+    EXPECT_FALSE(port.footprintRows().rows.fixed);
+    EXPECT_EQ(port.footprintSettings()["footprintRowMode"], "auto");
+    EXPECT_FALSE(port.selectFootprintStep(*model, daily, {}).isEmpty());
+    chart->view()->setTimeframe(day);
+    const auto restored = port.footprintRows();
+    EXPECT_EQ(restored.rows.step, dollar);
+    EXPECT_EQ(port.footprintSettings()["footprintRowMode"], "fixed");
+    EXPECT_FALSE(port.selectFootprintStep(*model, daily, {}).isEmpty()) << "old daily menu is stale after round trip";
+    ASSERT_TRUE(port.selectFootprintStep(*model, restored, {}).isEmpty());
+    EXPECT_EQ(port.footprintSettings()["footprintRowMode"], "auto");
+    EXPECT_FALSE(t.store.loadFootprintRows("main", "BTC-USD", day).units);
+    EXPECT_FALSE(t.store.loadFootprintRows("main", "BTC-USD", minute).units);
 }
 
 TEST_F(ChartControls, FootprintRowSwitchesKeepTheSameStepIndependentAndRejectAStaleMenu) {

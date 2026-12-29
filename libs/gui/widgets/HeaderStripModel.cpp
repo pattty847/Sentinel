@@ -629,6 +629,7 @@ void HeaderStripModel::setFootprintRows(const chart::FootprintGrouping &rows, co
         const int width = m_footprintMenu->screen()->availableGeometry().width();
         const auto tooWide = [&] { return m_footprintMenu->sizeHint().width() > width; };
         if (rows.paused() && tooWide()) show(QStringLiteral("Paused"), false);
+        if (rows.issue == chart::FootprintRowIssue::Unavailable && tooWide()) show(QStringLiteral("No data"), false);
         if (tooWide()) show({}, false);
     }
     m_footprintRowsAction->setEnabled(m_chartAttached && (locked || rows.canLock() || !choices.empty()));

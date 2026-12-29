@@ -492,7 +492,7 @@ QPushButton *HeatmapSettingsDialog::resetButton(const QString &tab, QWidget *par
     if (tab == "TPO") help += " The theme and style apply to every chart.";
     if (tab == "Budgets") help += " This resets GPU limits for this chart and RAM limits for every chart.";
     if (tab == "Heatmap") help += " This includes both custom gradients and session tone controls. Your symbol's range stays.";
-    if (tab == "Footprint") help += " Locked row sizes stay in place.";
+    if (tab == "Footprint") help += " Manual row prices stay in place.";
     button->setToolTip(help);
     connect(button, &QPushButton::clicked, this, [this, tab] {
         if (!m_model) return;

@@ -1573,6 +1573,13 @@ TEST_F(DomDock, CumulativeToggleSwitchesTheSizeColumnsAndPersists) {
     EXPECT_FALSE(reopened.findChild<QToolButton*>("domCumulative")->isChecked());
 }
 
+// visualRect and the delegate use logical pixels. grab() retains the screen's
+// device resolution, so sample the centre of the requested logical pixel.
+static QColor widgetPixel(const QImage& image, int x, int y) {
+    const auto dpr = image.devicePixelRatio();
+    return image.pixelColor(int((x + .5) * dpr), int((y + .5) * dpr));
+}
+
 TEST_F(DomDock, BestCellsFillInTheSideColourAndBarsUseTheRamp) {
     // An 800 wall 500 ticks down, far outside the viewport, must not shrink the visible bars.
     source.update({{true, 200, 8}, {true, 199.9, 2}, {true, 150, 800}, {false, 200.1, 5}});
@@ -1581,7 +1588,7 @@ TEST_F(DomDock, BestCellsFillInTheSideColourAndBarsUseTheRamp) {
     const QImage image = table->viewport()->grab().toImage();
     const auto pixel = [&](int row, int col, double x) {
         const QRect cell = table->visualRect(model->index(row, col));
-        return image.pixelColor(cell.left() + int(cell.width() * x), cell.center().y());
+        return widgetPixel(image, cell.left() + int(cell.width() * x), cell.center().y());
     };
     const int best = rowAt(*model, 2000), next = rowAt(*model, 1999), ask = rowAt(*model, 2001);
     EXPECT_DOUBLE_EQ(model->scaleMax(true, false), 8);
@@ -1612,8 +1619,8 @@ TEST_F(DomDock, DepthLineRunsUnderTheSizeTextAtThirtyFivePercent) {
     const int x = area.right() - int(std::lround(model->barFraction(model->size(row, true, true), true, true) * (area.width() - 1)));
     ASSERT_GE(x, text.left() + 1);
     ASSERT_LE(x, text.right() - 1);
-    EXPECT_NE(image.pixelColor(x, opt.rect.top()), image.pixelColor(x - 2, opt.rect.top())); // drawn above the text
-    EXPECT_EQ(image.pixelColor(x, text.top()), image.pixelColor(x - 2, text.top()));         // stopped at the digits
+    EXPECT_NE(widgetPixel(image, x, opt.rect.top()), widgetPixel(image, x - 2, opt.rect.top())); // drawn above the text
+    EXPECT_EQ(widgetPixel(image, x, text.top()), widgetPixel(image, x - 2, text.top()));         // stopped at the digits
     EXPECT_EQ(DomBarDelegate::DepthLineAlpha, 89);
 }
 
@@ -1626,12 +1633,12 @@ TEST_F(DomDock, RowsHaveHorizontalHairlinesAndNoVerticalRules) {
     const QRect bid = table->visualRect(model->index(row, DomModel::Bid));
     const QRect price = table->visualRect(model->index(row, DomModel::Price));
     ASSERT_TRUE(QRect(QPoint(), table->viewport()->size()).contains(bid));
-    const QColor ground = image.pixelColor(bid.center().x(), bid.center().y());
+    const QColor ground = widgetPixel(image, bid.center().x(), bid.center().y());
     // Between two cells of the row: plain background, no vertical rule.
-    EXPECT_EQ(image.pixelColor(bid.right(), bid.center().y()), ground);
-    EXPECT_EQ(image.pixelColor(price.left(), price.center().y()), ground);
+    EXPECT_EQ(widgetPixel(image, bid.right(), bid.center().y()), ground);
+    EXPECT_EQ(widgetPixel(image, price.left(), price.center().y()), ground);
     // The row's bottom pixel row: the line token at 50% over the background.
-    const QColor rule = image.pixelColor(bid.center().x(), bid.bottom());
+    const QColor rule = widgetPixel(image, bid.center().x(), bid.bottom());
     const QColor expected = DomBarDelegate::over(DomBarDelegate::rowRule(), ground);
     EXPECT_NEAR(rule.red(), expected.red(), 2);
     EXPECT_NEAR(rule.green(), expected.green(), 2);
@@ -1765,7 +1772,7 @@ TEST_F(DomPulseDock, FlashesPaintInTheirColours) {
     const QImage image = table->viewport()->grab().toImage();
     const auto pixel = [&](qint64 key, int col, double x, double y = 0.5) {
         const QRect cell = table->visualRect(model->index(rowAt(*model, key), col));
-        return image.pixelColor(cell.left() + int(cell.width() * x), cell.top() + int(cell.height() * y));
+        return widgetPixel(image, cell.left() + int(cell.width() * x), cell.top() + int(cell.height() * y));
     };
     // Eaten ask row: a buyer's flash (up green at 25%, brief DOM-12) across the row, the price cell included.
     const QColor eaten = pixel(2001, DomModel::Price, 0.1);
@@ -1782,11 +1789,11 @@ TEST_F(DomPulseDock, FlashesPaintInTheirColours) {
     // Its top edge is dashed grey; the same pixels of an untouched row are plain background.
     const QRect cell = table->visualRect(model->index(rowAt(*model, 1999), DomModel::Bid));
     const QRect plain = table->visualRect(model->index(rowAt(*model, 1990), DomModel::Bid));
-    ASSERT_TRUE(image.rect().contains(plain));
+    ASSERT_TRUE(QRectF(QPointF(), image.deviceIndependentSize()).contains(plain));
     int dashes = 0;
     for (int x = cell.right() - 6; x > cell.right() - 60; --x) {
-        const QColor c = image.pixelColor(x, cell.top() + 2);
-        dashes += c != image.pixelColor(x, plain.top() + 2) && std::abs(c.red() - c.blue()) < 20 && c.red() > 90;
+        const QColor c = widgetPixel(image, x, cell.top() + 2);
+        dashes += c != widgetPixel(image, x, plain.top() + 2) && std::abs(c.red() - c.blue()) < 20 && c.red() > 90;
     }
     EXPECT_GT(dashes, 15);
     EXPECT_LT(dashes, 45);
@@ -1794,8 +1801,8 @@ TEST_F(DomPulseDock, FlashesPaintInTheirColours) {
     int ink = 0;
     for (int x = cell.left() + 3; x < cell.left() + 30; ++x)
         for (int y = cell.top() + 4; y < cell.bottom() - 4; ++y) {
-            const QColor c = image.pixelColor(x, y);
-            ink += c != image.pixelColor(x, plain.top() + (y - cell.top())) && std::abs(c.red() - c.blue()) < 20;
+            const QColor c = widgetPixel(image, x, y);
+            ink += c != widgetPixel(image, x, plain.top() + (y - cell.top())) && std::abs(c.red() - c.blue()) < 20;
         }
     EXPECT_GT(ink, 8);
 }
@@ -1815,16 +1822,16 @@ TEST_F(DomPulseDock, SizeTextWinsOverPulseMarks) {
     const QRect text = DomBarDelegate::sizeTextRect(opt, model->index(row, DomModel::Ask).data().toString());
     ASSERT_FALSE(text.isEmpty());
     // Above the digits, inside the text box: the dark backing, not the bright segment.
-    EXPECT_EQ(image.pixelColor(text.center().x(), text.top()), DomBarDelegate::textBacking());
+    EXPECT_EQ(widgetPixel(image, text.center().x(), text.top()), DomBarDelegate::textBacking());
     // Beside the box the segment still shows: the mark is kept, only the digits win.
-    const QColor segment = image.pixelColor(text.left() - 5, text.top());
+    const QColor segment = widgetPixel(image, text.left() - 5, text.top());
     EXPECT_NE(segment, DomBarDelegate::textBacking());
     EXPECT_GT(segment.lightness(), 100);
     // An unflashed size of the same column has no backing.
     const QRect plain = DomBarDelegate::sizeTextRect(QStyleOptionViewItem([&] {
         QStyleOptionViewItem o(opt); o.rect = table->visualRect(model->index(rowAt(*model, 2001), DomModel::Ask)); return o; }()),
         model->index(rowAt(*model, 2001), DomModel::Ask).data().toString());
-    EXPECT_NE(image.pixelColor(plain.center().x(), plain.top()), DomBarDelegate::textBacking());
+    EXPECT_NE(widgetPixel(image, plain.center().x(), plain.top()), DomBarDelegate::textBacking());
     const QString directory = qEnvironmentVariable("DOM_LEAN_SHOT_DIR"); // optional diagnostic artifact
     if (!directory.isEmpty()) EXPECT_TRUE(dock.grab().save(directory + "/dom-pulse-synthetic.png"));
 }
@@ -1863,12 +1870,12 @@ TEST_F(DomPulseDock, ExponentTagsRenderEveryGlyph) {
     const QImage image = table->viewport()->grab().toImage();
     const QRect cell = table->visualRect(model->index(row, DomModel::Bid));
     const QRect plain = table->visualRect(model->index(rowAt(*model, 1990), DomModel::Bid));
-    ASSERT_TRUE(image.rect().contains(plain));
+    ASSERT_TRUE(QRectF(QPointF(), image.deviceIndependentSize()).contains(plain));
     const int expected = QFontMetrics(table->font()).horizontalAdvance(model->pulseTag(row, true, false));
     int right = -1;
     for (int x = cell.left() + 3; x < std::min(cell.right(), cell.left() + 3 + expected + 12); ++x)
         for (int y = cell.top() + 4; y < cell.bottom() - 4; ++y)
-            if (image.pixelColor(x, y) != image.pixelColor(x, plain.top() + (y - cell.top()))) right = x;
+            if (widgetPixel(image, x, y) != widgetPixel(image, x, plain.top() + (y - cell.top()))) right = x;
     const int glyph = QFontMetrics(table->font()).horizontalAdvance(QLatin1Char('e'));
     // Inked to within half a glyph of the full text: a dropped character would end a glyph short.
     EXPECT_GT(right - (cell.left() + 3) + 1, expected - glyph / 2);
@@ -2057,7 +2064,7 @@ TEST_F(DomDock, NarrowDockMovesSigmaAndFollowIntoTheMetaMenuAndMarksLeanHidden) 
     EXPECT_TRUE(dock.findChild<QWidget*>("domLeanStrip")->isHidden());
     EXPECT_TRUE(lean->property("hiddenByWidth").toBool());
     EXPECT_TRUE(lean->toolTip().contains("on, hidden at this width")) << lean->toolTip().toStdString();
-    EXPECT_NE(lean->grab().toImage().pixelColor(3, lean->height() / 2), wideOn.pixelColor(3, wideOn.height() / 2));
+    EXPECT_NE(widgetPixel(lean->grab().toImage(), 3, lean->height() / 2), widgetPixel(wideOn, 3, lean->height() / 2));
     // Σ and Follow are in the meta row's menu while narrow.
     auto* menu = dock.findChild<QMenu*>("domGroupingMenu");
     emit menu->aboutToShow();
@@ -3029,10 +3036,10 @@ TEST_F(DomDock, CheckedTogglesLookDifferentInTheDarkTheme) {
         button->setChecked(true);
         const QImage on = button->grab().toImage();
         const QPoint corner(3, button->height() / 2); // background beside the text
-        EXPECT_NE(off.pixelColor(corner), on.pixelColor(corner)) << name;
-        EXPECT_EQ(on.pixelColor(corner), theme::sel()) << name;
-        offBorders.push_back(off.pixelColor(button->width() / 2, 0));
-        onFills.push_back(on.pixelColor(corner));
+        EXPECT_NE(widgetPixel(off, corner.x(), corner.y()), widgetPixel(on, corner.x(), corner.y())) << name;
+        EXPECT_EQ(widgetPixel(on, corner.x(), corner.y()), theme::sel()) << name;
+        offBorders.push_back(widgetPixel(off, button->width() / 2, 0));
+        onFills.push_back(widgetPixel(on, corner.x(), corner.y()));
         button->setChecked(was);
     }
     for (size_t i = 1; i < offBorders.size(); ++i) {
