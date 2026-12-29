@@ -220,15 +220,24 @@ void ChartInputRouter::leave(const void* pane) {
     update();
 }
 
+bool ChartInputRouter::itemHover(QEvent* e) {
+    // In arrow mode the QML HoverHandler owns exits. Qt can still send the item
+    // a HoverLeave before an in-bounds move.
+    if (!crosshair_.enabled()) return false;
+    if (e->type() == QEvent::HoverLeave) {
+        leave();
+        return false;
+    }
+    // Accept enter and move so the chart keeps getting moves (QQuickItem ignores hover).
+    point(static_cast<QHoverEvent*>(e)->position());
+    e->accept();
+    return true;
+}
+
 bool ChartInputRouter::route(QEvent* e) {
     switch (e->type()) {
-    case QEvent::HoverEnter: case QEvent::HoverMove:
-        // Taken over the chart: the item keeps getting moves (QQuickItem ignores hover).
-        if (!crosshair_.enabled()) break;
-        point(static_cast<QHoverEvent*>(e)->position());
-        e->accept();
-        return true;
-    case QEvent::HoverLeave: leave(); break;
+    case QEvent::HoverEnter: case QEvent::HoverMove: case QEvent::HoverLeave:
+        return itemHover(e);
     case QEvent::FocusOut:
         if (drawings_.ruler || placing_) cancel();
         editor.disarm();
