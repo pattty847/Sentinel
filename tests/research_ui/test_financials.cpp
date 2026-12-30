@@ -314,6 +314,76 @@ TEST(Financials, SummaryNeverClipsValuesThroughAResizeRoundTrip) {
     expectNothingClipped(*table);
 }
 
+// No row may be cut by the top or bottom edge of the table's visible area.
+void expectWholeRows(const QTableWidget& table) {
+    const int height = table.viewport()->height();
+    const int top = table.rowAt(0), bottom = table.rowAt(height - 1);
+    ASSERT_GE(top, 0);
+    EXPECT_EQ(table.rowViewportPosition(top), 0);
+    if (bottom >= 0) {
+        EXPECT_EQ(table.rowViewportPosition(bottom) + table.rowHeight(bottom), height);
+    }
+}
+
+TEST(Financials, SummaryShowsWholeRowsThroughResizesAndScrolling) {
+    for (const auto& body : {financialFixture(), quarterlyFixture()}) {
+        Summary summary(body, {340, 480});
+        auto* table = summary.table;
+        ASSERT_TRUE(table);
+        const auto* legend = [&]() -> const QLabel* {
+            for (const auto* label : summary.dock.findChildren<QLabel*>())
+                if (label->text().contains("* derived")) return label;
+            return nullptr;
+        }();
+        ASSERT_TRUE(legend);
+        const int last = table->rowCount() - 1;
+        const int row = table->rowHeight(0);
+        EXPECT_EQ(row, 27);
+        table->setCurrentCell(2, Latest);
+        // The first state is the dock as it opens. The odd heights leave different spare pixels.
+        const QList<QSize> sizes{{340, 480}, {620, 660}, {924, 1020}, {340, 480}, {340, 487}, {340, 495}, {340, 480}};
+        for (const auto& size : sizes) {
+            SCOPED_TRACE(testing::Message() << size.width() << "x" << size.height());
+            if (summary.dock.size() != size) summary.resize(size.width(), size.height());
+            EXPECT_EQ(summary.dock.size(), size);
+            expectWholeRows(*table);
+            // Less than one row is given up, so another row would not have fitted.
+            const int gap = legend->mapTo(&summary.dock, QPoint()).y()
+                - table->mapTo(&summary.dock, QPoint(0, table->height())).y();
+            EXPECT_GE(gap, 0);
+            EXPECT_LT(gap, row + 6);
+
+            table->scrollToBottom();
+            QCoreApplication::processEvents();
+            expectWholeRows(*table);
+            EXPECT_GE(table->rowViewportPosition(last), 0);
+            EXPECT_LE(table->rowViewportPosition(last) + row, table->viewport()->height());
+            table->scrollToTop();
+            QCoreApplication::processEvents();
+            EXPECT_EQ(table->rowViewportPosition(0), 0);
+            expectWholeRows(*table);
+            EXPECT_EQ(table->currentRow(), 2);
+        }
+        ASSERT_GT(table->verticalScrollBar()->maximum(), 0);
+        EXPECT_FALSE(table->verticalScrollBar()->isHidden());
+
+        // The keyboard reaches the last row, which stays whole when the dock grows and shrinks.
+        table->setFocus();
+        while (table->currentRow() < last) {
+            const int before = table->currentRow();
+            QTest::keyClick(table, Qt::Key_Down);
+            ASSERT_EQ(table->currentRow(), before + 1);
+            expectWholeRows(*table);
+        }
+        EXPECT_EQ(table->rowViewportPosition(last) + row, table->viewport()->height());
+        summary.resize(620, 660);
+        expectWholeRows(*table);
+        summary.resize(340, 480);
+        expectWholeRows(*table);
+        EXPECT_EQ(table->currentRow(), last);
+    }
+}
+
 TEST(Financials, SummaryKeepsMissingZeroAndLossDistinct) {
     Summary summary(edgeFixture());
     ASSERT_TRUE(summary.table);
