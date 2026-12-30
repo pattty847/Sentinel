@@ -27,6 +27,11 @@ target_link_libraries(test_execution_run_store PRIVATE sentinel_core GTest::gtes
 add_test(NAME ExecutionRunStoreTests COMMAND test_execution_run_store)
 set_tests_properties(ExecutionRunStoreTests PROPERTIES LABELS "core;marketdata")
 
+add_executable(test_execution_volume_groups test_execution_volume_groups.cpp)
+target_link_libraries(test_execution_volume_groups PRIVATE sentinel_core GTest::gtest_main)
+add_test(NAME ExecutionVolumeGroupTests COMMAND test_execution_volume_groups)
+set_tests_properties(ExecutionVolumeGroupTests PROPERTIES LABELS "core;marketdata")
+
 add_executable(flow_store_size_bench EXCLUDE_FROM_ALL flow_store_size_bench.cpp)
 target_link_libraries(flow_store_size_bench PRIVATE sentinel_core)
 add_executable(flow_history_bench EXCLUDE_FROM_ALL flow_history_bench.cpp)
