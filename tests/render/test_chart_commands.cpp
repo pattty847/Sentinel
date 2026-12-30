@@ -33,7 +33,6 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <gtest/gtest.h>
-#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -379,14 +378,35 @@ protected:
         ASSERT_TRUE(paper);
         requests = std::make_unique<QSignalSpy>(paper, &PaperTradeOverlayModel::applyAttachedRiskRequested);
         paper->onPositionUpdated({"BTC-USD", 0.3, 100.0, 0.0, 0.0});
-        reset();
     }
+    // A resting chart. The overlay re-reads the scale when the view changes, which is before the
+    // changed view is drawn, and on each live tick after that. This fixture has no feed, so it
+    // sends the one tick that brings the overlay to rest on the drawn frame.
     void reset() {
         paper->discardStagedRisk();
         camera->setAutoPriceScale(false);
         camera->enableAutoScroll(false);
         camera->setViewport(origin + 20 * minute, origin + 120 * minute, 90, 110);
         root->forceActiveFocus();
+        ASSERT_TRUE(drawn());
+        emit canvas->liveRenderTick();
+    }
+    // Lets the window draw until its published frame shows the stored view.
+    bool drawn() {
+        return QTest::qWaitFor([&] {
+            const auto frame = canvas->currentFrameContext();
+            return frame.viewportTimeStart == camera->getVisibleTimeStart() &&
+                   frame.viewportTimeEnd == camera->getVisibleTimeEnd() &&
+                   frame.viewportMinPrice == camera->getMinPrice() && frame.viewportMaxPrice == camera->getMaxPrice();
+        });
+    }
+    // A held key as the app sees it: each step of the pan is drawn before the next one.
+    void drawnFrames(qint64 ms) {
+        frame(0);
+        for (qint64 t = 0; t < ms; t += 20) {
+            frame(20);
+            ASSERT_TRUE(drawn());
+        }
     }
     static QQuickItem* visual(QQuickItem* parent, const QString& name) {
         if (parent->objectName() == name) return parent;
@@ -398,24 +418,21 @@ protected:
     double staged(const QString& wanted) const {
         return paper->riskState()[wanted == "tp" ? "takeProfitPrice" : "stopLossPrice"].toDouble();
     }
-    // Presses the TP or SL launcher where the current frame draws it.
+    // Presses the TP or SL launcher where it is on screen now.
     void grab(const QString& wanted, QPoint& at) {
-        ASSERT_TRUE(QTest::qWaitFor([&] {
-            const auto frame = canvas->currentFrameContext();
-            return frame.viewportTimeStart == camera->getVisibleTimeStart() &&
-                   frame.viewportMinPrice == camera->getMinPrice();
-        }));
-        auto* position = visual(root, "positionOverlayItem");
         auto* row = visual(root, "positionActionRow");
-        ASSERT_TRUE(position && row);
-        ASSERT_TRUE(QTest::qWaitFor([&] { // the overlay follows the published frame
-            const double y = canvas->currentTimeAxisMapping().priceToScreenY(100.0);
-            return row->isVisible() && std::abs(position->property("lineY").toDouble() - y) < 0.5;
-        }));
+        ASSERT_TRUE(row && row->isVisible());
         at = row->mapToScene({wanted == "tp" ? 8 : row->width() - 8, row->height() / 2}).toPoint();
         QTest::mousePress(view, Qt::LeftButton, {}, at);
         ASSERT_EQ(leg(), wanted);
         ASSERT_TRUE(root->hasActiveFocus()) << "the drag leaves the plot focused";
+    }
+    // Moves the grabbed leg to its own side of the entry price.
+    void pull(const QString& wanted, QPoint& at, double& price) {
+        at += QPoint(0, wanted == "tp" ? -60 : 60);
+        QTest::mouseMove(view, at);
+        price = staged(wanted);
+        ASSERT_TRUE(wanted == "tp" ? price > 100 : price > 0 && price < 100) << price;
     }
     std::vector<double> bounds() const {
         return {double(camera->getVisibleTimeStart()), double(camera->getVisibleTimeEnd()), camera->getMinPrice(),
@@ -426,13 +443,11 @@ protected:
 TEST_F(RiskDrag, ADragThatIsUnderWayWithholdsTheViewKeys) {
     for (const QString& wanted : {QString("tp"), QString("sl")}) {
         SCOPED_TRACE(wanted.toStdString());
-        reset();
+        ASSERT_NO_FATAL_FAILURE(reset());
         QPoint at;
+        double price = 0;
         ASSERT_NO_FATAL_FAILURE(grab(wanted, at));
-        at += QPoint(0, wanted == "tp" ? -60 : 60);
-        QTest::mouseMove(view, at);
-        const double price = staged(wanted);
-        ASSERT_TRUE(wanted == "tp" ? price > 100 : price > 0 && price < 100);
+        ASSERT_NO_FATAL_FAILURE(pull(wanted, at, price));
         const auto before = bounds();
         expectNoViewKeys("a risk drag");
         for (auto code : {Qt::Key_W, Qt::Key_S, Qt::Key_D}) key(code, Qt::ShiftModifier);
@@ -447,6 +462,7 @@ TEST_F(RiskDrag, ADragThatIsUnderWayWithholdsTheViewKeys) {
         send(QEvent::KeyPress, Qt::Key_Up);
         frames(400);
         EXPECT_EQ(bounds(), before);
+        ASSERT_TRUE(drawn()); // the price is read from the drawn scale
         QTest::mouseMove(view, at + QPoint(5, 0));
         EXPECT_DOUBLE_EQ(staged(wanted), price) << "the same height is still the same price";
 
@@ -467,22 +483,30 @@ TEST_F(RiskDrag, ADragThatIsUnderWayWithholdsTheViewKeys) {
 
 TEST_F(RiskDrag, ADragThatBeginsStopsAHeldPan) {
     struct { Qt::Key code; Qt::KeyboardModifiers mods; const char* leg; } holds[] = {
-        {Qt::Key_Right, {}, "tp"}, {Qt::Key_W, Qt::ShiftModifier, "sl"}};
+        {Qt::Key_Right, {}, "tp"}, {Qt::Key_W, Qt::ShiftModifier, "tp"},
+        {Qt::Key_Right, {}, "sl"}, {Qt::Key_W, Qt::ShiftModifier, "sl"}};
     for (const auto& hold : holds) {
-        SCOPED_TRACE(hold.leg);
-        reset();
-        const auto placed = bounds();
+        SCOPED_TRACE(testing::Message() << hold.leg << " key=" << int(hold.code));
+        ASSERT_NO_FATAL_FAILURE(reset());
         QTest::keyPress(view, hold.code, hold.mods);
-        frames(400);
-        ASSERT_NE(bounds(), placed);
+        const auto tapped = bounds();
+        ASSERT_NO_FATAL_FAILURE(drawnFrames(400));
+        ASSERT_NE(bounds(), tapped) << "the pan flows";
         QPoint at;
+        double price = 0;
         ASSERT_NO_FATAL_FAILURE(grab(hold.leg, at));
         const auto stopped = bounds();
+        ASSERT_NO_FATAL_FAILURE(pull(hold.leg, at, price));
         frames(400);
         send(QEvent::KeyPress, hold.code, hold.mods, true);
         frames(400);
         EXPECT_EQ(bounds(), stopped);
+        ASSERT_TRUE(drawn());
+        at += QPoint(5, 0);
+        QTest::mouseMove(view, at);
+        EXPECT_DOUBLE_EQ(staged(hold.leg), price) << "the same height is still the same price";
         QTest::mouseRelease(view, Qt::LeftButton, {}, at);
+        EXPECT_TRUE(leg().isEmpty());
         send(QEvent::KeyPress, hold.code, hold.mods, true);
         frames(400);
         EXPECT_EQ(bounds(), stopped) << "ending the drag does not resume the hold";
