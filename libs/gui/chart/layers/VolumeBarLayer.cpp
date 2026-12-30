@@ -43,13 +43,15 @@ void quad(Vertex*& out, const QRectF& rect, const QColor& color, double opacity)
 // of colour, never darken a tiny mark, and don't draw over a cropped edge.
 struct Border {
     double px, opacity;
+    bool snap; // uncut bars span whole device columns
     QRectF previous; // when valid, its right edge is the last quad written
     void draw(Vertex*& out, const QRectF& bar, bool cutRight, bool cutTop);
 };
 void Border::draw(Vertex*& out, const QRectF& bar, bool cutRight, bool cutTop) {
-    // Float bar edges can leave a four-pixel bar a hair under 4 * px.
-    const double least = 3.99 * px;
-    if (bar.width() < least || bar.height() < least) {
+    // Float edges can put a snapped four-column bar a hair under 4 * px, so
+    // count its columns. Heights and moving or cut widths are continuous.
+    const bool narrow = snap && !cutRight ? std::lround(bar.width() / px) < 4 : bar.width() < 4 * px;
+    if (narrow || bar.height() < 4 * px) {
         previous = {};
         return;
     }
@@ -132,7 +134,7 @@ void VolumeBarLayer::rebuildGeometry(const ChartFrame& frame, PaneValueAxis* axi
     candle_pixels::setGeometryCount(*edgeGeometry, edgeCapacity_, wide ? count * 24 : 0);
     auto* const first = wide ? edgeGeometry->vertexDataAsColoredPoint2D() : nullptr;
     auto* edge = first;
-    Border border{wide ? 1. / f.surfaceDpr : 0., style.opacity, {}};
+    Border border{wide ? 1. / f.surfaceDpr : 0., style.opacity, key_.snap, {}};
     // A separate volume pane shares its first pixel with the divider. Overlay
     // volume still uses the whole price plot and the same bottom baseline.
     const double height = std::max(0., f.surfaceBounds.height() - (axis ? 1 : 0));
