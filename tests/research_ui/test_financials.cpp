@@ -10,6 +10,7 @@
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QScrollBar>
+#include <QSignalSpy>
 #include <QTableWidget>
 #include <QTest>
 #include <functional>
@@ -157,6 +158,12 @@ struct Summary {
     QTableWidget* table = nullptr;
 };
 
+// The owner's 924 px dock, tall enough to show every row. A real macOS window cannot be taller
+// than the screen, so Cocoa uses a height that a 1080p display can give exactly.
+QSize ownerDock() {
+    return {924, QGuiApplication::platformName() == "cocoa" ? 900 : 1020};
+}
+
 // Every shown word and number must fit its column, and the columns must fit beside the scrollbar.
 void expectNothingClipped(const QTableWidget& table) {
     int total = 0;
@@ -273,11 +280,14 @@ TEST(Financials, SummaryNeverClipsValuesThroughAResizeRoundTrip) {
     ASSERT_TRUE(table);
     ASSERT_TRUE(table->horizontalHeaderItem(Prior)->text().startsWith("Prior"));
     table->setCurrentCell(summary.row("fcf"), Latest);
-    const QList<QSize> sizes{{340, 480}, {620, 660}, {924, 1020}, {620, 660}, {340, 480}};
+    const QList<QSize> sizes{{340, 480}, {620, 660}, ownerDock(), {620, 660}, {340, 480}};
     for (const auto& size : sizes) {
         SCOPED_TRACE(size.width());
         summary.resize(size.width(), size.height());
         EXPECT_EQ(summary.dock.size(), size);
+        if (size == ownerDock()) {
+            EXPECT_EQ(table->verticalScrollBar()->maximum(), 0) << "every row fits";
+        }
         EXPECT_FALSE(table->isColumnHidden(Latest));
         EXPECT_FALSE(table->isColumnHidden(Change));
         EXPECT_FALSE(table->horizontalHeader()->isHidden());
@@ -341,11 +351,14 @@ TEST(Financials, SummaryShowsWholeRowsThroughResizesAndScrolling) {
         EXPECT_EQ(row, 27);
         table->setCurrentCell(2, Latest);
         // The first state is the dock as it opens. The odd heights leave different spare pixels.
-        const QList<QSize> sizes{{340, 480}, {620, 660}, {924, 1020}, {340, 480}, {340, 487}, {340, 495}, {340, 480}};
+        const QList<QSize> sizes{{340, 480}, {620, 660}, ownerDock(), {340, 480}, {340, 487}, {340, 495}, {340, 480}};
         for (const auto& size : sizes) {
             SCOPED_TRACE(testing::Message() << size.width() << "x" << size.height());
             if (summary.dock.size() != size) summary.resize(size.width(), size.height());
             EXPECT_EQ(summary.dock.size(), size);
+            if (size == ownerDock()) {
+                EXPECT_EQ(table->verticalScrollBar()->maximum(), 0) << "every row fits";
+            }
             expectWholeRows(*table);
             // Less than one row is given up, so another row would not have fitted.
             const int gap = legend->mapTo(&summary.dock, QPoint()).y()
@@ -476,6 +489,57 @@ TEST(Financials, SummaryOpensTheComparisonForTheSelectedMetric) {
     QTest::mouseRelease(table->viewport(), Qt::LeftButton, {}, target);
     EXPECT_EQ(table->currentRow(), equity->row());
     EXPECT_TRUE(title->text().contains("Equity"));
+    EXPECT_EQ(summary.provider.requests.size(), 1);
+}
+
+TEST(Financials, SummaryReturnAndEnterOpenTheSelectedMetricOnce) {
+    Summary summary(financialFixture(), {340, 480});
+    auto* table = summary.table;
+    ASSERT_TRUE(table);
+    QSignalSpy activations(table, &QTableWidget::cellActivated);
+    table->setFocus();
+    QTest::keyClick(table, Qt::Key_Down);
+    EXPECT_EQ(table->currentRow(), 1);
+    EXPECT_FALSE(summary.dock.findChild<QDialog*>("secStatements")) << "arrows only select";
+
+    QTest::keyClick(table, Qt::Key_Return);
+    auto* window = summary.dock.findChild<QDialog*>("secStatements");
+    ASSERT_TRUE(window && window->isVisible());
+    auto* title = window->findChild<QLabel*>("statementMetric");
+    ASSERT_TRUE(title);
+    EXPECT_TRUE(title->text().contains("Cost of revenue"));
+    EXPECT_EQ(activations.count(), 1);
+
+    // The summary keeps working after the comparison is closed, here with the keypad.
+    window->close();
+    ASSERT_FALSE(window->isVisible());
+    table->setFocus();
+    QTest::keyClick(table, Qt::Key_Down);
+    EXPECT_EQ(table->currentRow(), 2);
+    EXPECT_FALSE(window->isVisible());
+    QTest::keyClick(table, Qt::Key_Enter, Qt::KeypadModifier);
+    EXPECT_TRUE(window->isVisible());
+    EXPECT_TRUE(title->text().contains("Gross profit"));
+    EXPECT_EQ(activations.count(), 2);
+
+    // The same row opens again, and an open comparison follows a new choice.
+    window->close();
+    table->setFocus();
+    QTest::keyClick(table, Qt::Key_Return);
+    EXPECT_TRUE(window->isVisible());
+    EXPECT_TRUE(title->text().contains("Gross profit"));
+    EXPECT_EQ(activations.count(), 3);
+    QTest::keyClick(table, Qt::Key_Down);
+    EXPECT_TRUE(title->text().contains("Gross profit"));
+    QTest::keyClick(table, Qt::Key_Return);
+    EXPECT_TRUE(title->text().contains("Operating income"));
+    EXPECT_EQ(activations.count(), 4);
+#ifdef Q_OS_MACOS
+    // Return with a command modifier is left to other shortcuts. Elsewhere Qt itself activates it.
+    QTest::keyClick(table, Qt::Key_Return, Qt::ControlModifier);
+    EXPECT_EQ(activations.count(), 4);
+#endif
+    EXPECT_EQ(summary.dock.findChildren<QDialog*>("secStatements").size(), 1);
     EXPECT_EQ(summary.provider.requests.size(), 1);
 }
 
