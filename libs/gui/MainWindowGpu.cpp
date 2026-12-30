@@ -492,7 +492,7 @@ QString MainWindowGPU::saveChartScreenshot(ScreenshotTarget target) {
     QDir dir(dirPath);
     const QImage image = view->grabWindow();
     const QString path = dir.filePath(QDateTime::currentDateTimeUtc().toString("yyyyMMdd_HHmmss_zzz") + "_chart_" +
-                                      m_currentSymbol + ".png");
+                                      instrument::marketSymbol(m_currentSymbol) + ".png");
     if (image.isNull() || !dir.mkpath(".") || !image.save(path, "PNG")) {
         sLog_Warning("Chart screenshot failed: path=" << path);
         return {};
@@ -576,8 +576,11 @@ void MainWindowGPU::setupConnections() {
                         cmd.takeProfitPrice = takeProfitPrice;
                         cmd.hasStopLoss = hasStopLoss;
                         cmd.stopLossPrice = stopLossPrice;
-                        m_dataSource->sendTradeCommand(cmd);
-                    }); // validate the selection at the GUI intent, before a later switch
+                        // Check the chart at the GUI intent and again on queued delivery.
+                        QMetaObject::invokeMethod(this, [this, product = m_currentSymbol, cmd = std::move(cmd)] {
+                            if (m_dataSource && m_currentSymbol == product) m_dataSource->sendTradeCommand(cmd);
+                        }, Qt::QueuedConnection);
+                    });
         }
     }
 }

@@ -1283,6 +1283,33 @@ TEST_F(ChartTest, MissingLiveOverlapAllowsOnlyTwoRetriesAndWithdrawsTheProvision
     EXPECT_TRUE(header->equityStatus().isEmpty());
 }
 
+TEST_F(ChartTest, QueuedOverlayIntentsCannotCrossTheLiveTickBoundary) {
+    source->confirmed();
+    settle();
+    auto* paper = root->findChild<PaperTradeOverlayModel*>("paperTradeOverlayModel");
+    auto* algo = root->findChild<AlgoOverlayRenderer*>("algoOverlayRenderer");
+    ASSERT_TRUE(paper && algo);
+    ASSERT_EQ(paper->symbol(), btc);
+    ASSERT_EQ(algo->symbol(), btc);
+
+    // The fake source fails on *any* command. A queued clock intent must
+    // not execute after entering ticks, or a masked intent after leaving.
+    emit paper->applyAttachedRiskRequested(false, 0, false, 0);
+    choose(10);
+    settle();
+    EXPECT_TRUE(paper->symbol().isEmpty());
+    EXPECT_TRUE(algo->symbol().isEmpty());
+    EXPECT_FALSE(algo->isVisible());
+    EXPECT_FALSE(Peer::paper(*window)->isEnabled());
+
+    emit paper->applyAttachedRiskRequested(false, 0, false, 0);
+    ASSERT_TRUE(header->submitTimeframe("1m").isEmpty());
+    settle();
+    EXPECT_EQ(paper->symbol(), btc);
+    EXPECT_EQ(algo->symbol(), btc);
+    EXPECT_TRUE(Peer::paper(*window)->isEnabled());
+}
+
 TEST_F(ChartTest, ClockProfileLimitsAndLayerPreferencesSurviveTicksAndLateActions) {
     source->confirmed();
     ASSERT_TRUE(header->submitTimeframe("15m").isEmpty());
