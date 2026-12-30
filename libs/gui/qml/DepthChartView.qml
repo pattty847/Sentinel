@@ -1695,6 +1695,10 @@ Rectangle {
     readonly property bool plotFocused: activeFocus || unifiedGridRenderer.activeFocus
     // The release of a held key goes to whatever has the keyboard next.
     onPlotFocusedChanged: if (!plotFocused) unifiedGridRenderer.view.stopKeyboardPan()
+    // A take-profit or stop-loss drag reads its price from the plot's scale and leaves focus
+    // here, so the view keys must not move the plot under it.
+    readonly property bool riskDragActive: paperTradeOverlayModel.riskState.draggingLeg !== ""
+    onRiskDragActiveChanged: if (riskDragActive) unifiedGridRenderer.view.stopKeyboardPan()
     Keys.onReleased: event => {
         event.accepted = unifiedGridRenderer.view.releaseViewKey(event.key, event.isAutoRepeat)
     }
@@ -1734,7 +1738,7 @@ Rectangle {
             return
         }
 
-        if (unifiedGridRenderer.view.pressViewKey(event.key, event.modifiers, event.isAutoRepeat)) {
+        if (!riskDragActive && unifiedGridRenderer.view.pressViewKey(event.key, event.modifiers, event.isAutoRepeat)) {
             event.accepted = true
             return
         }

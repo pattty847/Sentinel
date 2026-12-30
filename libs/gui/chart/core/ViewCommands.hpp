@@ -22,7 +22,7 @@ public:
     void releasePrice(const char* reason);
     bool fitView(bool time, bool price);
     // The newest candles (PriceFitter::recentCandleWindow) and their prices, one viewport change.
-    // False, with the view as it was, when no candle is held. Follow-live is kept.
+    // False, with the view and a zoom glide as they were, when no candle is held. Follow-live is kept.
     bool fitRecentCandles();
     QString applyViewportRequest(const ViewportRequest& request);
     bool resetView();

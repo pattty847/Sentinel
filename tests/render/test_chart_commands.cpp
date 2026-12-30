@@ -11,6 +11,7 @@
 #include "models/ChartInstrument.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "models/TimeAxisModel.hpp"
+#include "render/PaperTradeOverlayModel.hpp"
 #include "themes/FontManager.hpp"
 #include "themes/HeaderMenuStyle.hpp"
 #include "themes/ThemeManager.hpp"
@@ -32,6 +33,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <gtest/gtest.h>
+#include <cmath>
+#include <memory>
+#include <vector>
 
 struct MainWindowSymbolLifecyclePeer {
     static void prepareCapture(MainWindowGPU& window) {
@@ -358,6 +362,136 @@ TEST_F(ChartNavigation, APressOnThePlotOrALowerPaneReturnsTheKeys) {
         const auto before = moved();
         key(Qt::Key_Left);
         EXPECT_EQ(moved(), before - minute);
+    }
+}
+
+// The production paper overlay with a simulated long position at $100. Nothing here can place
+// an order: the model has no trading client, and a request would show in `requests`.
+class RiskDrag : public ChartNavigation {
+protected:
+    PaperTradeOverlayModel* paper = nullptr;
+    std::unique_ptr<QSignalSpy> requests;
+
+    void SetUp() override {
+        ChartNavigation::SetUp();
+        if (HasFatalFailure()) return;
+        paper = root->findChild<PaperTradeOverlayModel*>("paperTradeOverlayModel");
+        ASSERT_TRUE(paper);
+        requests = std::make_unique<QSignalSpy>(paper, &PaperTradeOverlayModel::applyAttachedRiskRequested);
+        paper->onPositionUpdated({"BTC-USD", 0.3, 100.0, 0.0, 0.0});
+        reset();
+    }
+    void reset() {
+        paper->discardStagedRisk();
+        camera->setAutoPriceScale(false);
+        camera->enableAutoScroll(false);
+        camera->setViewport(origin + 20 * minute, origin + 120 * minute, 90, 110);
+        root->forceActiveFocus();
+    }
+    static QQuickItem* visual(QQuickItem* parent, const QString& name) {
+        if (parent->objectName() == name) return parent;
+        for (auto* child : parent->childItems())
+            if (auto* found = visual(child, name)) return found;
+        return nullptr;
+    }
+    QString leg() const { return paper->riskState()["draggingLeg"].toString(); }
+    double staged(const QString& wanted) const {
+        return paper->riskState()[wanted == "tp" ? "takeProfitPrice" : "stopLossPrice"].toDouble();
+    }
+    // Presses the TP or SL launcher where the current frame draws it.
+    void grab(const QString& wanted, QPoint& at) {
+        ASSERT_TRUE(QTest::qWaitFor([&] {
+            const auto frame = canvas->currentFrameContext();
+            return frame.viewportTimeStart == camera->getVisibleTimeStart() &&
+                   frame.viewportMinPrice == camera->getMinPrice();
+        }));
+        auto* position = visual(root, "positionOverlayItem");
+        auto* row = visual(root, "positionActionRow");
+        ASSERT_TRUE(position && row);
+        ASSERT_TRUE(QTest::qWaitFor([&] { // the overlay follows the published frame
+            const double y = canvas->currentTimeAxisMapping().priceToScreenY(100.0);
+            return row->isVisible() && std::abs(position->property("lineY").toDouble() - y) < 0.5;
+        }));
+        at = row->mapToScene({wanted == "tp" ? 8 : row->width() - 8, row->height() / 2}).toPoint();
+        QTest::mousePress(view, Qt::LeftButton, {}, at);
+        ASSERT_EQ(leg(), wanted);
+        ASSERT_TRUE(root->hasActiveFocus()) << "the drag leaves the plot focused";
+    }
+    std::vector<double> bounds() const {
+        return {double(camera->getVisibleTimeStart()), double(camera->getVisibleTimeEnd()), camera->getMinPrice(),
+                camera->getMaxPrice()};
+    }
+};
+
+TEST_F(RiskDrag, ADragThatIsUnderWayWithholdsTheViewKeys) {
+    for (const QString& wanted : {QString("tp"), QString("sl")}) {
+        SCOPED_TRACE(wanted.toStdString());
+        reset();
+        QPoint at;
+        ASSERT_NO_FATAL_FAILURE(grab(wanted, at));
+        at += QPoint(0, wanted == "tp" ? -60 : 60);
+        QTest::mouseMove(view, at);
+        const double price = staged(wanted);
+        ASSERT_TRUE(wanted == "tp" ? price > 100 : price > 0 && price < 100);
+        const auto before = bounds();
+        expectNoViewKeys("a risk drag");
+        for (auto code : {Qt::Key_W, Qt::Key_S, Qt::Key_D}) key(code, Qt::ShiftModifier);
+        key(Qt::Key_Up);
+        // A held Shift+A that loses Shift: no pan, and no follow from its plain repeats.
+        send(QEvent::KeyPress, Qt::Key_A, Qt::ShiftModifier);
+        send(QEvent::KeyRelease, Qt::Key_Shift);
+        for (int i = 0; i < 3; ++i) send(QEvent::KeyPress, Qt::Key_A, {}, true);
+        EXPECT_FALSE(camera->autoScrollEnabled());
+        send(QEvent::KeyRelease, Qt::Key_A);
+        // This one stays down past the end of the drag.
+        send(QEvent::KeyPress, Qt::Key_Up);
+        frames(400);
+        EXPECT_EQ(bounds(), before);
+        QTest::mouseMove(view, at + QPoint(5, 0));
+        EXPECT_DOUBLE_EQ(staged(wanted), price) << "the same height is still the same price";
+
+        QTest::mouseRelease(view, Qt::LeftButton, {}, at + QPoint(5, 0));
+        EXPECT_TRUE(leg().isEmpty());
+        EXPECT_TRUE(paper->riskConfirmVisible()) << "still waits for Confirm";
+        EXPECT_EQ(requests->count(), 0);
+        send(QEvent::KeyPress, Qt::Key_Up, {}, true);
+        frames(400);
+        EXPECT_EQ(bounds(), before) << "a repeat is not a new press";
+        send(QEvent::KeyRelease, Qt::Key_Up);
+        key(Qt::Key_Left);
+        EXPECT_EQ(moved(), -minute);
+        key(Qt::Key_F);
+        EXPECT_TRUE(camera->autoPriceScale());
+    }
+}
+
+TEST_F(RiskDrag, ADragThatBeginsStopsAHeldPan) {
+    struct { Qt::Key code; Qt::KeyboardModifiers mods; const char* leg; } holds[] = {
+        {Qt::Key_Right, {}, "tp"}, {Qt::Key_W, Qt::ShiftModifier, "sl"}};
+    for (const auto& hold : holds) {
+        SCOPED_TRACE(hold.leg);
+        reset();
+        const auto placed = bounds();
+        QTest::keyPress(view, hold.code, hold.mods);
+        frames(400);
+        ASSERT_NE(bounds(), placed);
+        QPoint at;
+        ASSERT_NO_FATAL_FAILURE(grab(hold.leg, at));
+        const auto stopped = bounds();
+        frames(400);
+        send(QEvent::KeyPress, hold.code, hold.mods, true);
+        frames(400);
+        EXPECT_EQ(bounds(), stopped);
+        QTest::mouseRelease(view, Qt::LeftButton, {}, at);
+        send(QEvent::KeyPress, hold.code, hold.mods, true);
+        frames(400);
+        EXPECT_EQ(bounds(), stopped) << "ending the drag does not resume the hold";
+        QTest::keyRelease(view, hold.code, hold.mods);
+        QTest::keyPress(view, hold.code, hold.mods);
+        frames(400);
+        EXPECT_NE(bounds(), stopped) << "a new press pans again";
+        QTest::keyRelease(view, hold.code, hold.mods);
+        EXPECT_EQ(requests->count(), 0);
     }
 }
 

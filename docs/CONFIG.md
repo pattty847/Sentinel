@@ -386,7 +386,7 @@ them up. With no candles loaded it does nothing. Arrows or Shift+WASD pan. A tap
 or about 5% of the height. Hold the key to keep moving, and release it to stop at once. Moving
 through time turns follow live off. Moving price turns auto price scale and lock to mid off.
 Plain `A` and `L` still toggle follow live. The keys need plot focus. Click the plot or a lower
-pane to return it. A focused axis keeps its own arrows. Tick charts keep their fixed arrow
+pane to return it. They pause while you drag a paper TP or SL. A focused axis keeps its own arrows. Tick charts keep their fixed arrow
 steps and have no `F` or Shift+WASD.
 
 Enter applies an available header interval. For example, `15` selects `15m`, while

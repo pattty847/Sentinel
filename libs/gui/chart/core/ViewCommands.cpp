@@ -32,8 +32,9 @@ bool ViewCommands::fitView(bool time, bool price) {
 bool ViewCommands::fitRecentCandles() { return fit(TimeFit::RecentCandles, true); }
 
 bool ViewCommands::fit(TimeFit timeFit, bool price) {
-  const bool time = timeFit != TimeFit::Keep;
-  controller_.zoomGlide().land();
+  const bool time = timeFit != TimeFit::Keep, recent = timeFit == TimeFit::RecentCandles;
+  // A recent-candle fit that finds no candle leaves a zoom glide running.
+  if (!recent) controller_.zoomGlide().land();
   if (fitUnavailable(time, price)) {
     sLog_Render("view fit skipped: time=" << time << " price=" << price);
     return false;
@@ -45,6 +46,7 @@ bool ViewCommands::fit(TimeFit timeFit, bool price) {
   sLog_Render("view fit time=" << time << " price=" << price << " applied=" << ok << " time=[" << start << ".."
               << end << "] price=[" << lo << ".." << hi << "]");
   if (!ok) return false;
+  if (recent) controller_.zoomGlide().land();
   if (price) {
     controller_.flags().markPriceKnown();
     controller_.viewPtr()->setAutoPriceScale(true); // a price fit is the auto price scale

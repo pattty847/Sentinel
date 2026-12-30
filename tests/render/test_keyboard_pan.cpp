@@ -183,6 +183,39 @@ TEST_F(RecentFit, WithoutADrawnCandleNothingChanges) {
     unchanged("an axis that counts executions");
 }
 
+TEST_F(RecentFit, WithoutACandleAZoomGlideKeepsRunning) {
+    c.zoom().zoomClicks(1, 400, 200);
+    c.advanceFrame(40);
+    ASSERT_TRUE(c.glide().time.active && c.glide().price.active);
+    const auto before = c.camera().rasterCameraNow();
+    const double progress = c.glide().time.progress;
+    ASSERT_GT(progress, 0);
+    ASSERT_LT(progress, 1);
+    const auto version = view.getViewportVersion();
+    EXPECT_FALSE(commands.fitRecentCandles());
+    EXPECT_TRUE(c.glide().time.active && c.glide().price.active);
+    const auto after = c.camera().rasterCameraNow();
+    EXPECT_DOUBLE_EQ(after.drawnStartMs, before.drawnStartMs) << "the picture does not jump to the target";
+    EXPECT_DOUBLE_EQ(after.drawnMinPrice, before.drawnMinPrice);
+    EXPECT_EQ(view.getViewportVersion(), version);
+    c.advanceFrame(60);
+    EXPECT_GT(c.glide().time.progress, progress) << "the animation goes on";
+    c.advanceFrame(300);
+    EXPECT_FALSE(c.framePending());
+}
+
+TEST_F(RecentFit, AFitWithCandlesAndTheOtherFitsStillLandAGlide) {
+    c.zoom().zoomClicks(1, 400, 200);
+    ASSERT_TRUE(c.zoomGlide().gliding());
+    EXPECT_FALSE(commands.fitView(true, true)) << "no live edge";
+    EXPECT_FALSE(c.zoomGlide().gliding());
+    for (int i = 0; i < 300; ++i) candles.add(i * 1000, (i + 1) * 1000, 90, 110);
+    c.zoom().zoomClicks(1, 400, 200);
+    ASSERT_TRUE(c.zoomGlide().gliding());
+    EXPECT_TRUE(commands.fitRecentCandles());
+    EXPECT_FALSE(c.zoomGlide().gliding());
+}
+
 struct Pan : ChartFixture {
     chart::KeyboardPan& pan = c.keyboardPan();
     qint64 now = 1000;
