@@ -21,12 +21,18 @@
 //   inserted   every fill for which store.insert returned Inserted
 //   withdrawn  every id for which it returned Conflict
 //   evicted    every Update::evicted range
-//   covered    exchange-time ranges for which a validated history reply
-//              delivered every execution to the store. A status label, an
-//              empty reply, a live pair, the newest page or a clock is no proof
+//   covered    exchange-time ranges inside the interval a validated history
+//              reply attests, whose delivered observations all reached the
+//              store. It vouches for what that reply delivered, never for
+//              exchange-wide completeness. A status label, an empty reply, a
+//              live pair, the newest page or a clock is no proof
 //   uncovered  ranges that are no longer attested, applied before covered
-//   liveEdge   the id confirmed as the newest execution of the joined live
-//              stream, or nothing. It replaces the previous value
+//   liveEdge   the newest id, only while the live stream is joined, that fill
+//              is agreeing and its UTC hour is still the current one.
+//              Otherwise nothing. It replaces the previous value. There is no
+//              clock here: when the hour passes with no new fill, the caller
+//              must send an update that only withdraws the edge. Time alone
+//              never certifies a close, so the open remainder is then withheld
 // The store must already hold exactly these changes since the previous update.
 // Report all of a page or batch in one update. The spans are read during the
 // call only.

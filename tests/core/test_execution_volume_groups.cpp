@@ -149,7 +149,8 @@ Projection reference(const Model& m) {
             auto expect = list.front().id;
             for (const auto& f : list) {
                 if (f.id != expect) break;
-                if (bar.fills && static_cast<__int128>(bar.satoshis) + f.size > MaxMs) break;
+                // Both are nonnegative and below 2^63: the unsigned sum is exact.
+                if (bar.fills && uint64_t(bar.satoshis) + uint64_t(f.size) > uint64_t(MaxMs)) break;
                 if (!bar.fills)
                     bar = {h, uint32_t(bars.size()), 0, f.id, f.id, f.exchangeMs, f.exchangeMs,
                            f.price, f.price, f.price, f.price, 0, GS::Threshold};
