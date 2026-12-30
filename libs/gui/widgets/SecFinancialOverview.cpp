@@ -2,6 +2,7 @@
 #include "SecStatementsDialog.hpp"
 #include "SecUi.hpp"
 #include "TableChrome.hpp"
+#include <QKeyEvent>
 #include <QLocale>
 #include <QScrollBar>
 #include <QTableWidget>
@@ -97,6 +98,17 @@ public:
     }
 
 protected:
+    // On macOS, Qt's item views use Return to edit and never to activate.
+    void keyPressEvent(QKeyEvent* event) override {
+        const bool enter = event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter;
+        const bool plain = (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier;
+        if (!enter || !plain || !currentIndex().isValid()) {
+            QTableWidget::keyPressEvent(event);
+            return;
+        }
+        event->accept();
+        if (!event->isAutoRepeat()) emit activated(currentIndex());
+    }
     void resizeEvent(QResizeEvent* event) override {
         QTableWidget::resizeEvent(event);
         fitColumns();
