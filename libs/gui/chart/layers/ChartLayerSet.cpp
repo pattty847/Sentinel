@@ -31,6 +31,7 @@ void ChartLayers::bindFlowFeeds(ChartViewController& view, const PublishedFrame&
     cvdFeed.bind(view, frames, visibility, look.profiles);
     text.bindCandles(view, candles, visibility);
     rsiFeed.bind(view, visibility, candles);
+    stockSessionFeed.bind(view, candles, [&item] { item.update(); });
     bindAxisLabels(view, visibility, item);
 }
 
@@ -67,6 +68,7 @@ void ChartLayers::bindAxisLabels(ChartViewController& view, LayerVisibility& vis
 
 void registerChartLayers(LayerRegistry& registry, ChartLayers& owned) {
     registry.add(owned.heatmap, FrameProfiler::Uploads);
+    registry.add(owned.stockSessions, FrameProfiler::Overlays);
     registry.add(owned.footprintCells, FrameProfiler::Overlays);
     registry.add(owned.profiles, FrameProfiler::Overlays, LayerPlane::Profiles);
     registry.add(owned.drawings, FrameProfiler::Overlays, LayerPlane::Foreground);

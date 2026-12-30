@@ -13,6 +13,7 @@ class QFormLayout;
 #include <vector>
 #include "chart/shell/TradeBubbleStyleStore.hpp"
 #include <memory>
+#include <array>
 #include <initializer_list>
 #include <utility>
 
@@ -111,6 +112,10 @@ private:
     QComboBox *m_tradeMinMode = nullptr;
     QDoubleSpinBox *m_tradeMinNotional = nullptr;
     QComboBox *m_labelCurrency = nullptr;
+    // Premarket, after-hours and overnight, in that order.
+    struct SessionBand { QPushButton *colour = nullptr; QSpinBox *opacity = nullptr; };
+    void addStockSessionControls(QFormLayout *, QWidget *);
+    std::array<SessionBand, 3> m_sessionBands;
     // Chart text shared by heatmap, footprint and TPO.
     void addTextRuleControls(QFormLayout *, QWidget *);
     QSpinBox *m_textMinPx = nullptr, *m_textMaxPx = nullptr;

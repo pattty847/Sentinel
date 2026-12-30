@@ -101,6 +101,80 @@ class FourHour(unittest.TestCase):
         self.assertEqual(feed.bounds(page, midnight, feed.FOUR), (midnight, midnight + 7200))
 
 
+def shaded(days):
+    """Sessions of synthetic {day: hours} as (kind, start, end). Times are New York days and clocks."""
+    def clock(ms):
+        return datetime.fromtimestamp(ms / 1000, ET).strftime("%d %H:%M")
+
+    page = {"periods": {day: [[stamp(day, a), stamp(day, b), kind] for kind, a, b in hours]
+                        for day, hours in days.items()}}
+    return [(kind, clock(start), clock(end)) for start, end, kind in feed.sessions(page)]
+
+
+def own(day, close="16:00", end="20:00"):
+    return [("pre", f"{day} 04:00", f"{day} 09:30"), ("post", f"{day} {close}", f"{day} {end}")]
+
+
+class Sessions(unittest.TestCase):
+    REGULAR = [("regular", "09:30", "16:00")]
+
+    def test_overnight_joins_only_consecutive_dates_at_their_announced_edges(self):
+        self.assertEqual(shaded({"2026-12-21": FULL, "2026-12-22": FULL}),
+                         [*own(21), ("overnight", "21 20:00", "22 04:00"), *own(22)])
+
+    def test_early_close_moves_both_edges_with_it(self):
+        self.assertEqual(shaded({"2026-12-21": EARLY, "2026-12-22": FULL}),
+                         [*own(21, "13:00", "17:00"), ("overnight", "21 17:00", "22 04:00"), *own(22)])
+
+    def test_weekend_and_holiday_stay_unmarked(self):
+        self.assertEqual(shaded({"2026-12-18": FULL, "2026-12-21": FULL}), [*own(18), *own(21)])
+        self.assertEqual(shaded({"2026-12-24": EARLY, "2026-12-28": FULL}), [*own(24, "13:00", "17:00"), *own(28)])
+
+    def test_unknown_edge_leaves_the_night_unmarked(self):
+        self.assertEqual(shaded({"2026-12-21": self.REGULAR, "2026-12-22": self.REGULAR}), [])
+        self.assertEqual(shaded({"2026-12-21": FULL[:2], "2026-12-22": FULL}), [own(21)[0], *own(22)])
+        self.assertEqual(shaded({"2026-12-21": FULL, "2026-12-22": FULL[1:]}), [*own(21), own(22)[1]])
+        self.assertEqual(feed.sessions({"periods": {}}), [])
+
+    def test_break_inside_a_day_is_not_a_session(self):
+        hours = [("pre", "04:00", "09:00"), ("regular", "09:30", "16:00"), ("post", "16:30", "20:00")]
+        self.assertEqual(shaded({"2026-12-21": hours}),
+                         [("pre", "21 04:00", "21 09:00"), ("post", "21 16:30", "21 20:00")])
+
+    def test_overnight_keeps_the_exchange_clock_across_a_time_change(self):
+        # Synthetic dates: no exchange trades on this weekend.
+        for days, elapsed in ((("2026-03-07", "2026-03-08"), 7), (("2026-10-31", "2026-11-01"), 9)):
+            page = {"periods": {day: [[stamp(day, a), stamp(day, b), kind] for kind, a, b in FULL] for day in days}}
+            night, = [span for span in feed.sessions(page) if span[2] == "overnight"]
+            self.assertEqual(night[1] - night[0], elapsed * 3600000)
+
+    def test_malformed_day_marks_nothing_and_bounds_no_night(self):
+        def at(clock, day="2026-12-22"):
+            return stamp(day, clock)
+
+        regular = [at("09:30"), at("16:00"), "regular"]
+        for name, bad in {
+            "overlap": [[at("04:00"), at("10:00"), "pre"], regular],
+            "reversed": [[at("09:30"), at("04:00"), "pre"], regular],
+            "empty": [[at("04:00"), at("04:00"), "pre"], regular],
+            "missing time": [[None, at("09:30"), "pre"], regular],
+            "text time": [[str(at("04:00")), at("09:30"), "pre"]],
+            "fractional time": [[at("04:00") + .5, at("09:30"), "pre"]],
+            "unknown kind": [[at("04:00"), at("09:30"), "lunch"], regular],
+            "wrong order": [[at("04:00"), at("09:30"), "post"], regular],
+            "past midnight": [regular, [at("16:00"), at("02:00", "2026-12-23"), "post"]],
+            "another date": [[at("04:00", "2026-12-23"), at("09:30", "2026-12-23"), "pre"]],
+            "short row": [[at("04:00"), at("09:30")]],
+            "no list": None,
+        }.items():
+            with self.subTest(name):
+                full = {day: [[stamp(day, a), stamp(day, b), kind] for kind, a, b in FULL]
+                        for day in ("2026-12-21", "2026-12-23")}
+                good = [span for day in full for span in feed.sessions({"periods": {day: full[day]}})]
+                self.assertEqual(len(good), 4)
+                self.assertEqual(feed.sessions({"periods": full | {"2026-12-22": bad}}), good)
+
+
 class History(unittest.TestCase):
     def test_early_close_keeps_source_rows(self):
         page = feed.parse(fixture(), True)
@@ -696,6 +770,12 @@ class Visit:
         return next((m["bars"] for gen, m in reversed(self.output) if gen == self.chart.generation and "bars" in m), None)
 
     @property
+    def sessions(self):
+        """The hours sent with the bars on screen. None when that message carried none."""
+        return next((m.get("sessions") for gen, m in reversed(self.output)
+                     if gen == self.chart.generation and "bars" in m), None)
+
+    @property
     def status(self):
         return next(m["status"] for gen, m in reversed(self.output) if gen == self.chart.generation and "status" in m)
 
@@ -1061,6 +1141,49 @@ class StoredSources(unittest.IsolatedAsyncioTestCase):
         async with Visit(self) as visit:
             self.assertEqual(await visit.select(30 * feed.DAY, feed.DAY), [1, 0])
             self.assertEqual(visit.bars[-1][5], final)
+
+    async def test_intraday_bars_carry_the_hours_of_their_own_page(self):
+        night = [stamp("2026-12-22", "20:00") * 1000, stamp("2026-12-23", "04:00") * 1000, "overnight"]
+        # Nothing traded after the bell on the 22nd. Its announced hours still count.
+        self.yahoo.keep = lambda t: not stamp("2026-12-22", "16:00") <= t < night[1] // 1000
+        async with Visit(self) as visit:
+            await visit.select(feed.FIFTEEN)
+            hours = visit.sessions
+            self.assertEqual([kind for *_, kind in hours], ["pre", "post", "overnight"] * 2 + ["pre", "post"])
+            self.assertEqual(hours[4], [stamp("2026-12-22", "16:00") * 1000, night[0], "post"])
+            self.assertEqual(hours[5], night)
+            for ms in (feed.DAY, 7 * feed.DAY, 30 * feed.DAY):
+                await visit.select(ms)
+                self.assertTrue(visit.bars)
+                self.assertIsNone(visit.sessions)
+            await visit.select(feed.FOUR)
+            self.assertEqual(visit.sessions, hours)
+        # The next day opens offline: stored bars and stored hours, then both change in one message.
+        self.yahoo.now = stamp("2026-12-24", "10:07")
+        self.yahoo.fail = True
+        async with Visit(self) as visit:
+            await visit.select(feed.FOUR)
+            self.assertIn("stale / refresh failed", visit.status)
+            self.assertEqual(visit.sessions, hours)
+            self.yahoo.fail = False
+            await visit.select(feed.FOUR)
+            self.assertEqual(visit.sessions, hours + [
+                [stamp("2026-12-23", "20:00") * 1000, stamp("2026-12-24", "04:00") * 1000, "overnight"],
+                [stamp("2026-12-24", "04:00") * 1000, stamp("2026-12-24", "09:30") * 1000, "pre"],
+                [stamp("2026-12-24", "13:00") * 1000, stamp("2026-12-24", "17:00") * 1000, "post"]])
+            self.assertEqual(visit.bars[-1][0], stamp("2026-12-24", "08:00") * 1000)
+
+    async def test_malformed_hours_keep_every_bar(self):
+        async with Visit(self) as visit:
+            await visit.select(feed.FIFTEEN)
+            bars, hours = visit.bars, visit.sessions
+        page = self.stored()
+        next(p for p in page["periods"]["2026-12-22"] if p[2] == "pre")[1] += 900  # Overlaps the open.
+        feed.write_json_atomic(feed.path(self.root, "IBM", True), page)
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN), [0])
+            self.assertEqual(visit.bars, bars)
+            self.assertEqual(visit.sessions, hours[:2] + hours[-2:])
 
     async def test_stored_page_that_cannot_be_drawn_is_replaced(self):
         async with Visit(self) as visit:

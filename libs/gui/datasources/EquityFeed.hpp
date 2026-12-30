@@ -16,7 +16,9 @@ public:
     virtual bool retune(quint64, qint64) { return false; }
 signals:
     void snapshot(const std::vector<CandleSeriesBuffer::CandleBar>& bars);
-    void page(quint64 id, const std::vector<CandleSeriesBuffer::CandleBar>& bars);
+    // sessions: the extended hours announced with these bars, if the provider supplies any.
+    void page(quint64 id, const std::vector<CandleSeriesBuffer::CandleBar>& bars,
+              const std::vector<StockSession>& sessions = {});
     // The newest bar changed or new ones follow it (CandleSeriesBuffer::extendObserved).
     void extended(quint64 id, const std::vector<CandleSeriesBuffer::CandleBar>& bars);
     void note(quint64 id, const QString& text);

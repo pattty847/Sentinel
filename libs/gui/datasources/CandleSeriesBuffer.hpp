@@ -11,6 +11,7 @@ Threading: GUI thread only.
 #include "CandleCoverage.hpp"
 #include "../models/ChartInterval.hpp"
 #include "../models/ChartInstrument.hpp"
+#include "../models/StockSession.hpp"
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -82,7 +83,9 @@ public:
     // Vendor snapshots describe observed bars only. A gap is never proof of a quiet market.
     // One daily row per date in [1970, 2100), with room for calendar boundaries.
     static constexpr size_t maxObservedBars = 48000;
-    void replaceObserved(const QString& symbol, int64_t ms, std::vector<CandleBar> bars) {
+    // `sessions` are the extended hours announced with these bars. They live and die with them.
+    void replaceObserved(const QString& symbol, int64_t ms, std::vector<CandleBar> bars,
+                         std::vector<StockSession> sessions = {}) {
         if (instrument::liveTicks(symbol) || bars.size() > maxObservedBars) return;
         discardSeries(symbol, ms);
         if (!bars.empty()) {
@@ -91,6 +94,7 @@ public:
             auto& series = m_series[SeriesKey{symbol, ms}];
             series.capacity = series.count = bars.size();
             series.ring = std::move(bars);
+            series.sessions = std::move(sessions);
         }
         emit candlesDirty(symbol, ms, 0, 4102444800000LL);
     }
@@ -99,6 +103,11 @@ public:
     // is out of order or the series would pass maxObservedBars.
     bool extendObserved(const QString& symbol, int64_t ms, const std::vector<CandleBar>& bars);
     void discardSeries(const QString& symbol, int64_t ms) { m_series.erase(SeriesKey{symbol, ms}); }
+    // The extended hours of the held snapshot, valid until the series changes. Empty when none came with it.
+    std::span<const StockSession> sessions(const QString& symbol, int64_t ms) const {
+        const auto it = m_series.find(SeriesKey{symbol, ms});
+        return it == m_series.end() ? std::span<const StockSession>{} : std::span<const StockSession>(it->second.sessions);
+    }
     void resetSeriesForSelection(const QString& symbol, int64_t timeframeMs);
     // The live stream for this series (or for every series) stopped; its coverage ends at the last live bar.
     void endLiveCoverage(const QString& symbol, int64_t timeframeMs);
@@ -164,6 +173,7 @@ private:
         size_t capacity = 0;
         int64_t lastSeq = 0;
         CandleCoverage coverage;
+        std::vector<StockSession> sessions; // replaceObserved only
     };
 
     static size_t capacityFor(int64_t timeframeMs);

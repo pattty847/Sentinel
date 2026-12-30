@@ -136,6 +136,13 @@ const std::vector<Def> &defs() {
         choice("bubblePlacement", &S::bubblePlacement, {"individual", "auto", "slot"}, "Trade bubbles at exchange time, per bar side at VWAP (slot), or chosen by column width (auto)."),
         choice("bubblesOverFootprint", &S::bubblesOverFootprint, {"over", "dim"}, "Keep trade bubbles at full opacity over footprint numbers, or dim them to 35%."),
         choice("paperPositionStyle", &S::paperPositionStyle, {"tag", "band"}, "Paper position as a compact PnL tag at the entry line, or a full-width entry-to-mark band."),
+        flag("showStockSessions", &S::showStockSessions, "Shade announced premarket, after-hours and overnight time on 15m and 4h stock charts."),
+        color("stockPremarketColor", &S::stockPremarketColor, "Premarket shade on 15m and 4h stock charts."),
+        number("stockPremarketOpacity", &S::stockPremarketOpacity, 0, 1, "Premarket shade opacity; 0 hides it."),
+        color("stockAfterHoursColor", &S::stockAfterHoursColor, "After-hours shade on 15m and 4h stock charts."),
+        number("stockAfterHoursOpacity", &S::stockAfterHoursOpacity, 0, 1, "After-hours shade opacity; 0 hides it."),
+        color("stockOvernightColor", &S::stockOvernightColor, "Overnight shade on 15m and 4h stock charts: from an after-hours close to the next date's premarket open."),
+        number("stockOvernightOpacity", &S::stockOvernightOpacity, 0, 1, "Overnight shade opacity; 0 hides it."),
         choice("timeZoneId", &S::timeZoneId, availableTimeZoneIds(), "Chart time zone: local (system, default), UTC, or an IANA id. Labels and calendar grid lines follow its daylight-saving rules.", "Unknown timeZoneId; choose local, UTC, or an available IANA zone"),
         flag("showLabels", &S::showLabels, "Show liquidity sizes on heatmap cells where the text fits."),
         choice("labelCurrency", &S::labelCurrency, {"usd", "asset"}, "Liquidity labels as USD notional or base-asset size."),
@@ -486,6 +493,7 @@ void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettin
     restored.showWallRadar = current.showWallRadar;
     restored.showPriceLine = current.showPriceLine;
     restored.crosshair = current.crosshair;
+    restored.showStockSessions = current.showStockSessions;
     restored.showVolumeBars = current.showVolumeBars;
     restored.extendHeatmap = current.extendHeatmap;
 }

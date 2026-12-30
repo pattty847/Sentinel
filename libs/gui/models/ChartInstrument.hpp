@@ -16,6 +16,8 @@ inline bool liveTicks(QStringView key) { return key == liveBtc; }
 inline bool liveTicks(std::string_view key) { return key == "TICK:LIVE:BTC-USD"; }
 inline const QString& marketSymbol(const QString& key) { return liveTicks(key) ? btc : key; }
 inline bool calendarBars(QStringView key) { return key.startsWith(u"EQ:"); }
+// The stock charts with intervals short enough to show premarket, after-hours and overnight time.
+inline bool intradayStock(QStringView key, int64_t ms) { return calendarBars(key) && ms > 0 && ms < 86400000; }
 inline bool executionAxis(QStringView key) { return key.startsWith(u"TICK:"); }
 inline bool candlesOnly(QStringView key) { return calendarBars(key) || executionAxis(key); }
 inline bool candlesOnly(std::string_view key) { return key.starts_with("EQ:") || key.starts_with("TICK:"); }

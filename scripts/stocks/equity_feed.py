@@ -12,7 +12,7 @@ import threading
 import time
 
 from market.history import (DAY, ET, INTRADAY, awaited, cached, close_deadlines, fresh, path, refresh,
-                            regular_gaps, roll, segment_at, unchecked)
+                            regular_gaps, roll, segment_at, sessions, unchecked)
 from market.live_quote import LiveQuoteSubscription
 
 
@@ -115,8 +115,10 @@ class Chart:
     def display(self, page, label):
         self.label = label
         self.periods = page["periods"]
-        bars = roll(page, self.ms)
-        self.publish(self.generation, bars=bars)
+        message = {"bars": roll(page, self.ms)}
+        if self.intraday:
+            message["sessions"] = sessions(page)  # The hours of this page, in the same message as its bars.
+        self.publish(self.generation, **message)
         self.history = f"{label} snapshot · source {utc(page['source'])} · checked {utc(page['asof'])}"
         if page["holes"]:
             self.history += " · gaps / unknown hours"

@@ -55,6 +55,14 @@ the regular open. Candles use only the 15m bars Yahoo returned. Quiet slots are
 not filled, and four hours without a bar have no candle. The candle's open is its
 first returned bar's open, which can be later than the candle's start time.
 
+The 15m and 4h charts shade the hours outside regular trading. Premarket and
+after-hours are the hours Yahoo announces for each day, so a quiet slot is shaded
+too. Overnight runs from an announced after-hours close to the announced premarket
+open of the very next date. Weekends, holidays and dates with missing, malformed
+or overlapping hours stay unshaded, and so do the nights beside them. A gap in the
+bars never marks a session. The hours come from the stored page the bars come from,
+and unusable hours never remove a bar.
+
 Yahoo intraday volume may differ from daily totals. Extended volume can be missing
 or zero. Quotes can be delayed and do not supply candle opens or volume.
 The last off-grid quote is excluded from history. One refetch checks a new set of
@@ -77,6 +85,8 @@ next generation retries it. A jump in generations can mean a quick switch away
 and back, so the child republishes the page and keeps its refresh schedule.
 Each stdout line is JSON with that generation and either `bars` or `status`.
 Rows contain UTC start ms, exclusive UTC end ms, open, high, low, close and volume.
+A 15m or 4h message also has `sessions`, sorted rows of UTC start ms, exclusive UTC
+end ms and `pre`, `post` or `overnight`. A message without them has no known hours.
 Run `cd stocks && ../.venv/bin/python -m unittest test_equity_feed` for offline checks.
 
 ## 1. Stock Candles — `stocks/fetch_daily_ohlcv.py`

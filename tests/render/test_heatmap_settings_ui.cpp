@@ -2770,6 +2770,10 @@ TEST(HeatmapSettingsBindings, OrdinaryControlsShowWriteAndFollowTheirOwnKey) {
         {"wallMultiple", 3.5, 3.5, 5, 5},
         {"extendHeatmap", true, true, false, false},
         {"paperPositionStyle", "band", "band", "tag", "tag"},
+        {"showStockSessions", false, false, true, true},
+        {"stockPremarketOpacity", 0.25, 25, 0, 0},
+        {"stockAfterHoursOpacity", 0.5, 50, 100, 1},
+        {"stockOvernightOpacity", 0.01, 1, 12, 0.12},
         {"bubblesOverFootprint", "dim", "dim", "over", "over"},
         {"opacity", 0.25, 0.25, 0.6, 0.6},
         {"smoothZoomOut", true, true, false, false},
@@ -2839,7 +2843,9 @@ TEST(HeatmapSettingsBindings, OrdinaryControlsShowWriteAndFollowTheirOwnKey) {
 const QStringList kVolumeAppearanceResetKeys{"volumeBandPercent", "volumeOpacity", "volumeUpColor", "volumeDownColor",
                                              "volumeConnected", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx"};
 const std::vector<std::pair<const char *, QStringList>> kTabResetKeys{
-    {"Chart", {"timeZoneId", "showPriceLine", "crosshair", "paperPositionStyle", "textMinPx", "textMaxPx", "textPadPx"}},
+    {"Chart", {"timeZoneId", "showPriceLine", "crosshair", "paperPositionStyle", "showStockSessions",
+               "stockPremarketColor", "stockPremarketOpacity", "stockAfterHoursColor", "stockAfterHoursOpacity",
+               "stockOvernightColor", "stockOvernightOpacity", "textMinPx", "textMaxPx", "textPadPx"}},
     {"Candles", {"candleStyle", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
                  "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth"}},
     {"Volume", QStringList{"showVolumeBars", "volumePlacement", "volumePanePx"} + kVolumeAppearanceResetKeys},
@@ -2876,7 +2882,10 @@ QJsonObject everyResetKeyChanged() {
         {"askGradient", stopsJson({{0, "#000000"}, {1, "#ff8000"}})}, {"opacity", 0.75}, {"crossfadeMs", 400},
         {"showBandEdges", true}, {"smoothZoomOut", true}, {"paperPositionStyle", "band"}, {"bubblesOverFootprint", "dim"},
         {"gpuCapBytes", qint64(256 * MiB)}, {"uploadBudgetBytes", qint64(4 * MiB)}, {"prefetchTiles", 3},
-        {"liveMinIntervalMs", 1200}, {"showTelemetry", true}};
+        {"liveMinIntervalMs", 1200}, {"showTelemetry", true},
+        {"showStockSessions", false}, {"stockPremarketColor", "#135790"}, {"stockPremarketOpacity", 0.2},
+        {"stockAfterHoursColor", "#246801"}, {"stockAfterHoursOpacity", 0.3},
+        {"stockOvernightColor", "#975310"}, {"stockOvernightOpacity", 0.4}};
 }
 
 TEST(HeatmapSettingsBindings, ResetListsKeepTheirKeysAndOrder) {
@@ -2888,7 +2897,7 @@ TEST(HeatmapSettingsBindings, ResetListsKeepTheirKeysAndOrder) {
     }
     EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("chart").isEmpty());
     EXPECT_TRUE(HeatmapSettingsDialog::tabKeys(QString()).isEmpty());
-    EXPECT_EQ(all.size(), 63);
+    EXPECT_EQ(all.size(), 70);
     for (const auto &key : all) {
         // A reset skips a key the settings do not know without an error.
         EXPECT_TRUE(known.contains(key)) << key.toStdString();
@@ -4175,6 +4184,112 @@ TEST(PriceLineControls, ToggleDefaultsOnAndRoundTripsThroughStoreDialogApiAndLay
     EXPECT_TRUE(check->isChecked());
     EXPECT_TRUE(t.reload().showPriceLine);
     EXPECT_TRUE(renderer.candles()->showPriceLine());
+}
+
+// Settings > Chart > Stock sessions: on by default at a faint 8% each, applied live, saved, reset.
+TEST(StockSessionControls, DefaultsEditsAndResetReachTheChartAndTheStore) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    UnifiedGridRenderer renderer;
+    HeatmapChartControls controls(&model);
+    controls.setRenderer(&renderer);
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    auto *show = child<QCheckBox>(dialog, "showStockSessions");
+    auto *premarket = child<QSpinBox>(dialog, "stockPremarketOpacity");
+    auto *swatch = child<QPushButton>(dialog, "stockPremarketColor");
+    ASSERT_TRUE(show && premarket && swatch);
+    using Fill = std::array<QRgb, 3>;
+    const auto drawn = [&] {
+        const auto &fill = renderer.candles()->stockSessionStyle().fill;
+        return Fill{fill[0].rgba(), fill[1].rgba(), fill[2].rgba()};
+    };
+    const Fill defaults{qRgba(255, 152, 0, 20), qRgba(38, 100, 255, 20), qRgba(213, 0, 255, 20)};
+    EXPECT_TRUE(show->isChecked());
+    EXPECT_EQ(premarket->value(), 8);
+    EXPECT_EQ(swatch->text(), "#FF9800");
+    EXPECT_EQ(child<QPushButton>(dialog, "stockAfterHoursColor")->text(), "#2664FF");
+    EXPECT_EQ(child<QPushButton>(dialog, "stockOvernightColor")->text(), "#D500FF");
+    EXPECT_EQ(drawn(), defaults);
+    premarket->setValue(100);
+    EXPECT_EQ(drawn(), (Fill{qRgba(255, 152, 0, 255), defaults[1], defaults[2]})) << "live, and only its own band";
+    premarket->setValue(0);
+    EXPECT_EQ(qAlpha(drawn()[0]), 0) << "0% hides this band";
+    EXPECT_EQ(drawn()[1], defaults[1]);
+    EXPECT_DOUBLE_EQ(t.reload().stockPremarketOpacity, 0);
+    ASSERT_TRUE(model.apply({{"stockPremarketColor", "#102030"}, {"stockPremarketOpacity", 0.5}}).isEmpty());
+    EXPECT_EQ(swatch->text(), "#102030");
+    EXPECT_EQ(premarket->value(), 50);
+    EXPECT_EQ(drawn()[0], qRgba(16, 32, 48, 128));
+    show->setChecked(false);
+    EXPECT_EQ(drawn(), Fill{}) << "one switch hides all three";
+    EXPECT_FALSE(premarket->isEnabled());
+    EXPECT_FALSE(t.reload().showStockSessions);
+    EXPECT_EQ(t.reload().stockPremarketColor, "#102030") << "the switch keeps the look";
+    show->setChecked(true);
+    EXPECT_EQ(drawn()[0], qRgba(16, 32, 48, 128));
+    EXPECT_TRUE(premarket->isEnabled());
+    const auto before = model.settings();
+    EXPECT_FALSE(model.apply({{"stockPremarketColor", "orange"}}).isEmpty());
+    EXPECT_FALSE(model.apply({{"stockPremarketOpacity", "8%"}}).isEmpty());
+    EXPECT_EQ(model.settings(), before);
+    ASSERT_TRUE(model.apply({{"stockOvernightOpacity", 7}}).isEmpty());
+    EXPECT_DOUBLE_EQ(t.reload().stockOvernightOpacity, 1) << "clamped";
+    child<QPushButton>(dialog, "resetChart")->click();
+    EXPECT_EQ(drawn(), defaults);
+    EXPECT_EQ(premarket->value(), 8);
+    EXPECT_EQ(t.reload().stockPremarketColor, "#FF9800");
+    EXPECT_DOUBLE_EQ(t.reload().stockPremarketOpacity, 0.08);
+    EXPECT_DOUBLE_EQ(t.reload().stockOvernightOpacity, 0.08);
+    // A chart that attaches later starts from the saved look.
+    ASSERT_TRUE(model.apply({{"stockAfterHoursOpacity", 0.2}}).isEmpty());
+    UnifiedGridRenderer next;
+    controls.setRenderer(&next);
+    EXPECT_EQ(next.candles()->stockSessionStyle().fill[1].alpha(), 51);
+    controls.setRenderer(nullptr);
+}
+
+TEST_F(SettingsPresentation, StockSessionsAreFoundByPlainWordsAndFitTheCompactDialog) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    dialog.resize(720, 580);
+    dialog.show();
+    QCoreApplication::processEvents();
+    auto *search = child<QLineEdit>(dialog, "settingsSearch");
+    ASSERT_TRUE(search);
+    const struct { const char *query, *control; } finds[]{
+        {"stock sessions", "showStockSessions"}, {"extended hours", "showStockSessions"},
+        {"premarket", "stockPremarketColor"}, {"pre-market", "stockPremarketColor"},
+        {"after hours", "stockAfterHoursColor"}, {"after-hours colour", "stockAfterHoursColor"},
+        {"postmarket", "stockAfterHoursColor"}, {"overnight", "stockOvernightColor"},
+        {"overnight opacity", "stockOvernightOpacity"}};
+    for (const auto &[query, control] : finds) {
+        SCOPED_TRACE(query);
+        search->clear();
+        dialog.tabs()->setCurrentIndex(3);
+        search->setFocus();
+        search->setText(query);
+        EXPECT_EQ(dialog.tabs()->tabText(dialog.tabs()->currentIndex()), "Chart");
+        QTest::keyClick(search, Qt::Key_Return);
+        ASSERT_TRUE(dialog.focusWidget());
+        EXPECT_EQ(dialog.focusWidget()->objectName(), control);
+    }
+    search->clear();
+    ASSERT_TRUE(model.apply({{"stockPremarketOpacity", 1.0}}).isEmpty());
+    for (const auto size : {QSize(480, 450), QSize(600, 720)}) {
+        SCOPED_TRACE(size.width());
+        dialog.resize(size);
+        ASSERT_TRUE(dialog.selectSection("Chart"));
+        QCoreApplication::processEvents();
+        EXPECT_EQ(dialog.size(), size) << "no wider than before";
+        auto *page = qobject_cast<QScrollArea *>(dialog.tabs()->currentWidget());
+        ASSERT_TRUE(page);
+        EXPECT_EQ(page->horizontalScrollBar()->maximum(), 0);
+        for (const char *name : {"stockPremarketColor", "stockAfterHoursColor", "stockOvernightColor"})
+            expectCaptionFits(child<QPushButton>(dialog, name));
+        auto *edit = child<QSpinBox>(dialog, "stockPremarketOpacity")->findChild<QLineEdit *>();
+        ASSERT_TRUE(edit);
+        EXPECT_EQ(edit->text(), "100%");
+        EXPECT_GE(edit->contentsRect().width() - 4, edit->fontMetrics().horizontalAdvance("100%"));
+    }
 }
 
 // The pointer mode is one saved boolean (crosshair, default on): the header's pointer

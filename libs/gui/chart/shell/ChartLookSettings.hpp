@@ -13,6 +13,7 @@
 namespace heatmap { struct HeatmapChartSettings; }
 namespace chart {
 struct ChartLayers;
+struct StockSessionStyle;
 class ChartViewController;
 }
 class AxisTextService;
@@ -105,6 +106,9 @@ public:
     // The pointer mode (crosshair): the input router and the crosshair layer follow at once.
     void setCrosshair(const heatmap::HeatmapChartSettings& settings);
     bool crosshair() const;
+    // Premarket, after-hours and overnight shading (showStockSessions and its colours): drawn at the next frame.
+    void setStockSessions(const heatmap::HeatmapChartSettings& settings);
+    const StockSessionStyle& stockSessionStyle() const;
     void applyTpoConfig(const ClientTpoConfig& config);
     void setTpoTheme(const QString& theme);
     void setTpoPreset(const QString& preset);

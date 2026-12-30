@@ -100,6 +100,7 @@ set(GRID_CORE_SOURCES
     chart/shell/ChartInputRouter.cpp
     chart/layers/ChartLayerSet.cpp
     chart/layers/VolumeBarLayer.cpp
+    chart/layers/StockSessionLayer.cpp
     chart/layers/LadderLayer.cpp
     chart/layers/PriceLineLayer.cpp
     chart/layers/CrosshairLayer.cpp
@@ -120,6 +121,7 @@ set(GRID_CORE_SOURCES
     chart/feeds/FlowBufferAccess.cpp
     chart/feeds/CvdFeed.cpp
     chart/feeds/RsiPaneFeed.cpp
+    chart/feeds/StockSessionFeed.cpp
     chart/layers/PaneFurniture.cpp
     chart/layers/CvdLayer.cpp
     chart/layers/RsiLayer.cpp
@@ -293,6 +295,7 @@ add_library(sentinel_chart_core STATIC
     chart/core/PaneCamera.hpp
     chart/core/PaneValueAxis.hpp
     chart/core/RsiSeries.hpp
+    chart/core/StockSessionBands.hpp
     chart/core/ChartCamera.hpp
     chart/core/ChartCamera.cpp
     chart/core/ChartSession.hpp
