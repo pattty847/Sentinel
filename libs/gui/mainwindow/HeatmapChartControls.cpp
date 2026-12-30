@@ -107,6 +107,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     renderer->candles()->setPriceLine(m_model->settings());
     renderer->candles()->setCrosshair(m_model->settings());
     renderer->candles()->setStockSessions(m_model->settings());
+    renderer->view()->controller().timeAxis().setSkipWeekends(m_model->settings().skipStockWeekends);
     connect(renderer, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
         disconnect(m_rowsAfterSync);
         if (window) scheduleSync();
@@ -863,6 +864,7 @@ void HeatmapChartControls::onModelChanged(bool explicitManualTick) {
         m_renderer->candles()->setPriceLine(s);
         m_renderer->candles()->setCrosshair(s);
         m_renderer->candles()->setStockSessions(s);
+        m_renderer->view()->controller().timeAxis().setSkipWeekends(s.skipStockWeekends);
     }
     applyLadderSettings();
     applyProfileSettings();

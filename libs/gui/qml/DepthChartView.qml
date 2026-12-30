@@ -1326,7 +1326,8 @@ Rectangle {
                 parent: root
                 pointerItem: timeAxisMouse
                 visible: timeAxisMouse.containsMouse
-                text: "Time axis · drag/scroll to zoom; double-click or Home to reset live view"
+                text: (unifiedGridRenderer.view.skipsWeekends ? "New York dates · weekends skipped" : "Time axis")
+                      + " · drag/scroll to zoom; double-click or Home to reset live view"
             }
 
             WheelHandler {

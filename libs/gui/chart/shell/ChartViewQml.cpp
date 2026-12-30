@@ -20,6 +20,7 @@ void ChartViewQml::bind(ChartViewController& controller, IChartEnvironment& envi
   readout_.bind(controller);
   // Also sent after a frame drew another surface: the columns under the pointer moved.
   connect(this, &ChartViewQml::viewportChanged, this, &ChartViewQml::refreshHover);
+  connect(&controller, &ChartViewController::timeAxisChanged, this, &ChartViewQml::timeAxisChanged);
   connect(&controller.midLock(), &MidLock::enabledChanged, this, &ChartViewQml::lockToMidChanged, Qt::DirectConnection);
 }
 
@@ -85,9 +86,9 @@ bool ChartViewQml::fitView(bool time, bool price) { return controller_->commands
 
 bool ChartViewQml::resetView() { return controller_->commands().resetView(); }
 
-qint64 ChartViewQml::getVisibleTimeStart() const { return getViewState() ? getViewState()->getVisibleTimeStart() : 0; }
+qint64 ChartViewQml::getVisibleTimeStart() const { return controller_ ? controller_->snapshot().start : 0; }
 
-qint64 ChartViewQml::getVisibleTimeEnd() const { return getViewState() ? getViewState()->getVisibleTimeEnd() : 0; }
+qint64 ChartViewQml::getVisibleTimeEnd() const { return controller_ ? controller_->snapshot().end : 0; }
 
 double ChartViewQml::getMinPrice() const { return getViewState() ? getViewState()->getMinPrice() : 0.0; }
 

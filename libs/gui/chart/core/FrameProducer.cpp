@@ -1,4 +1,5 @@
 #include "chart/core/FrameProducer.hpp"
+#include <tuple>
 
 namespace chart {
 
@@ -8,8 +9,8 @@ void FrameProducer::publishFrameContext(const FrameContext& frame, PublishedFram
     published.surfaceDpr = frame.surfaceDpr;
     published.activeTimeframeMs = frame.time.activeTimeframeMs;
     published.viewportValid = frame.viewport.valid;
-    published.viewportTimeStart = frame.viewport.timeStart;
-    published.viewportTimeEnd = frame.viewport.timeEnd;
+    std::tie(published.viewportTimeStart, published.viewportTimeEnd) =
+        realWindow(frame.raster.weekdays, frame.viewport.timeStart, frame.viewport.timeEnd);
     published.viewportMinPrice = frame.viewport.price.min;
     published.viewportMaxPrice = frame.viewport.price.max;
     published.viewportPanVisualOffset = frame.viewport.panVisualOffset;

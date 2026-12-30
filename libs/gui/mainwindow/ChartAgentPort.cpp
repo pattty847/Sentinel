@@ -42,6 +42,7 @@ AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) con
     s.followLive = view.followLive;
     s.autoScale = view.autoScale;
     s.lockMid = view.lockMid;
+    if (view_->timeAxis().dailyStock()) s.skipsWeekends = view_->session().weekdays != nullptr;
     if (live) {
         const auto* source = view_->priceFitter().candleSource();
         const auto* window = source ? source->tickWindow(tf) : nullptr;
@@ -54,7 +55,7 @@ AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) con
     const qint64 end = view.end;
     const double low = view.low;
     const double high = view.high;
-    if (end > start) { s.startMs = start; s.endMs = end; }
+    if (end > start) { s.startMs = start; s.endMs = end; s.axisSpanMs = view.axisSpanMs; }
     if (std::isfinite(low) && std::isfinite(high) && high > low) { s.priceMin = low; s.priceMax = high; }
     s.viewportVersion = view.viewportVersion;
     if (view.width > 0) s.widthPx = view.width;
@@ -66,10 +67,11 @@ AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) con
     const bool compatible = frame.activeTimeframeMs == tf || (!live && !frame.activeTimeframeMs);
     if (const auto& cam = frame.raster; cam.valid && compatible &&
         (!live || (frame.viewportTimeStart == start && frame.viewportTimeEnd == end &&
-                   frame.viewportMinPrice == low && frame.viewportMaxPrice == high)))
-        s.drawn = AgentApi::ViewportSnapshot::Drawn{cam.drawnStartMs, cam.drawnEndMs, cam.drawnMinPrice,
-                                                    cam.drawnMaxPrice, cam.rowPx,
+                   frame.viewportMinPrice == low && frame.viewportMaxPrice == high))) {
+        const auto [from, to] = cam.drawnEpochWindow();
+        s.drawn = AgentApi::ViewportSnapshot::Drawn{from, to, cam.drawnMinPrice, cam.drawnMaxPrice, cam.rowPx,
                                                     cam.free ? cam.colPxF : double(cam.colPx), cam.dpr};
+    }
     return s;
 }
 
@@ -116,8 +118,8 @@ std::pair<int64_t, int64_t> ChartAgentPort::flowViewWindow() const {
     const auto camera = view_->camera().rasterCameraNow();
     const auto view = view_->snapshot();
     if (!camera.valid) return {view.start, view.end};
-    return {std::min<int64_t>(view.start, std::floor(camera.drawnStartMs)),
-            std::max<int64_t>(view.end, std::ceil(camera.drawnEndMs))};
+    const auto [from, to] = camera.drawnEpochWindow();
+    return {std::min<int64_t>(view.start, std::floor(from)), std::max<int64_t>(view.end, std::ceil(to))};
 }
 
 int64_t ChartAgentPort::cvdHistoryAnchor(int64_t start, int64_t timeframe) const {

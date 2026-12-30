@@ -539,6 +539,10 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     form->addRow("Paper position", paperPositionStyle);
     m_binder->choice(settingkey::paperPositionStyle, paperPositionStyle, form, "Show a compact position and live PnL tag at the entry line, or shade the full interval between entry and mark.",
                      SettingsBinder::Unlisted::First);
+    auto *skipWeekends = new QCheckBox("Skip weekends", page);
+    form->addRow("Daily stocks", skipWeekends);
+    m_binder->check(settingkey::skipStockWeekends, skipWeekends, form, "Put Monday next to Friday on 1D stock charts, with New York dates. Holidays keep their gap. "
+                    "Off: weekends take up space. A chart with a candle dated on a weekend always shows them.");
     addStockSessionControls(form, page);
     addTextRuleControls(form, page);
     return page;

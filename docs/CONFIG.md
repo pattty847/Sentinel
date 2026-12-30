@@ -267,6 +267,7 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 | (settings only) `candleBodyOpacity` | 1 | 0..1; 1 is fully opaque. |
 | (settings only) `candleWickWidth` | 1 | Integer 1..3 device pixels, independent of zoom and display scale. |
 | (settings only) `paperPositionStyle` | `tag` | `tag` shows a compact position/PnL pill at a visible entry line; `band` restores the shaded entry-to-mark PnL band. The tag hides when the entry is off-screen. Settings > Chart and the Agent API update it live. |
+| (settings only) `skipStockWeekends` | true | Boolean; leaves Saturday and Sunday out of 1D stock charts, so Monday stands next to Friday (Settings > Chart "Daily stocks: Skip weekends"; layouts keep the current choice). A weekday without a candle, such as a holiday, keeps its empty column. Time labels and the crosshair then name New York dates in any `timeZoneId`. Off: candles are spaced by elapsed time and labels follow `timeZoneId`. If a daily candle is dated on a weekend, or does not start at midnight New York, the whole chart uses elapsed time so that no candle is hidden. The time axis tooltip names the axis in use. Switching keeps the dates and prices in view and loads nothing. Candles, volume, prices and drawings keep their real times. Crypto, tick and other stock intervals never skip time. |
 | (settings only) `showStockSessions` | true | Boolean; shades premarket, after-hours and overnight time behind the candles and volume of 15m and 4h stock charts (Settings > Chart > Stock sessions; layouts keep the current choice). Regular hours keep the plain background. The hours are the ones Yahoo announces, at their true times: 09:30 falls inside the 08:00 candle on 4h. Overnight is shaded only between two announced, consecutive dates. Weekends, holidays and dates with unknown hours stay plain. Daily and longer intervals, crypto and execution charts never shade. |
 | (settings only) `stockPremarketColor`, `stockAfterHoursColor`, `stockOvernightColor` | `#FF9800`, `#2664FF`, `#D500FF` | Shade of each session (`#RRGGBB`). |
 | (settings only) `stockPremarketOpacity`, `stockAfterHoursOpacity`, `stockOvernightOpacity` | 0.08 | Each 0..1, clamped. 0 hides that session only. |
@@ -382,8 +383,8 @@ fields, dialogs and active drawings keep their own input. Shift+F10 on the chart
 opens all chart controls. Both that menu and the chart menu offer Keyboard Shortcuts.
 
 On a stock or crypto time chart, `F` frames about the newest 100 loaded candles and their
-prices, and turns auto price scale on. It counts candles, so nights and weekends do not use
-them up. With no candles loaded it does nothing. Arrows or Shift+WASD pan. A tap moves one bar,
+prices, and turns auto price scale on. It counts candles, so nights, weekends and holidays do not
+use them up. With no candles loaded it does nothing. Arrows or Shift+WASD pan. A tap moves one bar,
 or about 5% of the height. Hold the key to keep moving, and release it to stop at once. Moving
 through time turns follow live off. Moving price turns auto price scale and lock to mid off.
 Plain `A` and `L` still toggle follow live. The keys need plot focus. Click the plot or a lower

@@ -6,7 +6,8 @@ struct ChartSession;
 class IChartEnvironment;
 
 // Raw timestamps and exclusive bucket ends are deliberately separate. Minute
-// anchors already describe an exclusive heatmap end; trades describe events.
+// anchors already describe an exclusive heatmap end; trades describe events. Both are camera ms
+// (GridViewState), so placement can compare them with the stored view.
 struct LiveEdge {
     static constexpr int64_t kMinuteMs = 60000;
     static int64_t bucketEnd(int64_t timeMs, int64_t tfMs);

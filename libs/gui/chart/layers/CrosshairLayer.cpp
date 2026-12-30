@@ -101,7 +101,10 @@ crosshair::TimeReadout CrosshairLayer::timeReadout(const ChartFrame& frame) cons
         timeMs = double(*exchangeMs);
         precisionMs = 1;
     }
-    return {true, (next_.xDev + 0.5) / frame.context.raster.dpr, timeMs, precisionMs, zone_.offsetAt(timeMs), next_.xDev, next_.onBar};
+    // An axis of New York weekdays names New York dates, whatever the chart's zone is.
+    const auto* weekdays = frame.context.raster.weekdays;
+    const int offset = weekdays ? int(weekdays->offsetAt(timeMs) / 1000) : zone_.offsetAt(timeMs);
+    return {true, (next_.xDev + 0.5) / frame.context.raster.dpr, timeMs, precisionMs, offset, next_.xDev, next_.onBar};
 }
 
 void CrosshairLayer::updateNodes(const ChartFrame&, LayerNodeContext& context) {

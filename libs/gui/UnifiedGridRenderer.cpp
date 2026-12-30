@@ -274,7 +274,7 @@ void UnifiedGridRenderer::setActiveSymbol(const QString& symbol) {
   }
   sLog_Render("active symbol changed, clearing chart data: prev=" << m_view->session().symbol
               << " symbol=" << normalized);
-  m_view->zoomGlide().land();
+  m_view->leaveSymbol();
   m_view->priceCarry().capture();
   m_view->session().setSymbol(normalized);
   m_layers.input->select(normalized);

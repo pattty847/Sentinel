@@ -37,6 +37,19 @@ TEST(AgentApiSnapshots, TickCandlesNameTheirAxis) {
     EXPECT_EQ(viewportJson(view)["data"].toObject()["axis"].toString(), "executions");
     view.meta.symbol = "BTC-USD";
     EXPECT_FALSE(viewportJson(view)["data"].toObject().contains("axis"));
+    // A 1D stock chart: the bounds stay real, the scale is the axis' own.
+    view.meta.symbol = "EQ:AAPL";
+    view.startMs = 1'797'570'000'000; // Fri Dec 18 to Tue Dec 22, 2026
+    view.endMs = 1'797'915'600'000;
+    view.widthPx = 1000;
+    view.axisSpanMs = 172'800'000;
+    view.skipsWeekends = true;
+    auto stock = viewportJson(view)["data"].toObject();
+    EXPECT_EQ(stock["axis"].toString(), "weekdays");
+    EXPECT_EQ(stock["endMs"].toInteger() - stock["startMs"].toInteger(), 4 * 86'400'000LL);
+    EXPECT_DOUBLE_EQ(stock["zoom"].toObject()["msPerPx"].toDouble(), 172'800);
+    view.skipsWeekends = false;
+    EXPECT_EQ(viewportJson(view)["data"].toObject()["axis"].toString(), "elapsed");
 }
 
 TEST(AgentApiControls, BodiesAndBounds) {
@@ -812,7 +825,7 @@ TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem)
              "bidGradient", "askGradient", "sensitivityMin", "sensitivityMax", "opacity", "smoothZoomOut", "gpuCapBytes",
              "uploadBudgetBytes", "prefetchTiles", "liveMinIntervalMs", "showTelemetry", "showTrades", "tradesAboveCandles", "showPriceLine", "crosshair",
              "tradeMinNotional", "bubblePlacement", "bubblesOverFootprint", "paperPositionStyle",
-             "showStockSessions", "stockPremarketColor", "stockPremarketOpacity", "stockAfterHoursColor", "stockAfterHoursOpacity",
+             "skipStockWeekends", "showStockSessions", "stockPremarketColor", "stockPremarketOpacity", "stockAfterHoursColor", "stockAfterHoursOpacity",
              "stockOvernightColor", "stockOvernightOpacity", "timeZoneId", "showLabels", "labelCurrency", "labelCurrencySymbol",
              "textMinPx", "textMaxPx", "textPadPx", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
              "candleWickWidth", "candleBodyFraction", "candleMaxBodyPx", "showVolumeBars", "volumeBandPercent", "volumeOpacity",
@@ -944,6 +957,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"bubblePlacement", "slot", [](S& s) { s.bubblePlacement = "slot"; }},
         {"bubblesOverFootprint", "dim", [](S& s) { s.bubblesOverFootprint = "dim"; }},
         {"paperPositionStyle", "band", [](S& s) { s.paperPositionStyle = "band"; }},
+        {"skipStockWeekends", false, [](S& s) { s.skipStockWeekends = false; }},
         {"showStockSessions", false, [](S& s) { s.showStockSessions = false; }},
         {"stockPremarketColor", "#135790", [](S& s) { s.stockPremarketColor = "#135790"; }},
         {"stockPremarketOpacity", 0.2, [](S& s) { s.stockPremarketOpacity = 0.2; }},

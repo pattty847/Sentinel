@@ -11,7 +11,8 @@ int64_t LiveEdge::bucketEnd(int64_t timeMs, int64_t tfMs) {
 
 int64_t LiveEdge::anchorMs(const ChartSession& session, const IChartEnvironment& environment, int64_t tfMs) {
     if (!environment.attached() || tfMs <= 0) return 0;
-    if (instrument::candlesOnly(session.symbol)) return session.candleEndMs;
+    if (instrument::candlesOnly(session.symbol))
+        return session.candleEndMs > 0 ? axisTime(session.weekdays, session.candleEndMs) : 0;
     return tfMs >= kMinuteMs ? environment.liveAnchorMs() : session.lastTradeMs;
 }
 

@@ -32,7 +32,7 @@
 #include <vector>
 
 #define HEATMAP_DIALOG_CHART_KEYS(KEY) \
-    KEY(timeZoneId) KEY(showPriceLine) KEY(crosshair) KEY(paperPositionStyle) KEY(showStockSessions) \
+    KEY(timeZoneId) KEY(showPriceLine) KEY(crosshair) KEY(paperPositionStyle) KEY(skipStockWeekends) KEY(showStockSessions) \
     KEY(stockPremarketColor) KEY(stockPremarketOpacity) KEY(stockAfterHoursColor) KEY(stockAfterHoursOpacity) \
     KEY(stockOvernightColor) KEY(stockOvernightOpacity) KEY(textMinPx) KEY(textMaxPx) KEY(textPadPx)
 #define HEATMAP_DIALOG_CANDLES_KEYS(KEY) \

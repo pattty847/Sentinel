@@ -35,6 +35,7 @@ chart_raster::RasterInputs ChartCamera::rasterInputs(const FrameViewportSnapshot
     in.densityLimitMs = environment_.limits().densityTimeMs;
     in.anchorFracX = viewport.anchorFracX;
     in.anchorFracY = viewport.anchorFracY;
+    in.weekdays = session_.weekdays;
     return in;
 }
 

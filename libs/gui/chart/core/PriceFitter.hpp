@@ -47,7 +47,8 @@ private:
     struct SpanBounds { int64_t least, most; };
     SpanBounds timeSpanBounds(int64_t tf) const;
     void collectRecentBars(const CandleBar& newest, int64_t tf);
-    VisibleBars collectVisibleBars(int64_t tf, double drawnStart, double drawnEnd, double& lo, double& hi);
+    // The bars a window of camera ms (GridViewState) shows.
+    VisibleBars collectVisibleBars(int64_t tf, double cameraStart, double cameraEnd, double& lo, double& hi);
     bool centreAndSpan(PriceRange& range, size_t used, double current, bool candlesOnly) const;
     void applySpanLimits(PriceRange& range) const;
     std::pair<double, double> snapToRows(PriceRange& range, const FitContext& context);

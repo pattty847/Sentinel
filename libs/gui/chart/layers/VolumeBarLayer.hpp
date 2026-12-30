@@ -24,6 +24,7 @@ private:
         QRectF surface, drawRect;
         double dpr, dataStart, offset, span, clipRight;
         bool snap, drawable;
+        const WeekdayAxis* weekdays;
         bool operator==(const Key&) const = default;
     };
     std::shared_ptr<VolumeState> state_;

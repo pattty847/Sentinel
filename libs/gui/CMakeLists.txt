@@ -299,6 +299,10 @@ add_library(sentinel_chart_core STATIC
     chart/core/ChartCamera.hpp
     chart/core/ChartCamera.cpp
     chart/core/ChartSession.hpp
+    chart/core/WeekdayAxis.hpp
+    chart/core/WeekdayAxis.cpp
+    chart/core/TimeAxisPolicy.hpp
+    chart/core/TimeAxisPolicy.cpp
     models/ChartInterval.hpp
     chart/core/LiveTickPolicy.hpp
     chart/core/LiveTickPolicy.cpp

@@ -137,6 +137,12 @@ Read `meta.symbol` and the `axis` in the viewport and candle replies before inte
 - An offline BTC replay has `meta.symbol` equal to `TICK:BTC-USD`, `axis` equal to `executions`
   and `unitsPerExecution` equal to 1000. Its positions count verified execution ranks.
   Calendar and ordinary pair charts keep their time coordinates.
+- A 1D stock chart names its `axis` in the viewport reply: `weekdays` when the picture skips Saturday
+  and Sunday, `elapsed` when it does not. That is either the `skipStockWeekends` setting or a candle
+  that no weekday can hold. `startMs`, `endMs` and `drawn` are real epoch milliseconds on both, in
+  reads and writes. On `weekdays` a window that starts in a weekend starts on Monday 00:00 New York,
+  one that ends there ends on Saturday 00:00, and one inside a weekend shows the weekday on each
+  side. Read the viewport back for the bounds in use. `zoom.msPerPx` leaves the skipped time out.
 
 A live projection includes its decimal-string `generation` and `revision`, and `stream` is
 `syncing` or `live`. A syncing projection may already contain observed history. Recheck the
@@ -279,6 +285,7 @@ the current process. The reply reports normalized settings after validation.
 | `bubblePlacement` | `individual`, `auto`, or `slot`; see [Trade bubbles](#trade-bubbles). |
 | `bubblesOverFootprint` | `over` or `dim`. |
 | `paperPositionStyle` | `tag` or `band`. |
+| `skipStockWeekends` | Boolean; `true` leaves Saturday and Sunday out of 1D stock charts. The viewport's `axis` tells which axis is in use. |
 | `showStockSessions` | Boolean shading of announced premarket, after-hours and overnight time on 15m and 4h stock charts. |
 | `stockPremarketColor`, `stockAfterHoursColor`, `stockOvernightColor` | `#RRGGBB`. |
 | `stockPremarketOpacity`, `stockAfterHoursOpacity`, `stockOvernightOpacity` | Numeric 0..1. Zero hides that session. |

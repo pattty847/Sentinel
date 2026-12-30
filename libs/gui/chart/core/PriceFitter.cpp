@@ -64,7 +64,8 @@ std::optional<std::pair<qint64, qint64>> PriceFitter::gpuFitTimeWindow() const {
   const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
   const int64_t dataEnd = LiveEdge::endMs(controller_.session(), environment_, tf);
   if (dataEnd <= 0) return std::nullopt;
-  const int64_t dataStart = firstAvailable(controller_.session().symbol, tf, environment_, candles_);
+  int64_t dataStart = firstAvailable(controller_.session().symbol, tf, environment_, candles_);
+  if (dataStart > 0) dataStart = axisTime(controller_.session().weekdays, dataStart);
   const auto [minSpan, maxSpan] = timeSpanBounds(tf);
   int64_t span = maxSpan;
   bool fits = false;
@@ -93,7 +94,11 @@ std::optional<std::pair<qint64, qint64>> PriceFitter::gpuFitTimeWindow() const {
 void PriceFitter::collectRecentBars(const CandleBar& newest, int64_t tf) {
   const auto& symbol = controller_.session().symbol;
   const qint64 end = barEnd(newest, tf);
-  const qint64 limit = std::max<qint64>(candles_->oldestTimeMs(symbol, tf), end - timeSpanBounds(tf).most);
+  // The widest view back from the newest candle, on the axis: skipped weekends take none of it.
+  const auto* axis = controller_.session().weekdays;
+  const qint64 newestEnd = axisTime(axis, end);
+  const qint64 widest = realWindow<qint64>(axis, newestEnd - timeSpanBounds(tf).most, newestEnd).first;
+  const qint64 limit = std::max<qint64>(candles_->oldestTimeMs(symbol, tf), widest);
   bars_.clear();
   qint64 start = end;
   for (int64_t back = kRecentCandles * tf; start > limit && bars_.size() < size_t(kRecentCandles); back *= 2) {
@@ -112,8 +117,8 @@ std::optional<std::pair<qint64, qint64>> PriceFitter::recentCandleWindow() {
     return std::nullopt;
   collectRecentBars(newest, tf);
   if (bars_.empty()) return std::nullopt;
-  const qint64 first = bars_[bars_.size() - std::min(bars_.size(), size_t(kRecentCandles))].timeStartMs;
-  qint64 dataEnd = barEnd(bars_.back(), tf);
+  const qint64 first = axisTime(session.weekdays, bars_[bars_.size() - std::min(bars_.size(), size_t(kRecentCandles))].timeStartMs);
+  qint64 dataEnd = axisTime(session.weekdays, barEnd(bars_.back(), tf));
   // Following: end where the next live step would put the view, so that it does not move again.
   if (controller_.viewPtr()->isAutoScrollEnabled())
     dataEnd = std::max<qint64>(dataEnd, LiveEdge::endMs(session, environment_, tf));
@@ -142,8 +147,10 @@ std::optional<std::pair<double, double>> PriceFitter::gpuFitPriceWindow(qint64 s
   return snapToRows(range, {drawnStart, drawnEnd});
 }
 
-PriceFitter::VisibleBars PriceFitter::collectVisibleBars(int64_t tf, double drawnStart, double drawnEnd,
+PriceFitter::VisibleBars PriceFitter::collectVisibleBars(int64_t tf, double cameraStart, double cameraEnd,
                                                        double& lo, double& hi) {
+  // Bars keep their real times: compare them with the window's.
+  const auto [drawnStart, drawnEnd] = realWindow(controller_.session().weekdays, cameraStart, cameraEnd);
   const qint64 first = static_cast<qint64>(std::floor(drawnStart)), last = static_cast<qint64>(std::ceil(drawnEnd));
   // From the bucket that contains the view start: visibleBars selects by bar
   // start, and the candle that starts before the view and ends inside it counts.
@@ -274,7 +281,8 @@ void PriceFitter::candlesDirty(const QString& symbol, int64_t timeframeMs, qint6
   if (timeframeMs != tf) return;
   // The window drawn on screen (a drag commits only at release).
   const auto [shownStart, shownEnd] = controller_.viewPtr()->displayedTimeWindow();
-  const auto [drawnStart, drawnEnd] = controller_.camera().drawnTimeWindow(shownStart, shownEnd);
+  const auto [cameraStart, cameraEnd] = controller_.camera().drawnTimeWindow(shownStart, shownEnd);
+  const auto [drawnStart, drawnEnd] = realWindow(controller_.session().weekdays, cameraStart, cameraEnd);
   const qint64 viewStart =
       recording::floorDiv(static_cast<qint64>(std::floor(drawnStart)), tf) * tf;
   if (std::max(dirtyEnd, dirtyStart + tf) <= viewStart || double(dirtyStart) >= drawnEnd)

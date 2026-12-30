@@ -136,6 +136,7 @@ const std::vector<Def> &defs() {
         choice("bubblePlacement", &S::bubblePlacement, {"individual", "auto", "slot"}, "Trade bubbles at exchange time, per bar side at VWAP (slot), or chosen by column width (auto)."),
         choice("bubblesOverFootprint", &S::bubblesOverFootprint, {"over", "dim"}, "Keep trade bubbles at full opacity over footprint numbers, or dim them to 35%."),
         choice("paperPositionStyle", &S::paperPositionStyle, {"tag", "band"}, "Paper position as a compact PnL tag at the entry line, or a full-width entry-to-mark band."),
+        flag("skipStockWeekends", &S::skipStockWeekends, "Leave Saturday and Sunday out of 1D stock charts and label them with New York dates; holidays keep their space. False spaces candles by elapsed time."),
         flag("showStockSessions", &S::showStockSessions, "Shade announced premarket, after-hours and overnight time on 15m and 4h stock charts."),
         color("stockPremarketColor", &S::stockPremarketColor, "Premarket shade on 15m and 4h stock charts."),
         number("stockPremarketOpacity", &S::stockPremarketOpacity, 0, 1, "Premarket shade opacity; 0 hides it."),
@@ -493,6 +494,7 @@ void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettin
     restored.showWallRadar = current.showWallRadar;
     restored.showPriceLine = current.showPriceLine;
     restored.crosshair = current.crosshair;
+    restored.skipStockWeekends = current.skipStockWeekends;
     restored.showStockSessions = current.showStockSessions;
     restored.showVolumeBars = current.showVolumeBars;
     restored.extendHeatmap = current.extendHeatmap;

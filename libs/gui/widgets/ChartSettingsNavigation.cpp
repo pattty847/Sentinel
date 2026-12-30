@@ -37,6 +37,7 @@ QString synonyms(const QString &name) {
     if (name == "footerMode") return "adaptive text colored cells";
     if (name == "palettePreset") return "gradient stops colors colours bid ask look";
     if (name == "timeZoneId") return "clock timezone";
+    if (name == "skipStockWeekends") return "saturday sunday weekday trading days";
     if (name == "showStockSessions") return "extended hours background shading equity";
     if (name == "stockPremarketColor") return "colour pre-market extended hours";
     if (name == "stockAfterHoursColor") return "colour after-hours postmarket post-market extended hours";

@@ -35,6 +35,7 @@ struct HeatmapChartSettings {
     std::string bubblePlacement = "individual";
     std::string bubblesOverFootprint = "over";
     std::string paperPositionStyle = "tag";
+    bool skipStockWeekends = true; // 1D stock charts leave Saturday and Sunday out of the time axis
     // Announced premarket, after-hours and overnight time behind 15m and 4h stock charts.
     bool showStockSessions = true;
     std::string stockPremarketColor = "#FF9800", stockAfterHoursColor = "#2664FF", stockOvernightColor = "#D500FF";

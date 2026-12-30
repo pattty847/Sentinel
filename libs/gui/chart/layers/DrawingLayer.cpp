@@ -214,7 +214,7 @@ QSGNode* DrawingLayer::createContainer() {
 static bool sameProjection(const TimeAxisMapping& old, const TimeAxisMapping& m) {
     return old.valid == m.valid && old.srcRect == m.srcRect && old.drawRect == m.drawRect &&
         old.dataStartMs == m.dataStartMs && old.dataMaxPrice == m.dataMaxPrice &&
-        old.appendMs == m.appendMs && old.tickSize == m.tickSize;
+        old.appendMs == m.appendMs && old.tickSize == m.tickSize && old.weekdays == m.weekdays;
 }
 
 void DrawingLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {

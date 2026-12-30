@@ -239,7 +239,24 @@ no menu item for another replay.
    Regular split-adjusted daily OHLC supplies local calendar days, Monday weeks
    and calendar months. Holidays with no rows stay blank. UTC ends are exclusive.
    Zoom uses a nominal 30-day month. Refreshes respect the follow-live switch.
-4. **Add a subscription provider.** Implement another feed behind the factory. Keep credentials,
+4. A 1D chart skips weekends (`skipStockWeekends`). `WeekdayAxis` maps an instant to
+   New York weekdays: a weekday is one column, a weekend lies on the seam between Friday's
+   end and Monday's start, and a holiday keeps its column. Only the picture counts weekdays.
+   `GridViewState` and `RasterCamera` hold positions on the axis, so pan, zoom, glide and
+   follow-live stay linear. Everything else keeps epoch milliseconds and converts at the
+   camera: `TimeAxisMapping` (its bounds and helpers), `MappingFrameContext`,
+   `ChartViewController::snapshot` and `realWindow`, the heatmap view, the Agent API and QML.
+   `RasterCamera::xDev` and `drawnStartMs` are axis positions. For real times use
+   `epochToXDev`, `epochAtXDev` and `drawnEpochWindow`. A null axis is elapsed time and
+   passes values through unchanged.
+   `TimeAxisPolicy` chooses the axis when a page, symbol, interval or the setting changes,
+   never per frame, and converts the stored view in the same step. It lands a zoom and
+   commits a drag first. A symbol or interval is always left on elapsed time. One candle
+   that no weekday can hold puts the whole series on elapsed time.
+   Drawings keep epoch anchors and are never rewritten. Moving a whole mark shifts its
+   anchors by one elapsed time, so its width can change by up to two columns when an end
+   crosses a weekend. The date range tool reports real elapsed time.
+5. **Add a subscription provider.** Implement another feed behind the factory. Keep credentials,
    venue mapping, rate limits, reconnects and entitlements inside that adapter. Give each
    source its own cache namespace and include adjustment basis and session in cache identity
    if configurable. Keep quotes, consolidated trades and depth distinct. Before enabling

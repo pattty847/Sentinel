@@ -53,6 +53,7 @@ ChartViewController::ChartViewController(IChartEnvironment& environment, IHeatma
 void ChartViewController::setTimeframe(int64_t next) {
     if (!timeframeSwitch_.request(next)) return;
     zoomGlide_.land();
+    timeAxis_.leave();
     const auto inputs = timeframeSwitch_.capture(next);
     timeframeSwitch_.updateLimits(inputs);
     const auto plan = timeframeSwitch_.plan(inputs);
@@ -61,11 +62,18 @@ void ChartViewController::setTimeframe(int64_t next) {
         syncGpuView();
         if (view_->isAutoScrollEnabled()) emit liveRenderTick();
     }
+    timeAxis_.enter();
     emit livePlacement_.lineMayMove();
     emit timeframeChanged(next);
 }
 
+void ChartViewController::leaveSymbol() {
+    zoomGlide_.land();
+    timeAxis_.leave();
+}
+
 void ChartViewController::symbolSwitched() {
+    timeAxis_.enter();
     livePlacement_.symbolSwitched();
     emit livePlacement_.lineMayMove();
     syncGpuView(); // the layer plans the inherited view for the new symbol
@@ -97,8 +105,8 @@ PriceSpanLimits ChartViewController::priceLimits() {
 
 void ChartViewController::syncGpuView() {
     if (!environment_.attached() || !view_->isTimeWindowValid()) return;
-    heatmap::gpu::ViewWindow view{static_cast<double>(view_->getVisibleTimeStart()),
-                                  static_cast<double>(view_->getVisibleTimeEnd()), view_->getMinPrice(),
+    const auto [start, end] = realWindow({view_->getVisibleTimeStart(), view_->getVisibleTimeEnd()});
+    heatmap::gpu::ViewWindow view{static_cast<double>(start), static_cast<double>(end), view_->getMinPrice(),
                                   view_->getMaxPrice()};
     // Source admission uses the stored integer-ms span, never a rounded rest/glide.
     sink_.setView(view, flags().priceKnown);
@@ -120,8 +128,10 @@ double ChartViewController::gpuLivePrice() const {
 
 chart::ViewSnapshot chart::ChartViewController::snapshot() const {
     const auto size = environment_.surface();
-    return {view_->getVisibleTimeStart(), view_->getVisibleTimeEnd(), session_.timeframeMs,
+    const auto [start, end] = realWindow({view_->getVisibleTimeStart(), view_->getVisibleTimeEnd()});
+    return {start, end, session_.timeframeMs,
             view_->getMinPrice(), view_->getMaxPrice(), size.widthLogical, size.heightLogical,
             view_->getViewportVersion(), view_->isTimeWindowValid(), view_->isAutoScrollEnabled(),
-            view_->autoPriceScale(), midLock_.enabled()};
+            view_->autoPriceScale(), midLock_.enabled(),
+            view_->getVisibleTimeEnd() - view_->getVisibleTimeStart()};
 }

@@ -50,8 +50,8 @@ bool candleCrosses(const std::vector<chart::CandleBar>& bars, int64_t windowEnd,
                    const chart_raster::RasterCamera& raster, const QRectF& plot, const QRectF& box) {
   if (!(raster.dpr > 0) || !(raster.tick > 0) || !(raster.tfMs > 0)) return false;
   const auto crosses = [&](double from, double to, double high, double low) {
-    const double x1 = plot.left() + raster.xDev(from) / raster.dpr;
-    const double x2 = plot.left() + raster.xDev(to) / raster.dpr;
+    const double x1 = plot.left() + raster.epochToXDev(from) / raster.dpr;
+    const double x2 = plot.left() + raster.epochToXDev(to) / raster.dpr;
     if (std::max(x1, x2) < box.left() - 3 || std::min(x1, x2) > box.right() + 3) return false;
     const double y1 = plot.top() + raster.yDev(high) / raster.dpr;
     const double y2 = plot.top() + raster.yDev(low) / raster.dpr;
@@ -128,7 +128,7 @@ void ChartTextLayer::refreshCandles() {
     if (!candleCaptureEnabled_ || !candleView_ || !candleSource_) return;
     ++candleRefreshCount_;
     auto* view = candleView_->viewPtr();
-    const auto [start, end] = view->displayedTimeWindow();
+    const auto [start, end] = candleView_->realWindow(view->displayedTimeWindow());
     const int64_t tf = candleView_->session().timeframeMs;
     captureCandles_.clear();
     if (candleSource_->available() && end > start && tf > 0)
@@ -163,7 +163,7 @@ void ChartTextLayer::fillQuietBars(int64_t start, int64_t end, int64_t tf) {
 void ChartTextLayer::candlesDirty(const QString& symbol, int64_t timeframeMs, int64_t start, int64_t end) {
     if (!candleCaptureEnabled_ || !candleView_ || symbol != candleView_->session().symbol ||
         timeframeMs != candleView_->session().timeframeMs) return;
-    const auto [visibleStart, visibleEnd] = candleView_->viewPtr()->displayedTimeWindow();
+    const auto [visibleStart, visibleEnd] = candleView_->realWindow(candleView_->viewPtr()->displayedTimeWindow());
     if (end > visibleStart && start < visibleEnd) {
         refreshCandles();
         if (visible_ && labelCandles_ && heatmap_.queueUpdate) heatmap_.queueUpdate();

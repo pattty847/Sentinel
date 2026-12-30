@@ -565,6 +565,19 @@ target_link_libraries(test_KeyboardPan PRIVATE GTest::gtest_main sentinel_chart_
 add_test(NAME KeyboardPanTests COMMAND test_KeyboardPan)
 set_tests_properties(KeyboardPanTests PROPERTIES LABELS "render;fast")
 
+add_executable(test_WeekdayAxis test_weekday_axis.cpp)
+target_include_directories(test_WeekdayAxis PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_WeekdayAxis PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
+add_test(NAME WeekdayAxisTests COMMAND test_WeekdayAxis)
+set_tests_properties(WeekdayAxisTests PROPERTIES LABELS "render;fast")
+
+# Daily stocks on the chart as it is wired: candles, volume, labels, crosshair and the Agent API (no GPU).
+add_executable(test_DailyStockAxis test_daily_stock_axis.cpp)
+target_include_directories(test_DailyStockAxis PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_DailyStockAxis PRIVATE sentinel_gui_lib GTest::gtest Qt6::Gui Qt6::Quick)
+add_test(NAME DailyStockAxisTests COMMAND test_DailyStockAxis)
+set_tests_properties(DailyStockAxisTests PROPERTIES LABELS "render;fast" TIMEOUT 120)
+
 add_executable(test_ViewCommands test_view_commands.cpp)
 target_include_directories(test_ViewCommands PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_ViewCommands PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)

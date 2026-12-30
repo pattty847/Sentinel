@@ -10,8 +10,9 @@ qint64 floorDiv(qint64 a, qint64 b) {
     return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
 }
 qint64 floorMod(qint64 a, qint64 b) { return a - floorDiv(a, b) * b; }
-// The first date on or after `d` that starts a period of `count` units.
-QDate periodStartOnOrAfter(QDate d, DisplayTime::Calendar unit, int count) {
+} // namespace
+
+QDate DisplayTime::periodStartOnOrAfter(QDate d, Calendar unit, int count) {
     switch (unit) {
     case DisplayTime::Calendar::Days:
         return d.addDays((count - floorMod(d.toJulianDay(), count)) % count);
@@ -27,7 +28,6 @@ QDate periodStartOnOrAfter(QDate d, DisplayTime::Calendar unit, int count) {
     }
     return d;
 }
-} // namespace
 
 DisplayTime& DisplayTime::instance() {
     static DisplayTime time;

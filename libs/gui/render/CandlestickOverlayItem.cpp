@@ -197,6 +197,7 @@ bool mappingChanged(const TimeAxisMapping& a, const TimeAxisMapping& b) {
     // INV-005: timeOffset is shader-only ring wrap for heatmap sampling.
     // Candle geometry uses mapping helpers (world->screen), so timeOffset must not drive dirty.
     return a.valid != b.valid ||
+        a.weekdays != b.weekdays ||
         a.drawRect != b.drawRect ||
         a.srcRect != b.srcRect ||
         a.dataStartMs != b.dataStartMs ||
@@ -579,7 +580,8 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         if (mapping.viewportColumns && mapping.appendMs > 0) {
             const double tf = mapping.appendMs;
             // Session hours, weeks and calendar months can straddle UTC grid boundaries.
-            sliceStart = instrument::calendarBars(m_symbol) ? timeStart - 2 * m_timeframeMs
+            const qint64 from = mapping.weekdays ? qint64(std::floor(mapping.viewStartMs)) : timeStart;
+            sliceStart = instrument::calendarBars(m_symbol) ? from - 2 * m_timeframeMs
                          : static_cast<qint64>(std::floor(mapping.viewStartMs / tf) * tf);
             sliceEnd = static_cast<qint64>(std::ceil(mapping.viewEndMs));
         }

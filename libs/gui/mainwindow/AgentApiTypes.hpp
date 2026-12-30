@@ -117,6 +117,9 @@ struct ViewportSnapshot {
     Metadata meta;
     std::optional<qint64> startMs;
     std::optional<qint64> endMs;
+    // The stored span on the time axis: endMs - startMs without the weekends the axis skips.
+    std::optional<qint64> axisSpanMs;
+    std::optional<bool> skipsWeekends; // 1D stock charts only
     std::optional<double> priceMin;
     std::optional<double> priceMax;
     std::optional<qint64> heatmapTimeframeMs;

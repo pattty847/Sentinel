@@ -16,7 +16,7 @@ struct MappingFrameContext {
     qint64 activeTimeframeMs = 0;
 
     bool viewportValid = false;
-    qint64 viewportTimeStart = 0;
+    qint64 viewportTimeStart = 0; // epoch ms on every axis
     qint64 viewportTimeEnd = 0;
     double viewportMinPrice = 0.0;
     double viewportMaxPrice = 0.0;

@@ -46,9 +46,8 @@ double PriceCarryPolicy::capturePrice() {
         const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
         auto* view = controller_.viewPtr();
         auto& bars = controller_.priceFitter().scratchBars();
-        candles->visibleBars(controller_.session().symbol, tf,
-                             recording::floorDiv(view->getVisibleTimeStart(), tf) * tf,
-                             view->getVisibleTimeEnd(), bars);
+        const auto [start, end] = controller_.realWindow({view->getVisibleTimeStart(), view->getVisibleTimeEnd()});
+        candles->visibleBars(controller_.session().symbol, tf, recording::floorDiv(start, tf) * tf, end, bars);
         for (auto it = bars.rbegin(); it != bars.rend() && !(now > 0); ++it)
             if (std::isfinite(it->close) && it->close > 0) now = it->close;
     }

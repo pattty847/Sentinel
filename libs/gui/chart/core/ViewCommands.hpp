@@ -26,6 +26,7 @@ public:
     bool fitRecentCandles();
     QString applyViewportRequest(const ViewportRequest& request);
     bool resetView();
+    // Epoch bounds, as every window from outside the chart.
     void setViewport(qint64 timeStart, qint64 timeEnd, double priceMin, double priceMax);
     void resetZoom();
     void beginPanAt(double x, double y);

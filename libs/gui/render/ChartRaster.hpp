@@ -42,6 +42,7 @@ struct RasterInputs {
     double anchorFracX = 0.5, anchorFracY = 0.5;
     double maxTimeSpanMs = 0; // optional tighter integration limit; always <= kMaxChartColumns intervals
     double densityLimitMs = 0; // preserve the legacy raster within this stored span; continuous beyond it
+    const chart::WeekdayAxis* weekdays = nullptr; // what timeStart and timeEnd count (null: elapsed epoch ms)
 };
 
 // Last frame's rest camera (rowPx 0: none yet): its integers, and the price axis's
@@ -53,6 +54,8 @@ struct RasterStep {
     bool operator==(const RasterStep &) const = default;
 };
 
+// Times here are the camera's own ms: epoch ms, or weekday ms on a chart that skips weekends
+// (`weekdays`). Zoom, pan and glide stay linear in them. Real times convert in the last three helpers.
 struct RasterCamera {
     bool valid = false;
     int rowPx = 0, colPx = 0; // P and C: device pixels per row and per column
@@ -83,6 +86,10 @@ struct RasterCamera {
     double storedRowPx = 0;
     // Without a supplied tick, tick is just the price of one device pixel.
     bool tickSupplied = true;
+    const chart::WeekdayAxis* weekdays = nullptr;
+    double epochToXDev(double epochMs) const { return xDev(chart::axisTime(weekdays, epochMs)); }
+    double epochAtXDev(double x) const { return weekdays ? weekdays->fromAxis(timeAtXDev(x)) : timeAtXDev(x); }
+    std::pair<double, double> drawnEpochWindow() const { return chart::realWindow(weekdays, drawnStartMs, drawnEndMs); }
     RasterStep step() const {
         return {rowPx, colPx, free && (rowPxF != rowPx || topF != topRowIndex), tick, storedRowPx};
     }
