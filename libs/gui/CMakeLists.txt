@@ -326,6 +326,8 @@ add_library(sentinel_chart_core STATIC
     chart/core/CandleLabelPolicy.hpp
     chart/core/CandleReadout.hpp
     chart/core/CandleReadout.cpp
+    chart/core/CandleHover.hpp
+    chart/core/CandleHover.cpp
     chart/core/BarCountdown.hpp
     chart/core/BarCountdown.cpp
     chart/core/ZoomController.hpp

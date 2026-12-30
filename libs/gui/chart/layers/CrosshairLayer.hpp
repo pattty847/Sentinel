@@ -1,13 +1,16 @@
 #pragma once
 // The chart crosshair (Settings > Chart > Crosshair, the header's pointer toggle): thin
-// dashed guides through the free pointer across the price plot, one horizontal and one
-// vertical, each one device pixel wide, and the price the pointer reads on the price
-// axis. The time it reads goes to the panes below (PaneRenderSource::crosshairTime): the
+// dashed guides across the price plot, one horizontal and one vertical, each one device
+// pixel wide, and the price the pointer reads on the price axis. The horizontal guide is on
+// the free pointer. The vertical one stands on the drawn wick of the candle under the
+// pointer and reads that candle's start; where no single candle is drawn it is on the
+// pointer too. The time it reads goes to the panes below (PaneRenderSource::crosshairTime): the
 // indicator panes draw the same column, the time axis its badge. A pointer over one of those
 // panes shows the column here too, without a row or a price. Both readouts come from the frame's drawn camera, so a
-// camera that moves under a still pointer updates them; the guides stay on the pointer.
-// The input router feeds the pointer (hover and drag moves) and hides it on leave,
-// deactivation or a mode switch; the layer never reads a QObject.
+// camera that moves under a still pointer updates them. The input router feeds the pointer
+// (hover and drag moves) with the candle under it, and hides it on leave, deactivation or a
+// mode switch; the layer never reads a QObject. It takes the candle only while the drawn
+// camera still has the pointer inside it, so a late one is never pointed at.
 // Foreground plane, after the text: above every chart label, so the price badge covers
 // the axis label it lands on. The guide mesh is rebuilt only when the plot's device size
 // changes; a pointer or camera move rewrites the vertices it has. Nothing allocates in
@@ -17,12 +20,21 @@
 #include "chart/layers/CrosshairBadge.hpp"
 #include "chart/layers/IChartLayer.hpp"
 #include <cstdint>
+#include <optional>
 
 class QSGGeometryNode;
 class QSGOpacityNode;
 struct PaneRenderSource;
 
 namespace chart {
+struct FootprintPresentation;
+// How the chart draws its candles: what decides whether and where a wick is.
+struct CandleLook {
+    bool visible = true, line = false;
+    int wickWidth = 1;
+    double bodyFraction = 0.85, maxBodyPx = 71;
+    bool operator==(const CandleLook&) const = default;
+};
 class CrosshairLayer final : public IChartLayer {
 public:
     // Kept clear at the price axis' bottom for a scaled symbol's unit tag (DepthChartView's
@@ -39,6 +51,10 @@ public:
     bool enabled() const { return enabled_; }
     void setPointer(crosshair::Pointer pointer) { pointer_ = pointer; }
     const crosshair::Pointer& pointer() const { return pointer_; }
+    // The candle under the pointer (hoveredBar); empty: the vertical guide stays free.
+    void setBar(const crosshair::Bar& bar) { bar_ = bar; }
+    const crosshair::Bar& bar() const { return bar_; }
+    void setCandles(const CandleLook& look) { candles_ = look; }
     void setFormat(crosshair::Format format) { format_ = format; }
     const crosshair::Format& format() const { return format_; }
     // The chart zone's offsets: GUI-owned, rebuilt in place by the input router; the
@@ -48,6 +64,7 @@ public:
     // candle's first execution, and hidden where there is no candle.
     ExecutionClock& executions() { return executions_; }
     const QRectF* axisReserved = nullptr; // current frame, laid out before the crosshair
+    FootprintPresentation* footprint = nullptr; // the candles' own spine decision, read in sync
     // Observers (tests).
     const crosshair::Guides& drawn() const { return drawn_; }
     const CrosshairBadge& priceBadge() const { return price_; }
@@ -69,6 +86,8 @@ private:
         QRectF reserved;
         bool operator==(const BadgeKey&) const = default;
     };
+    void standOnCandle(const ChartFrame&);
+    std::optional<int> wickColumn(const ChartFrame&) const;
     crosshair::TimeReadout timeReadout(const ChartFrame&) const;
     double badgeTick(const chart_raster::RasterCamera&) const;
     void placeGuides(const Plot& plot);
@@ -77,6 +96,8 @@ private:
     // GUI-thread values, read only while the GUI thread is blocked in sync.
     bool enabled_ = true;
     crosshair::Pointer pointer_;
+    crosshair::Bar bar_;
+    CandleLook candles_;
     crosshair::Format format_;
     crosshair::ZoneTable zone_;
     ExecutionClock executions_;

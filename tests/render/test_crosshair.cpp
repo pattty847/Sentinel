@@ -65,6 +65,51 @@ TEST(Crosshair, ACameraMovingUnderAStillPointerChangesTheReadoutNotTheGuides) {
     EXPECT_NEAR(after.price - before.price, -12.25 / 4 * 0.5, 1e-9);
 }
 
+TEST(Crosshair, OnACandleOnlyTheColumnAndTheTimeMove) {
+    const auto cam = camera();
+    const auto free = place(cam, {true, 100.3, 50.7}, cam.widthDev, cam.heightDev);
+    const Bar bar{1'700'000'020'000, 1'700'000'021'000, 1000};
+    ASSERT_TRUE(bar.holds(free.timeMs, cam.tfMs));
+    const auto on = onBar(free, bar, 204, cam.widthDev);
+    EXPECT_TRUE(on.onBar);
+    EXPECT_EQ(on.xDev, 204);
+    EXPECT_DOUBLE_EQ(on.timeMs, double(bar.startMs));
+    EXPECT_EQ(on.yDev, free.yDev);
+    EXPECT_EQ(on.price, free.price);
+    for (const int outside : {-1, cam.widthDev}) EXPECT_EQ(onBar(free, bar, outside, cam.widthDev), free) << outside;
+    EXPECT_EQ(onBar({}, bar, 204, cam.widthDev), Guides{}) << "hidden guides stay hidden";
+}
+
+TEST(Crosshair, ACandleHoldsItsOwnIntervalAtItsOwnTimeframe) {
+    const Bar bar{1000, 1600, 1000}; // a shortened one
+    EXPECT_TRUE(bar.holds(1000, 1000));
+    EXPECT_TRUE(bar.holds(1599.9, 1000));
+    EXPECT_FALSE(bar.holds(1600, 1000)) << "the end belongs to what follows";
+    EXPECT_FALSE(bar.holds(999.9, 1000));
+    EXPECT_FALSE(bar.holds(1200, 500)) << "a frame of another timeframe";
+    EXPECT_FALSE(Bar{}.holds(0, 0)) << "no candle";
+    EXPECT_EQ(bar.coverFrom(1300), 1000);
+    EXPECT_EQ(bar.coverFrom(500), 500);
+    EXPECT_EQ(Bar{}.coverFrom(500), 500);
+}
+
+// A UTC day candle starts at 19:00 the evening before in New York: the date alone would name
+// the wrong day.
+TEST(Crosshair, ADayCandleThatStartsInsideTheZonesDayShowsItsClock) {
+    constexpr int64_t day = 86'400'000, start = 1'766'016'000'000; // 2025-12-18 00:00 UTC
+    TimeReadout read{true, 0, double(start), day, 0, 0, true};
+    EXPECT_EQ(time(read.timeMs, read.precisionMs(), read.offsetSeconds), "2025-12-18");
+    read.offsetSeconds = -5 * 3600;
+    EXPECT_EQ(time(read.timeMs, read.precisionMs(), read.offsetSeconds), "2025-12-17 19:00");
+    read.timeMs += 5 * 3'600'000; // a stock's day starts at New York's midnight
+    EXPECT_EQ(time(read.timeMs, read.precisionMs(), read.offsetSeconds), "2025-12-18");
+    read.timeMs += 1;
+    read.onBar = false;
+    EXPECT_EQ(read.precisionMs(), day) << "a free guide keeps the interval's precision";
+    read = {true, 0, double(start), 3'600'000, 1800, 0, true};
+    EXPECT_EQ(read.precisionMs(), 3'600'000) << "below a day the clock always shows";
+}
+
 TEST(Crosshair, HiddenOutsideThePlotOffThePointerOrWithoutAMappableCamera) {
     const auto cam = camera();
     EXPECT_FALSE(place(cam, {false, 10, 10}, 800, 600).shown) << "the pointer left";

@@ -2102,6 +2102,31 @@ TEST(FootprintCells, WindowNormalisationAccountsForEachBarsScale) {
     EXPECT_NEAR(share(v[18]), askShare / 2, .01);
     EXPECT_EQ(v[0].a, 255);
 }
+// Bars are collected newest first, then outward from the view. Coverage must still ascend: a
+// candle finds its spine by binary search.
+TEST(FootprintCells, PublishedCoverageAscendsHoweverTheBarsWereCollected) {
+    auto series = footprintSeries();
+    const auto bar = series.bars[0];
+    for (int i : {-2, -1, 1, 2, 3}) {
+        series.bars[i * 1000] = bar;
+        series.bars[i * 1000].bar.startMs = i * 1000;
+    }
+    series.bars[1000].bar = withdrawnFlowBar(1000); // no rows: no coverage
+    chart::FootprintPresentation look;
+    look.enabled = true;
+    chart::FlowMailbox mailbox(&look.coverage);
+    const auto frame = footprintFrame();
+    ASSERT_TRUE(chart::FlowFeed::bin(mailbox.back(), series, frame));
+    ASSERT_TRUE(mailbox.post());
+    ASSERT_GE(look.coverage.barCount, 3) << "the view and overscan on both sides";
+    EXPECT_LT(look.coverage.bars[0].from, 0);
+    for (int i = 0; i < look.coverage.barCount; ++i) {
+        const double from = look.coverage.bars[size_t(i)].from;
+        if (i) EXPECT_LT(look.coverage.bars[size_t(i - 1)].from, from);
+        EXPECT_TRUE(look.spineBar(frame.raster, from)) << from;
+    }
+    EXPECT_FALSE(look.spineBar(frame.raster, 1000));
+}
 TEST(FootprintCells, InvalidBarDoesNotWithdrawCompatibleBars) {
     auto out = std::make_unique<chart::FlowSnapshot>();
     auto series = footprintSeries(0.3);
@@ -6543,6 +6568,68 @@ TEST(CrosshairLayer, AFinePriceWiderThanTheAxisExtendsInwardAndStaysAboveTheUnit
     h.layer.setFormat({});
     h.draw(pepe);
     EXPECT_GT(h.layer.priceBadge().pill().bottom(), 80 - chart::CrosshairLayer::kUnitTagReservePx) << "plain: to the bottom";
+}
+
+// The badge is opaque and wider than a label. On a candle it can cut two of them, so a label it
+// reaches goes whole. A free guide draws over the labels as before.
+TEST(PaneFrames, ACandlesTimeLeavesOutWholeAxisLabelsItReachesAndRestoresThem) {
+    CrosshairApp app;
+    QQuickWindow window;
+    PaneProvider provider;
+    provider.source->mapping = footprintFrame();
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 48; params.charset = " 0123456789.,:-";
+    ASSERT_TRUE(provider.source->atlas.build(params));
+    auto& axis = *provider.source->timeText;
+    std::vector<TimeAxisText::Tick> ticks{{50, "04:00"}, {125, "08:00"}, {200, "12:00"}, {275, "16:00"}, {350, "20:00"}};
+    axis.publish(ticks, .25f);
+    PaneTestItem item;
+    item.setParentItem(window.contentItem()); item.setKind(ChartPaneItem::TimeAxis);
+    item.setSize({400, 24});
+    item.setMappingProvider(&provider);
+    std::unique_ptr<QSGNode> root(item.updatePaintNode(nullptr, nullptr));
+    const auto pill = [&] {
+        return quadRect(*static_cast<QSGGeometryNode*>(root->lastChild()->firstChild())->geometry(), 0);
+    };
+    // The characters the pane submitted for each tick, for the cursor it was given.
+    const auto drawn = [&](const chart::crosshair::TimeReadout& cursor) {
+        provider.source->crosshairTime = cursor;
+        window.afterSynchronizing();
+        std::vector<int> characters(ticks.size());
+        for (const auto& glyph : axis.glyphs)
+            for (size_t i = 0; i < ticks.size(); ++i)
+                characters[i] += std::abs(glyph.rect.center().x() - ticks[i].position) < 25;
+        return characters;
+    };
+    const auto cursor = [](double x, bool onBar) {
+        return chart::crosshair::TimeReadout{true, x, 1766068320000.0, 14'400'000, 0, int(x), onBar};
+    };
+    const std::vector<int> all{5, 5, 5, 5, 5};
+    EXPECT_EQ(drawn({}), all);
+    EXPECT_EQ(drawn(cursor(200, false)), all) << "a free guide";
+    for (const double dpr : {1., 1.5, 2.}) {
+        SCOPED_TRACE(dpr);
+        provider.source->mapping.surfaceDpr = provider.source->mapping.raster.dpr = dpr;
+        EXPECT_EQ(drawn(cursor(200.3, true)), (std::vector<int>{5, 0, 0, 0, 5})) << "none cut at either edge";
+        const QRectF badge = pill();
+        EXPECT_GT(badge.left(), 125 - 18) << "the fixture's neighbours must reach under the badge";
+        EXPECT_LT(badge.left(), 125 + 18);
+        EXPECT_GT(badge.right(), 275 - 18);
+        EXPECT_LT(badge.right(), 275 + 18);
+        EXPECT_EQ(drawn(cursor(50, true)), (std::vector<int>{0, 0, 5, 5, 5})) << "the badge as clamped to the left edge";
+        EXPECT_EQ(drawn(cursor(50, false)), all) << "the same place without a candle";
+    }
+    // One label just beside the painted badge, one with room to spare.
+    drawn(cursor(200, true));
+    ticks = {{pill().left() - 18.5, "08:00"}, {pill().right() + 30, "16:00"}};
+    axis.publish(ticks, .25f);
+    EXPECT_EQ(drawn(cursor(200, true)), (std::vector<int>{0, 5})) << "touching goes, clear stays";
+    const auto draws = chart_panes::drawCount(root.get());
+    window.afterSynchronizing();
+    EXPECT_EQ(chart_panes::drawCount(root.get()), draws) << "a still guide redraws nothing";
+    EXPECT_EQ(drawn({}), (std::vector<int>{5, 5})) << "the pointer left";
+    item.setParentItem(nullptr);
 }
 
 TEST(PaneFrames, ANarrowTimeAxisShowsTheTimeWithoutTheDate) {

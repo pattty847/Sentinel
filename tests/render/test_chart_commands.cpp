@@ -11,6 +11,7 @@
 #include "models/ChartInstrument.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "models/TimeAxisModel.hpp"
+#include "render/PaneRenderSource.hpp"
 #include "render/PaperTradeOverlayModel.hpp"
 #include "themes/FontManager.hpp"
 #include "themes/HeaderMenuStyle.hpp"
@@ -156,6 +157,31 @@ protected:
         EXPECT_EQ(camera->autoPriceScale(), automatic);
     }
 };
+
+// The chart as QML wires it: the candle toggle and the candle style reach the time guide.
+TEST_F(ChartNavigation, TheTimeGuideReadsTheHoveredCandlesStartWhileCandlesAreDrawn) {
+    canvas->candles()->setCrosshair(heatmap::HeatmapChartSettings{});
+    const auto start = origin + 60 * minute;
+    const auto guide = [&] { return canvas->paneRenderSource()->crosshairTime; };
+    const auto onCandle = [&] { return guide().shown && qint64(guide().timeMs) == start; };
+    const auto free = [&] { return guide().shown && guide().timeMs > double(start) && guide().timeMs < double(start + minute); };
+    // The middle of the candle, again until the plot has its final width.
+    ASSERT_TRUE(QTest::qWaitFor([&] {
+        const auto cam = canvas->currentFrameContext().raster;
+        const double x = cam.xDev(double(start) + 0.5 * double(minute)) / cam.dpr;
+        QTest::mouseMove(view, canvas->mapToScene({x, 120}).toPoint());
+        return onCandle();
+    }));
+    EXPECT_TRUE(camera->readout().hasBar());
+    ASSERT_TRUE(root->setProperty("candlesEnabled", false));
+    EXPECT_TRUE(QTest::qWaitFor(free)) << "nothing drawn to stand on";
+    ASSERT_TRUE(root->setProperty("candlesEnabled", true));
+    EXPECT_TRUE(QTest::qWaitFor(onCandle));
+    canvas->candles()->setCandleStyle(2);
+    EXPECT_TRUE(QTest::qWaitFor(free)) << "a line has no wick";
+    canvas->candles()->setCandleStyle(0);
+    EXPECT_TRUE(QTest::qWaitFor(onCandle));
+}
 
 TEST_F(ChartNavigation, FFramesTheRecentCandlesOnBothAxes) {
     key(Qt::Key_F, Qt::ShiftModifier);

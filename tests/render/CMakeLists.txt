@@ -534,6 +534,13 @@ target_link_libraries(test_Crosshair PRIVATE GTest::gtest_main sentinel_chart_co
 add_test(NAME CrosshairTests COMMAND test_Crosshair)
 set_tests_properties(CrosshairTests PROPERTIES LABELS "render;fast")
 
+# The vertical guide against the wick vertices the candle overlay wrote (the real chart item, no GPU).
+add_executable(test_CrosshairCandle test_crosshair_candle.cpp)
+target_include_directories(test_CrosshairCandle PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_CrosshairCandle PRIVATE sentinel_gui_lib GTest::gtest Qt6::Gui Qt6::Quick)
+add_test(NAME CrosshairCandleTests COMMAND test_CrosshairCandle)
+set_tests_properties(CrosshairCandleTests PROPERTIES LABELS "render;fast" TIMEOUT 120)
+
 add_executable(test_price_axis_label test_price_axis_label.cpp)
 target_include_directories(test_price_axis_label PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_price_axis_label PRIVATE GTest::gtest_main)

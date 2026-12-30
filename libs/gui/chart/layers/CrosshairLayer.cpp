@@ -1,6 +1,8 @@
 #include "chart/layers/CrosshairLayer.hpp"
 #include "chart/core/ChartFrame.hpp"
+#include "chart/core/FootprintLod.hpp"
 #include "chart/core/PriceAxisLabel.hpp"
+#include "render/CandlePixelGeometry.hpp"
 #include "render/PaneRenderSource.hpp"
 #include "chart/layers/PaneTimeGuide.hpp"
 #include <QSGGeometryNode>
@@ -41,6 +43,7 @@ QSGNode* CrosshairLayer::createContainer() {
 void CrosshairLayer::sync(const ChartFrame& frame) {
     const auto& cam = frame.context.raster;
     next_ = crosshair::place(cam, enabled_ ? pointer_ : crosshair::Pointer{}, cam.widthDev, cam.heightDev);
+    standOnCandle(frame);
     nextPlot_ = {cam.widthDev, cam.heightDev, cam.dpr};
     float scale = 1;
     int column = 0;
@@ -53,6 +56,33 @@ void CrosshairLayer::sync(const ChartFrame& frame) {
     nextBadge_ = {next_, badgeTick(cam), format_, scale, bounds.width() + frame.context.rightGutterPx, double(column), bounds.height(),
                   axisReserved ? *axisReserved : QRectF()};
     panes_.crosshairTime = next_.shown ? timeReadout(frame) : crosshair::TimeReadout{};
+}
+
+void CrosshairLayer::standOnCandle(const ChartFrame& frame) {
+    const auto& cam = frame.context.raster;
+    if (!next_.shown || !candles_.visible || executions_.active || !bar_.holds(next_.timeMs, cam.tfMs)) return;
+    if (const auto column = wickColumn(frame)) next_ = crosshair::onBar(next_, bar_, *column, cam.widthDev);
+}
+
+// The device column of the wick CandlestickOverlayItem draws for the hovered candle in this
+// frame, from the same mapping, widths and snapping. Empty where that candle has no wick of
+// its own: a line chart, or candles that share a pixel column.
+std::optional<int> CrosshairLayer::wickColumn(const ChartFrame& frame) const {
+    const auto& f = frame.context;
+    const auto& m = f.mapping;
+    const double dpr = f.surfaceDpr > 0 && std::isfinite(f.surfaceDpr) ? f.surfaceDpr : 1.0;
+    if (!m.valid || m.cellW * dpr < 1.0) return {};
+    const bool spines = footprint && footprint->spine(f.raster);
+    if (candles_.line && !spines) return {};
+    const double start = double(bar_.startMs);
+    const double left = m.timeToScreenX(start);
+    const double right = m.timeToScreenX(format_.equity ? double(bar_.endMs) : start + m.appendMs);
+    if ((right - left) * dpr < 1.0 - 1e-6) return {}; // a shortened session candle
+    const bool snap = candle_pixels::axisSnap(f.raster).x;
+    const auto body = spines && footprint->coverage.covers(f.raster, start)
+        ? candle_pixels::footprintSpine(left, dpr, snap)
+        : candle_pixels::body(left, right, 0, 0, dpr, snap, true, candles_.bodyFraction, candles_.maxBodyPx).x;
+    return candle_pixels::wickColumn(body, candles_.wickWidth, dpr, snap);
 }
 
 // Tick candles and equities have no heatmap to supply a price tick. The rows are then one
@@ -71,7 +101,7 @@ crosshair::TimeReadout CrosshairLayer::timeReadout(const ChartFrame& frame) cons
         timeMs = double(*exchangeMs);
         precisionMs = 1;
     }
-    return {true, (next_.xDev + 0.5) / frame.context.raster.dpr, timeMs, precisionMs, zone_.offsetAt(timeMs), next_.xDev};
+    return {true, (next_.xDev + 0.5) / frame.context.raster.dpr, timeMs, precisionMs, zone_.offsetAt(timeMs), next_.xDev, next_.onBar};
 }
 
 void CrosshairLayer::updateNodes(const ChartFrame&, LayerNodeContext& context) {
@@ -83,7 +113,7 @@ void CrosshairLayer::updateNodes(const ChartFrame&, LayerNodeContext& context) {
         badge_ = {};
         return;
     }
-    // The readout moves with the camera; the guides only with the pointer or the plot.
+    // The readout moves with the camera; the guides only with the pointer, its candle or the plot.
     const bool moved = !drawn_.shown || next_.xDev != drawn_.xDev || next_.yDev != drawn_.yDev ||
         next_.timeOnly != drawn_.timeOnly;
     if (moved || nextPlot_ != plot_) placeGuides(nextPlot_);
@@ -95,7 +125,7 @@ void CrosshairLayer::updateNodes(const ChartFrame&, LayerNodeContext& context) {
     } else if (nextBadge_ != badge_ || !price_.shown()) placePrice(nextBadge_, context);
 }
 
-// A dashed row and column through the pointer's device pixel. The dash pattern starts
+// A dashed row and column through the guides' device pixels. The dash pattern starts
 // at the plot's top-left, so the dashes never crawl as the pointer moves.
 void CrosshairLayer::placeGuides(const Plot& plot) {
     const auto d = crosshair::dashes(plot.dpr);

@@ -267,7 +267,7 @@ void ChartTextLayer::prepareStrokes(const ChartFrame& frame) {
         const double x = m.timeToScreenX(bar.timeStartMs);
         auto body = candle_pixels::body(x, m.timeToScreenX(bar.timeStartMs + m.appendMs),
             m.priceToScreenY(bar.open), m.priceToScreenY(bar.close), dpr, snap.x, snap.y, fraction_, maxBody_);
-        const bool spine = spines && fp.spineBar(f.raster, bar.timeStartMs);
+        const bool spine = spines && fp.coverage.covers(f.raster, bar.timeStartMs);
         if (spine) body.x = candle_pixels::footprintSpine(x, dpr, snap.x);
         const auto wick = candle_pixels::wick(body.x, wickWidth_, dpr, snap.x);
         if (candle_pixels::bodyAlpha(opacity_))

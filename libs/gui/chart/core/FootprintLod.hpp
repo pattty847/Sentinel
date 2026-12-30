@@ -103,6 +103,8 @@ struct FootprintCoverage {
     static constexpr int kMaxBars = kFootprintMaxBars;
     uint64_t revision = 0;
     struct Bar { double from = 0, to = 0, low = 0, high = 0; bool operator==(const Bar&) const = default; };
+    // The first barCount, ascending by `from`: FlowFeed sorts each snapshot by bar start before
+    // FlowMailbox::post copies it here. Starts are unique in its series.
     std::array<Bar, kMaxBars> bars{};
     int barCount = 0;
     double tick = 0;
@@ -110,6 +112,15 @@ struct FootprintCoverage {
     bool tickSupplied = true;
     bool fixed = false;
     uint64_t scopeGeneration = 0;
+    // A bar that starts at `start` has rows among the drawn prices. Only its start identifies it;
+    // of equal starts, any one with such rows counts.
+    template<class Raster> bool covers(const Raster& raster, double start) const {
+        const auto end = bars.begin() + barCount;
+        auto bar = std::lower_bound(bars.begin(), end, start, [](const Bar& b, double at) { return b.from < at; });
+        for (; bar != end && bar->from == start; ++bar)
+            if (bar->high > raster.drawnMinPrice && bar->low < raster.drawnMaxPrice) return true;
+        return false;
+    }
 };
 enum class FootprintFill { Intensity, Length, Both };
 
@@ -136,13 +147,9 @@ struct FootprintPresentation {
             (coverage.fixed || sameFootprintTick(raster, coverage)) &&
             raster.tfMs == coverage.timeframeMs && coverage.barCount > 0;
     }
+    // One bar's answer. A caller that already holds spine() for this raster asks coverage.covers().
     template<class Raster> bool spineBar(const Raster& raster, double start) {
-        if (!spine(raster)) return false;
-        for (int i = 0; i < coverage.barCount; ++i) {
-            const auto& bar = coverage.bars[size_t(i)];
-            if (bar.from == start && bar.high > raster.drawnMinPrice && bar.low < raster.drawnMaxPrice) return true;
-        }
-        return false;
+        return spine(raster) && coverage.covers(raster, start);
     }
 };
 } // namespace chart

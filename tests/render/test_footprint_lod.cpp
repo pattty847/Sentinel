@@ -349,6 +349,77 @@ TEST(FootprintLod, SpineOnlyForCoveredBarAndMatchingFrame) {
     look.enabled = false; EXPECT_EQ(look.stage(raster), FootprintStage::Hidden);
 }
 
+// The producer publishes bars ascending by start. The lookup must answer as a plain walk would.
+TEST(FootprintLod, ASpineIsFoundByItsExactStartAmongManyBars) {
+    struct Raster {
+        bool valid = true, tickSupplied = true;
+        double dpr = 1, colPxF = 100, rowPxF = 18, tick = 1;
+        int64_t tfMs = 1000;
+        double drawnMinPrice = 95, drawnMaxPrice = 105;
+    } raster;
+    chart::FootprintPresentation look;
+    look.enabled = true;
+    auto& coverage = look.coverage;
+    coverage.tick = 1; coverage.timeframeMs = 1000;
+    const auto walk = [&](double start) {
+        for (int i = 0; i < coverage.barCount; ++i) {
+            const auto& bar = coverage.bars[size_t(i)];
+            if (bar.from == start && bar.high > raster.drawnMinPrice && bar.low < raster.drawnMaxPrice) return true;
+        }
+        return false;
+    };
+    for (const int count : {1, 2, 3, 64, 65, chart::FootprintCoverage::kMaxBars}) {
+        SCOPED_TRACE(count);
+        // Every other second trades. Each third bar lies above the view, each seventh below it.
+        for (int i = 0; i < count; ++i) {
+            const double from = i * 2000.;
+            const double low = i % 3 == 1 ? 105 : i % 7 == 5 ? 90 : 99;
+            coverage.bars[size_t(i)] = {from, from + 1000, low, low + 5};
+        }
+        coverage.barCount = count;
+        const double last = (count - 1) * 2000.;
+        EXPECT_TRUE(look.spineBar(raster, 0)) << "the first";
+        for (const double start : {-2000., -1., 0., 1., 1000., 2000., 10000., last - 2000, last - 1000, last - 1, last,
+                                   last + 1, last + 1000, last + 2000})
+            EXPECT_EQ(look.spineBar(raster, start), walk(start)) << start;
+    }
+    coverage.barCount = 2;
+    coverage.bars[0] = {0, 1000, 99, 103}; coverage.bars[1] = {1000, 2000, 99, 103}; coverage.bars[2] = {2000, 3000, 99, 103};
+    EXPECT_TRUE(look.spineBar(raster, 1000)) << "the last";
+    EXPECT_FALSE(look.spineBar(raster, 2000)) << "left over from a longer publication";
+    EXPECT_FALSE(look.spineBar(raster, 500)) << "inside a bar is not its start";
+}
+
+TEST(FootprintLod, ACoveredBarNeedsRowsInsideTheDrawnPrices) {
+    struct Raster {
+        bool valid = true, tickSupplied = true;
+        double dpr = 1, colPxF = 100, rowPxF = 18, tick = 1;
+        int64_t tfMs = 1000;
+        double drawnMinPrice = 95, drawnMaxPrice = 105;
+    } raster;
+    chart::FootprintPresentation look;
+    look.enabled = true;
+    auto& coverage = look.coverage;
+    coverage.tick = 1; coverage.timeframeMs = 1000; coverage.barCount = 3;
+    coverage.bars[0] = {0, 1000, 99, 103}; coverage.bars[2] = {2000, 3000, 99, 103};
+    struct Case { double low, high; bool drawn; };
+    for (const auto& c : {Case{90, 95, false}, Case{90, 95.5, true}, Case{105, 110, false}, Case{104.5, 110, true},
+                          Case{90, 110, true}, Case{99, 103, true}}) {
+        coverage.bars[1] = {1000, 2000, c.low, c.high};
+        EXPECT_EQ(look.spineBar(raster, 1000), c.drawn) << c.low << ".." << c.high;
+        EXPECT_TRUE(look.spineBar(raster, 0));
+        EXPECT_TRUE(look.spineBar(raster, 2000));
+    }
+    // Two entries of one start: the one with rows in view decides, whichever comes first.
+    for (const bool first : {true, false}) {
+        coverage.bars[0] = {1000, 2000, first ? 99. : 110., first ? 103. : 115.};
+        coverage.bars[1] = {1000, 2000, first ? 110. : 99., first ? 115. : 103.};
+        EXPECT_TRUE(look.spineBar(raster, 1000)) << first;
+        EXPECT_TRUE(look.spineBar(raster, 2000)) << first;
+        EXPECT_FALSE(look.spineBar(raster, 0)) << first;
+    }
+}
+
 namespace {
 // Independent decimal oracle for values of at least 1: round a string to three significant
 // digits by carrying through its digits, place the decimal point and suffix, drop trailing

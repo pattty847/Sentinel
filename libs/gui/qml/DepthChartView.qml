@@ -560,7 +560,7 @@ Rectangle {
                 root.currentActiveTimeframe = unifiedGridRenderer.view.timeframeMs
             }
 
-            onCandleBufferChanged: view.readout.refresh()
+            onCandleBufferChanged: view.refreshHover()
             // The crosshair feeds the readout itself. In the arrow mode the item takes no hover.
             HoverHandler {
                 enabled: root.headerModel !== null && !root.headerModel.crosshair

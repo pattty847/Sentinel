@@ -64,6 +64,15 @@ Reading read(const ICandleSource* source, const QString& symbol, int64_t timefra
     return {missing(*source, symbol, timeframeMs, t, nowMs), {}};
 }
 
+crosshair::Bar guideBar(const ICandleSource* source, const QString& symbol, int64_t timeframeMs, double timeMs,
+                        std::vector<CandleBar>& scratch) {
+    if (instrument::executionAxis(symbol)) return {};
+    // The clock only tells one missing candle from another, and every missing one is empty here.
+    const auto reading = read(source, symbol, timeframeMs, timeMs, scratch, 0);
+    if (reading.state != State::Bar || !(reading.bar.volume > 0 || instrument::calendarBars(symbol))) return {};
+    return {reading.bar.timeStartMs, reading.bar.timeEndMs, timeframeMs};
+}
+
 double priceStep(double rowTick, double price, sentinel::PriceDisplayUnit unit) {
     const double shown = std::abs(unit.toDisplay(price));
     const bool row = std::isfinite(rowTick) && rowTick > 0;

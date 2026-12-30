@@ -31,7 +31,7 @@ public:
     void setAccent(unsigned rgb) { accent_=rgb; }
     void hide(QQuickWindow* window, const ChartTextAtlas& atlas);
     bool shown() const { return shown_; }
-    QRectF pill() const { return pill_; }        // what is on screen (tests)
+    QRectF pill() const { return pill_; }        // what is on screen; null while hidden
     const QString& text() const { return text_; } // the last measured text (tests)
     size_t capacityBytes() const { return size_t(text_.capacity()) * sizeof(QChar) + glyphs_.capacity() * sizeof(ChartGlyphInstance); }
 private:

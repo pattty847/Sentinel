@@ -24,6 +24,8 @@ public:
     void bind(ChartViewController& controller, IChartEnvironment& environment, ChartInputRouter& input);
     QObject* drawings() const;
     Q_INVOKABLE void arrowCursor(double x, double y, bool inside);
+    // Reads the candle under a still pointer again, for the guide and the legend alike.
+    Q_INVOKABLE void refreshHover();
     QObject* readoutObject() { return &readout_; }
     CandleReadoutQml& readout() { return readout_; }
     ChartViewController& controller() const { return *controller_; }

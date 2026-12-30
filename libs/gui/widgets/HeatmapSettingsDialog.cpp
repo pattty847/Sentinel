@@ -531,6 +531,7 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     auto *crosshair = new QCheckBox("Crosshair", page);
     form->addRow("Pointer", crosshair);
     m_binder->check(settingkey::crosshair, crosshair, form, "Follow the pointer with thin dashed guides and show its price and time on the axes. "
+                    "Over a candle, the vertical guide stands on its wick and shows when it started. "
                     "Off: the regular arrow. Also the header's pointer toggle.");
     auto *paperPositionStyle = new QComboBox(page);
     paperPositionStyle->addItem("Compact tag", "tag");

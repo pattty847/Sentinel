@@ -24,6 +24,15 @@ void ChartLayers::bindFlowFeeds(ChartViewController& view, const PublishedFrame&
     QObject::connect(&look, &chart::ChartLookSettings::candleStyleChanged, &item, syncCandles);
     QObject::connect(&look, &chart::ChartLookSettings::candleAppearanceChanged, &item, syncCandles);
     syncCandles();
+    // Both changes already request a frame: the look above, the visibility in its setter.
+    const auto syncGuide = [this, &look, &visibility] {
+        crosshair.setCandles({visibility.candlesVisible(), look.candleStyle() == 2, look.candleWickWidth(),
+                              look.candleBodyFraction(), double(look.candleMaxBodyPx())});
+    };
+    QObject::connect(&look, &ChartLookSettings::candleStyleChanged, &item, syncGuide);
+    QObject::connect(&look, &ChartLookSettings::candleAppearanceChanged, &item, syncGuide);
+    QObject::connect(&visibility, &LayerVisibility::layerVisibilityChanged, &item, syncGuide);
+    syncGuide();
     heatmap.bindView(view);
     profileFeed.bind(view);
     profiles.bind(profileFeed, visibility);

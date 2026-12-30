@@ -783,7 +783,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         const double xEnd = mapping.timeToScreenX(endOf(c));
         const double yOpen = mapping.priceToScreenY(c.open);
         const double yClose = mapping.priceToScreenY(c.close);
-        const bool spine = footprintSpine && footprint->spineBar(frame.raster, double(c.timeStartMs));
+        const bool spine = footprintSpine && footprint->coverage.covers(frame.raster, double(c.timeStartMs));
         auto body = candle_pixels::body(x, xEnd, yOpen, yClose, dpr, snap.x, snap.y,
                                         m_bodyFraction, m_maxBodyPx);
         if (aggregate) {
