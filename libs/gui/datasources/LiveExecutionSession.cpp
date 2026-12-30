@@ -380,6 +380,14 @@ std::optional<Window> LiveExecutionSession::repairWindow(Range visible) {
     // A volume selection's turn is what its own ids have cost on this lease,
     // never what an earlier, different hole left behind.
     if (volume()) repairs_ = 0;
+    // The recorded scope is one inclusive id range. A volume request therefore
+    // ends at the first gap it cannot take along, so that it never charges a
+    // gap it did not ask for. Before anything is selected, gaps that cannot be
+    // served are passed over and a later independent one can still be reached.
+    const auto skip = [&] {
+        status_.uncertain = true;
+        return volume() && repair.has_value();
+    };
     for (const auto gap : *gaps) {
         if (gap.last < visible.first || gap.first > visible.last) continue;
         // A retune, small pan or partial repair cannot buy another pair of
@@ -387,13 +395,13 @@ std::optional<Window> LiveExecutionSession::repairWindow(Range visible) {
         const auto overlaps = [gap](Range range) { return range.first <= gap.last && gap.first <= range.last; };
         const auto used = unsigned(std::count_if(repairAttempts_.begin(), repairAttempts_.end(), overlaps));
         if (used >= Retries) {
-            status_.uncertain = true;
+            if (skip()) break;
             continue;
         }
         const auto a = store_.find(token_, gap.first - 1);
         const auto b = store_.find(token_, gap.last + 1);
         if (!a || !b || (volume() && std::min(a->exchangeMs, b->exchangeMs) < floor_)) {
-            status_.uncertain = true; // unknown brackets, or older than this demand may fetch
+            if (skip()) break; // unknown brackets, or older than this demand may fetch
             continue;
         }
         // Arrival order and even exchange time can be inverted. Include BOTH
@@ -409,7 +417,7 @@ std::optional<Window> LiveExecutionSession::repairWindow(Range visible) {
             expand(repairScope_, gap);
             repairs_ = std::max(repairs_, used); // includes prior selections when retrying a busy reply
         }
-        else status_.uncertain = true;
+        else if (skip()) break;
     }
     return repair;
 }

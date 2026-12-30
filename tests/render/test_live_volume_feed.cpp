@@ -2106,6 +2106,123 @@ TEST_F(Interleaved, ABusyRetryOfTheNewGuardsRepairIsItsSecondAttempt) {
     EXPECT_EQ(last->volume.groups, 0u);
 }
 
+// ---- Third correction: a combined repair never reaches across a gap it skipped ----
+
+TEST_F(Interleaved, ASkippedGapIsNotChargedAndItsOwnRepairRecoversTheHour) {
+    // 501, 503 and 506 are missing. The later hour's ids arrive with tied and
+    // reversed exchange times. The history side holds everything except 501,
+    // and every answer is exactly its rows inside the window actually asked for.
+    const auto a499 = at(499, -8, 2'000'000, 9'999'900), a500 = at(500, 2, 60'000'000),
+        a502 = at(502, Hour - 5, 10'000'000, 9'999'800), a503 = at(503, Hour + 3, 130'000'000, 10'000'200),
+        a504 = at(504, Hour + 5, 20'000'000, 10'000'300), a505 = at(505, Hour + 1, 10'000'000, 10'000'100),
+        a506 = at(506, Hour + 1, 10'000'000, 10'000'150), a507 = at(507, Hour + 1, 10'000'000, 10'000'050);
+    const std::vector<Fill> held{a499, a500, a502, a503, a504, a505, a506, a507};
+    const auto serve = [&](const Request& request) {
+        std::vector<Fill> rows;
+        for (const auto& f : held)
+            if (request.window.from <= f.ms && f.ms < request.window.to) rows.push_back(f);
+        answer(request, rows);
+        return rows.size();
+    };
+    utc = Origin + 10;
+    open();
+    live(a500);
+    for (const auto window : {W(0, 3), W(-Hour, 0), W(-2 * Hour, -Hour), W(-3 * Hour, -2 * Hour)}) {
+        ASSERT_TRUE(requested(answered + 1));
+        ASSERT_EQ(source->requests.back().window, window);
+        serve(source->requests.back());
+        ++answered;
+    }
+    ASSERT_TRUE(history(History::Ready));
+    ASSERT_TRUE(settles()) << diff();
+    ASSERT_EQ(groupsAt(0), 1u);
+    ASSERT_TRUE(idle());
+
+    // One live batch in the next hour.
+    clockTo(Hour + 10);
+    hourWake();
+    ASSERT_TRUE(idle());
+    for (const auto& f : {a502, a504, a505, a507}) live(f);
+    ASSERT_TRUE(until([&] { return last->status.retained == 6; }));
+    ASSERT_TRUE(settles()) << diff();
+    EXPECT_EQ(last->volume.groups, 0u);
+    EXPECT_EQ(stateAt(Hour), HourState::Unproved);
+    EXPECT_EQ(view.at(Origin + Hour).meta.firstId, 504u);
+    EXPECT_FALSE(view.at(Origin + Hour).meta.guardMs);
+
+    // The first repair is refused busy and retried. The retry is answered.
+    advance(250);
+    ASSERT_TRUE(requested(5));
+    const auto first = source->requests.back();
+    source->respond(first.page("refused", "busy"));
+    ASSERT_TRUE(history(History::Busy));
+    advance(250);
+    ASSERT_TRUE(requested(6));
+    const auto retry = source->requests.back();
+    ASSERT_EQ(retry.window, first.window);
+    const auto delivered = serve(retry);
+    ASSERT_TRUE(until([&] { return last->status.coverage == retry.window; }));
+    ASSERT_TRUE(idle());
+    // Neither window reached H+3, so 503 has been asked for by nobody and has
+    // cost nothing. Its own repair must now be planned.
+    ASSERT_LT(retry.window.to, a503.ms + 1);
+    EXPECT_EQ(last->status.history, History::Loading) << "503 was charged for requests that never covered it";
+    EXPECT_TRUE(LiveExecutionFeedTest::probe(*feed).requestWakeMs) << "no repair is queued for the skipped gap";
+    EXPECT_EQ(last->volume.groups, 0u);
+    advance(250);
+    ASSERT_TRUE(requested(7)) << "the skipped 503 gap was never requested";
+    const auto skipped = source->requests.back();
+    EXPECT_EQ(skipped.window, W(Hour - 5, Hour + 6)); // 502's millisecond through 504's
+    const auto publications = log.size();
+    EXPECT_EQ(serve(skipped), 6u); // 502 through 507
+    ASSERT_TRUE(until([&] { return last->volume.groups == 2; }));
+
+    // 503 is the later hour's first id, guarded by 502, and closes 1.30 BTC on its own.
+    const auto priced = std::find_if(log.begin() + publications, log.end(), [](const auto& update) {
+        return std::any_of(update->hours.begin(), update->hours.end(), [](const auto& h) { return !h.groups.empty(); });
+    });
+    ASSERT_NE(priced, log.end());
+    ASSERT_EQ((*priced)->hours.size(), 1u);
+    const auto& hour = (*priced)->hours[0];
+    EXPECT_EQ(hour.hour.hourMs, Origin + Hour);
+    EXPECT_EQ(hour.hour.state, HourState::Live);
+    EXPECT_EQ(hour.hour.firstId, 503u);
+    EXPECT_EQ(hour.hour.guardMs, a502.ms);
+    ASSERT_EQ(hour.groups.size(), 2u);
+    EXPECT_EQ(hour.groups[0].firstId, 503u);
+    EXPECT_EQ(hour.groups[0].lastId, 503u);
+    EXPECT_EQ(hour.groups[0].satoshis, 130'000'000);
+    EXPECT_EQ(hour.groups[0].open, 10'000'200);
+    EXPECT_EQ(hour.groups[0].state, GroupState::Threshold);
+    EXPECT_EQ(hour.groups[1].firstId, 504u);
+    EXPECT_EQ(hour.groups[1].lastId, 507u);
+    EXPECT_EQ(hour.groups[1].satoshis, 50'000'000);
+    EXPECT_EQ(hour.groups[1].firstMs, a504.ms); // real endpoint times, reversed as they are
+    EXPECT_EQ(hour.groups[1].lastMs, a507.ms);
+    EXPECT_EQ(hour.groups[1].state, GroupState::Forming);
+    ASSERT_TRUE(settles()) << diff();
+    EXPECT_EQ(last->status.retained, 8u);
+
+    // 501 is still missing, both of its attempts are spent, and nothing asks again.
+    EXPECT_EQ(stateAt(0), HourState::Broken);
+    EXPECT_EQ(view.at(Origin).meta.verifiedThrough, 500u);
+    EXPECT_FALSE(sent.contains(501));
+    quiet(10 * Feed::TimeoutMs);
+    ASSERT_TRUE(feed->setViewport(1, Range{499, 507}));
+    ASSERT_TRUE(until([&] { return last->status.detached.has_value(); }));
+    ASSERT_NO_FATAL_FAILURE(drain());
+    // The older request stopped at the gap it could not take along: it ended
+    // at 502's millisecond and delivered nothing from the later hour.
+    EXPECT_EQ(first.window, W(2, Hour - 4));
+    EXPECT_EQ(delivered, 2u); // 500 and 502
+    EXPECT_EQ(asked(W(2, Hour - 4)), 2u); // the request and its busy retry, for 501 only
+    EXPECT_EQ(asked(W(Hour - 5, Hour + 6)), 1u);
+    for (size_t i = 7; i < source->requests.size(); ++i)
+        EXPECT_LE(source->requests[i].window.to, Origin) << "a request after the recovery is not an older page";
+    ASSERT_TRUE(settles()) << diff();
+    EXPECT_EQ(groupsAt(Hour), 2u);
+}
+
 TEST_F(LiveVolume, WorkerAndQueuedCallbacksCannotOutliveTheFeed) {
     open();
     live(F502);
