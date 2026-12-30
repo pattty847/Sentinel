@@ -15,6 +15,8 @@ class ChartViewQml : public QObject {
     Q_PROPERTY(double heatmapTickSize READ heatmapTickSize NOTIFY heatmapTickSizeChanged)
     Q_PROPERTY(qint64 timeframeMs READ getCurrentTimeframe WRITE setTimeframe NOTIFY timeframeChanged)
     Q_PROPERTY(QPointF panVisualOffset READ getPanVisualOffset NOTIFY panVisualOffsetChanged)
+    // The time axis counts New York weekdays (TimeAxisPolicy): a daily stock chart without weekends.
+    Q_PROPERTY(bool skipsWeekends READ skipsWeekends NOTIFY timeAxisChanged)
     Q_PROPERTY(bool autoPriceScale READ autoPriceScale WRITE setAutoPriceScale NOTIFY autoPriceScaleChanged)
     // Lock to mid (price centred on the book mid; replaces the auto price scale).
     Q_PROPERTY(bool lockToMid READ lockToMid WRITE setLockToMid NOTIFY lockToMidChanged)
@@ -32,6 +34,7 @@ public:
     GridViewState* getViewState() const { return controller_ ? controller_->viewPtr() : nullptr; }
     QObject* viewState() const { return getViewState(); }
     bool autoScrollEnabled() const { return getViewState() ? getViewState()->isAutoScrollEnabled() : false; }
+    // Epoch ms on every axis.
     Q_INVOKABLE qint64 getVisibleTimeStart() const;
     Q_INVOKABLE qint64 getVisibleTimeEnd() const;
     Q_INVOKABLE double getMinPrice() const;
@@ -39,6 +42,7 @@ public:
     qint64 getCurrentTimeframe() const { return controller_->session().timeframeMs; }
     Q_INVOKABLE QPointF getPanVisualOffset() const;
     double heatmapTickSize() const;
+    bool skipsWeekends() const { return controller_ && controller_->session().weekdays; }
     bool autoPriceScale() const { return getViewState() && getViewState()->autoPriceScale(); }
     void setAutoPriceScale(bool enabled);
     bool lockToMid() const { return controller_ && controller_->midLock().enabled(); }
@@ -89,6 +93,7 @@ signals:
     void lockToMidChanged();
     void viewportChanged();
     void timeframeChanged();
+    void timeAxisChanged();
     void panVisualOffsetChanged();
     void heatmapTickSizeChanged();
 private:

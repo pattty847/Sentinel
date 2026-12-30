@@ -1,5 +1,6 @@
 #pragma once
 
+#include "chart/core/WeekdayAxis.hpp"
 #include <QString>
 #include <cstdint>
 
@@ -19,6 +20,9 @@ struct ChartSession {
     // never an older or replayed trade): the price line's fallback when no live forming
     // candle exists (ChartViewController::linePrice). lastTrade (any delivered trade) is not it.
     double tradePrice = 0.0;
+    // What the stored view's times count: null is elapsed epoch ms, else weekdays. TimeAxisPolicy
+    // alone changes it, together with the view.
+    const WeekdayAxis* weekdays = nullptr;
     void setSymbol(const QString& next) {
         symbol = next;
         candleEndMs = 0;

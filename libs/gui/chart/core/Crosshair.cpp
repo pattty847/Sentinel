@@ -37,7 +37,7 @@ Guides place(const chart_raster::RasterCamera& cam, Pointer pointer, int widthDe
     if (!pointer.inside || !mapped || !std::isfinite(pointer.x) || !std::isfinite(pointer.y)) return out;
     const double xDev = pointer.x * cam.dpr, yDev = pointer.y * cam.dpr;
     if (xDev < 0 || xDev >= widthDev) return out;
-    out.timeMs = cam.timeAtXDev(xDev);
+    out.timeMs = cam.epochAtXDev(xDev);
     out.xDev = int(std::floor(xDev));
     if (pointer.timeOnly) {
         out.shown = out.timeOnly = true;

@@ -691,7 +691,7 @@ static void markAxis(const Metadata& meta, QJsonObject& data, qint64 step) {
 QJsonObject viewportJson(const ViewportSnapshot& s) {
     std::optional<double> msPerPx, pricePerPx;
     if (s.startMs && s.endMs && s.widthPx && *s.endMs > *s.startMs && *s.widthPx > 0)
-        msPerPx = static_cast<double>(*s.endMs - *s.startMs) / *s.widthPx;
+        msPerPx = static_cast<double>(s.axisSpanMs.value_or(*s.endMs - *s.startMs)) / *s.widthPx;
     if (s.priceMin && s.priceMax && s.heightPx && *s.priceMax > *s.priceMin && *s.heightPx > 0)
         pricePerPx = (*s.priceMax - *s.priceMin) / *s.heightPx;
     QJsonObject data{{"startMs", integer(s.startMs)}, {"endMs", integer(s.endMs)},
@@ -708,6 +708,7 @@ QJsonObject viewportJson(const ViewportSnapshot& s) {
                                                    {"dpr", s.drawn->dpr}})
                           : QJsonValue(QJsonValue::Null)}};
     markAxis(s.meta, data, s.candleTimeframeMs.value_or(0));
+    if (s.skipsWeekends) data["axis"] = *s.skipsWeekends ? "weekdays" : "elapsed";
     return envelope(s.meta, data);
 }
 static QString tickCoverage(sentinel::marketdata::TickCoverage value) {

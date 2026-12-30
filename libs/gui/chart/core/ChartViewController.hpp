@@ -9,6 +9,7 @@
 #include "chart/core/PriceCameraLimits.hpp"
 #include "chart/core/PriceFitter.hpp"
 #include "chart/core/PriceCarryPolicy.hpp"
+#include "chart/core/TimeAxisPolicy.hpp"
 #include "chart/core/TimeframeSwitch.hpp"
 #include "chart/core/ChartSession.hpp"
 #include "chart/core/ExecutionAxis.hpp"
@@ -25,17 +26,18 @@
 namespace chart {
 
 struct ViewSnapshot {
-    qint64 start = 0, end = 0, timeframeMs = 0;
+    qint64 start = 0, end = 0, timeframeMs = 0; // the bounds are epoch ms on every axis
     double low = 0, high = 0, width = 0, height = 0;
     uint64_t viewportVersion = 0;
     bool timeWindowValid = false, followLive = false, autoScale = false, lockMid = false;
+    qint64 axisSpanMs = 0; // the span on the axis: end - start without the weekends it skips
 };
 
 class ChartViewController : public QObject {
     Q_OBJECT
 public:
     ChartViewController(IChartEnvironment& environment, IHeatmapViewSink& sink,
-                        ITickOracle& ticks, const PublishedFrame& published, QObject* parent = nullptr);
+                        ITickOracle& ticks, PublishedFrame& published, QObject* parent = nullptr);
 
     ViewSnapshot snapshot() const;
     QString applyViewportRequest(const ViewportRequest& request) { return commands_.applyViewportRequest(request); }
@@ -58,6 +60,15 @@ public:
     PriceCarryPolicy& priceCarry() { return priceCarry_; }
     TimeframeSwitch& timeframeSwitch() { return timeframeSwitch_; }
     void setTimeframe(int64_t next);
+    TimeAxisPolicy& timeAxis() { return timeAxis_; }
+    const TimeAxisPolicy& timeAxis() const { return timeAxis_; }
+    // The epoch bounds of a stored or displayed window (GridViewState's camera ms).
+    std::pair<qint64, qint64> realWindow(std::pair<qint64, qint64> window) const {
+        return chart::realWindow(session_.weekdays, window.first, window.second);
+    }
+    // Before the shell selects another symbol: nothing of the old one's camera may carry over in
+    // units the next one does not count in.
+    void leaveSymbol();
     // After the shell switched the session, the heatmap layer and the overlays to a new
     // symbol: the placement and the layer's view follow, and symbolChanged tells the feeds.
     void symbolSwitched();
@@ -66,6 +77,7 @@ public:
     // The candle buffer the chart draws (null: none): the fit and the price line read it.
     void setCandleSource(const ICandleSource* source) {
         priceFitter_.setCandleSource(source);
+        timeAxis_.refresh();
         emit livePlacement_.lineMayMove();
     }
     // The live price line: the close of the forming candle the chart draws (the candle
@@ -74,8 +86,9 @@ public:
     // or a selection reset is seen at the next read. When candle updates pause while
     // trades continue, the line stays on the drawn close (one value with the candle).
     double linePrice() const;
-    // A candle buffer change: the price line, then the auto price fit.
+    // A candle buffer change: the time axis it can be shown on, the price line, then the auto price fit.
     void candlesDirty(const QString& symbol, int64_t timeframeMs, qint64 dirtyStart, qint64 dirtyEnd) {
+        timeAxis_.candlesDirty(symbol, timeframeMs);
         livePlacement_.candlesDirty(symbol, timeframeMs);
         priceFitter_.candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
         emit candlesChanged(symbol, timeframeMs);
@@ -120,6 +133,8 @@ signals:
     void liveRenderTick();
     void timeframeChanged(int64_t next);
     void symbolChanged();
+    // After the stored view moved to another time axis (TimeAxisPolicy).
+    void timeAxisChanged();
     // After the placement and the price fit followed a candle change.
     void candlesChanged(const QString& symbol, int64_t timeframeMs);
 
@@ -139,6 +154,7 @@ private:
     ViewCommands commands_;
     MidLock midLock_;
     KeyboardPan keyboardPan_;
+    TimeAxisPolicy timeAxis_;
     std::vector<CandleBar> clockBars_; // reused by captureExecutionClock
 };
 

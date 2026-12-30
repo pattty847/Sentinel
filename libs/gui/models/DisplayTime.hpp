@@ -63,6 +63,8 @@ public:
     // `count`th week (anchored on the Julian week), or the 1st of every `count`th
     // month counted from January of year 0 (3: quarters, 12: years).
     qint64 nextCalendarBoundary(qint64 afterMs, Calendar unit, int count) const;
+    // The first date on or after `date` that starts such a period.
+    static QDate periodStartOnOrAfter(QDate date, Calendar unit, int count);
     // Where the offset segment holding `ms` starts, given the transition a backend
     // reported as previous: that transition only if it is not after `ms` and leads
     // into `offsetSeconds`; else `ms` itself (always correct, just not cached wider).

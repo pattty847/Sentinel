@@ -155,6 +155,75 @@ void TimeAxisModel::addExecutionTicks() {
     }
 }
 
+template <class Draw>
+void TimeAxisModel::forEachWeekdayTick(const CalendarStep& step, Draw&& draw) const {
+    using Axis = chart::WeekdayAxis;
+    const double width = getViewportWidth();
+    const QDate epoch(1970, 1, 1);
+    // Two days early: a period that begins on a weekend is drawn at the Monday after it.
+    auto from = epoch.addDays(qint64(Axis::dayOf(std::floor(m_effectiveStart / Axis::kDayMs))) - 2);
+    for (;;) {
+        const auto date = DisplayTime::periodStartOnOrAfter(from, step.unit, step.count);
+        const double day = double(epoch.daysTo(date)), x = valueToScreenPosition(Axis::slotOf(day) * Axis::kDayMs);
+        if (!date.isValid() || !(x <= width)) return;
+        if (x >= 0 && !(step.unit == Calendar::Days && Axis::isWeekend(day))) draw(date, x);
+        from = date.addDays(1);
+    }
+}
+
+// The smallest step whose labels keep their gap, held in the same band around each switch point as
+// the elapsed calendar steps. A week is five days wide here.
+TimeAxisModel::CalendarStep TimeAxisModel::weekdayStep(double dayPx, int targetTicks) {
+    std::vector<CalendarStep> steps{{kDayMs, Calendar::Days, 1}};
+    steps.insert(steps.end(), CALENDAR_STEPS.begin(), CALENDAR_STEPS.end());
+    const double gap = m_effectiveSpanPx / targetTicks;
+    size_t at = steps.size() - 1;
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const double days = double(steps[i].nominalMs) / kDayMs;
+        const double px = dayPx * (steps[i].unit == Calendar::Days ? days : days * 5 / 7);
+        const double hold = steps[i].nominalMs == m_lastNiceStepMs ? 1.2 : steps[i].nominalMs < m_lastNiceStepMs ? 0.83 : 1.0;
+        if (px * hold >= gap) { at = i; break; }
+    }
+    // A long step can miss a narrow window: a smaller one that fits takes over.
+    const auto count = [this](const CalendarStep& step) {
+        int ticks = 0;
+        forEachWeekdayTick(step, [&ticks](QDate, double) { ++ticks; });
+        return ticks;
+    };
+    while (at > 0 && count(steps[at]) < std::min(targetTicks, 2) && count(steps[at - 1]) <= m_labelCapacity) --at;
+    m_lastNiceStepMs = steps[at].nominalMs;
+    return steps[at];
+}
+
+void TimeAxisModel::addWeekdayTicks(const chart::WeekdayAxis& axis) {
+    const double dayPx = m_effectiveSpanPx * kDayMs / (m_effectiveEnd - m_effectiveStart);
+    const auto step = weekdayStep(dayPx, targetTicks());
+    const auto drawn = [this](double x, const QString& label) {
+        return AxisLabelFit::centredFits(x, int(label.size()), 0.0, getViewportWidth());
+    };
+    // The year stands on the first label that is drawn with it, unless another drawn label has it.
+    bool yearShown = false;
+    QDate previous;
+    forEachWeekdayTick(step, [&](QDate date, double x) {
+        bool hasYear = false;
+        const auto label = formatCalendarLabel(date, previous, step, false, &hasYear);
+        yearShown = yearShown || (hasYear && drawn(x, label));
+        previous = date;
+    });
+    previous = {};
+    forEachWeekdayTick(step, [&](QDate date, double x) {
+        auto label = formatCalendarLabel(date, previous, step, false, nullptr);
+        if (!yearShown) {
+            const auto withYear = formatCalendarLabel(date, previous, step, true, nullptr);
+            yearShown = drawn(x, withYear);
+            if (yearShown) label = withYear;
+        }
+        const double day = double(QDate(1970, 1, 1).daysTo(date));
+        addTick(axis.fromAxis(chart::WeekdayAxis::slotOf(day) * kDayMs), x, label, true);
+        previous = date;
+    });
+}
+
 void TimeAxisModel::recalculateTicks() {
     updateTicksAndNotify();
 }
@@ -186,12 +255,24 @@ bool TimeAxisModel::updateEffectiveViewport() {
     return m_effectiveViewportValid;
 }
 
+// Labels that fit side by side in the view, less one.
+int TimeAxisModel::targetTicks() const {
+    constexpr double kMinLabelGapPx = 80.0;
+    const int most = std::max(2, static_cast<int>(std::floor(std::max(1.0, m_effectiveSpanPx) / kMinLabelGapPx)));
+    return std::max(1, most - 1);
+}
+
+const chart::WeekdayAxis* TimeAxisModel::weekdays() const {
+    return m_raster.valid ? m_raster.weekdays : m_chart ? m_chart->session().weekdays : nullptr;
+}
+
 void TimeAxisModel::calculateTicks() {
     clearTicks();
     
     if (!isViewportValid()) return;
     if (!updateEffectiveViewport()) return;
     if (m_chart && instrument::executionAxis(m_chart->session().symbol)) return addExecutionTicks();
+    if (const auto* axis = weekdays()) return addWeekdayTicks(*axis);
     
     qint64 timeStart = static_cast<qint64>(m_effectiveStart);
     qint64 timeEnd = static_cast<qint64>(m_effectiveEnd);
@@ -199,11 +280,7 @@ void TimeAxisModel::calculateTicks() {
     
     if (timeRange <= 0) return;
     
-    constexpr double kMinLabelGapPx = 80.0;
-    const double viewportPx = std::max(1.0, m_effectiveSpanPx);
-    int maxLabelCount = static_cast<int>(std::floor(viewportPx / kMinLabelGapPx));
-    maxLabelCount = std::max(2, maxLabelCount);
-    const int targetTicks = std::max(1, maxLabelCount - 1);
+    const int targetTicks = this->targetTicks();
 
     qint64 step = calculateNiceTimeStep(timeRange, targetTicks);
     if (step <= 0) return;
@@ -226,7 +303,8 @@ void TimeAxisModel::calculateTicks() {
     // Boundaries of the display zone's wall clock (UTC: multiples of the step), or
     // its calendar periods above one day.
     const auto calendar = calendarStep(step);
-    qint64 previous = std::numeric_limits<qint64>::min();
+    const auto dateAt = [](qint64 ms) { return DisplayTime::instance().at(ms).date(); };
+    QDate previous;
     bool yearShown = false;
     int generated = 0;
     for (qint64 timestamp = nextTick(timeStart - step, step); timestamp <= timeEnd + step && generated <= m_labelCapacity;
@@ -234,12 +312,12 @@ void TimeAxisModel::calculateTicks() {
         double screenX = valueToScreenPosition(static_cast<double>(timestamp));
         if (screenX >= 0 && screenX <= getViewportWidth()) {
             bool hasYear = false;
-            QString label = calendar ? formatCalendarLabel(timestamp, previous, *calendar, false, &hasYear)
+            QString label = calendar ? formatCalendarLabel(dateAt(timestamp), previous, *calendar, false, &hasYear)
                                      : formatTimeLabel(timestamp, step);
             // Only a label the axis draws counts (AxisTextService skips a clipped one).
             yearShown = yearShown || (hasYear && AxisLabelFit::centredFits(screenX, int(label.size()), 0.0, getViewportWidth()));
             addTick(static_cast<double>(timestamp), screenX, label, true);
-            previous = timestamp;
+            if (calendar) previous = dateAt(timestamp);
             ++generated;
         }
     }
@@ -247,7 +325,7 @@ void TimeAxisModel::calculateTicks() {
     // with it, when no drawn label has it.
     for (int i = 0; calendar && !yearShown && i < m_tickWriteIndex; ++i) {
         auto& tick = m_ticks[size_t(i)];
-        const QString withYear = formatCalendarLabel(qint64(tick.value), std::numeric_limits<qint64>::min(), *calendar, true, nullptr);
+        const QString withYear = formatCalendarLabel(dateAt(qint64(tick.value)), {}, *calendar, true, nullptr);
         if (!AxisLabelFit::centredFits(tick.position, int(withYear.size()), 0.0, getViewportWidth())) continue;
         tick.label = withYear;
         yearShown = true;
@@ -365,19 +443,16 @@ QString TimeAxisModel::formatTimeLabel(qint64 timestampMs, qint64 stepMs) const 
 // year when it changes from the previous label), "MMM" for months with the year
 // on January, and the year alone for year steps. `withYear` adds the year
 // ("5 Jan 2026", "Feb 2026"); `hasYear` reports whether the label names it.
-QString TimeAxisModel::formatCalendarLabel(qint64 timestampMs, qint64 previousMs, const CalendarStep& step,
+QString TimeAxisModel::formatCalendarLabel(QDate date, QDate previous, const CalendarStep& step,
                                            bool withYear, bool* hasYear) {
-    const DisplayTime& zone = DisplayTime::instance();
-    const QDateTime at = zone.at(timestampMs);
     QString pattern;
     if (step.unit == Calendar::Months) {
-        const bool yearOnly = step.count >= 12 || at.date().month() == 1;
+        const bool yearOnly = step.count >= 12 || date.month() == 1;
         pattern = yearOnly ? QStringLiteral("yyyy") : withYear ? QStringLiteral("MMM yyyy") : QStringLiteral("MMM");
     } else {
-        const bool newYear = previousMs != std::numeric_limits<qint64>::min() &&
-                             zone.at(previousMs).date().year() != at.date().year();
+        const bool newYear = previous.isValid() && previous.year() != date.year();
         pattern = newYear || withYear ? QStringLiteral("d MMM yyyy") : QStringLiteral("d MMM");
     }
     if (hasYear) *hasYear = pattern.contains(QLatin1String("yyyy"));
-    return at.toString(pattern);
+    return date.toString(pattern);
 }

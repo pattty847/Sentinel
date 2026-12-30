@@ -13,18 +13,20 @@ Threading: Published before item synchronization on the render thread; consumed 
 #include <QRectF>
 #include <cmath>
 #include <cstdint>
+#include "../chart/core/WeekdayAxis.hpp"
 
 // Keep world time/price, grid columns/rows and screen pixels explicit at every
 // layer boundary; convert through this mapping rather than mixing coordinates.
 struct TimeAxisMapping {
     // View bounds: the drawn window (the raster camera's; a drag is baked in as
-    // whole device pixels)
+    // whole device pixels), in epoch ms on every axis.
     double viewStartMs = 0.0;
     double viewEndMs = 0.0;
     double viewMinPrice = 0.0;
     double viewMaxPrice = 0.0;
 
-    // Data window (ring buffer logical range)
+    // Data window (ring buffer logical range). dataStartMs and dataEndMs are the grid's origin and
+    // end in the axis' own ms (weekdays below); the actual bounds are epoch ms.
     double dataStartMs = 0.0;
     double dataEndMs = 0.0;
     double actualDataStartMs = 0.0;
@@ -61,6 +63,9 @@ struct TimeAxisMapping {
     // gpu renderer: the columns are the view's epoch buckets (no ring): every bucket
     // that overlaps [viewStartMs, viewEndMs) is data, including the one cut by the left edge.
     bool viewportColumns = false;
+    // A daily stock chart that skips weekends: x counts New York weekdays (WeekdayAxis). Times in and
+    // out of the helpers below stay epoch ms. Null: elapsed time.
+    const chart::WeekdayAxis* weekdays = nullptr;
 
     // --- World → Screen helpers ---
 
@@ -69,7 +74,7 @@ struct TimeAxisMapping {
     double timeToScreenX(double timeMs) const {
         if (!valid || srcRect.width() <= 0.0 || appendMs <= 0.0)
             return 0.0;
-        const double colF = (timeMs - dataStartMs) / appendMs;
+        const double colF = (chart::axisTime(weekdays, timeMs) - dataStartMs) / appendMs;
         const double srcFrac = (colF - srcRect.x()) / srcRect.width();
         return drawRect.x() + srcFrac * drawRect.width();
     }
@@ -89,7 +94,8 @@ struct TimeAxisMapping {
             return 0.0;
         const double srcFrac = (x - drawRect.x()) / drawRect.width();
         const double colF = srcRect.x() + srcFrac * srcRect.width();
-        return dataStartMs + colF * appendMs;
+        const double at = dataStartMs + colF * appendMs;
+        return weekdays ? weekdays->fromAxis(at) : at;
     }
 
     // Inverse: screen Y → price
@@ -106,7 +112,7 @@ struct TimeAxisMapping {
     // Fractional column in data space for a given timestamp.
     double timeToColumnF(double timeMs) const {
         if (appendMs <= 0.0) return 0.0;
-        return (timeMs - dataStartMs) / appendMs;
+        return (chart::axisTime(weekdays, timeMs) - dataStartMs) / appendMs;
     }
 
     // Epoch-aligned bucket start for a given timestamp.
@@ -120,7 +126,7 @@ struct TimeAxisMapping {
     // Column index in ring (0..gridWidth-1) for a given timestamp.
     int bucketIndexForTime(double timeMs) const {
         if (appendMs <= 0.0 || gridWidth <= 0) return 0;
-        const double col = (timeMs - dataStartMs) / appendMs;
+        const double col = timeToColumnF(timeMs);
         int idx = static_cast<int>(std::floor(col)) % gridWidth;
         if (idx < 0) idx += gridWidth;
         return idx;

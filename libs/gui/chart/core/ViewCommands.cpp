@@ -121,7 +121,10 @@ bool ViewCommands::resolveFlags(const ViewportRequest& request) {
 ViewCommands::RequestWindow ViewCommands::resolveWindow(const ViewportRequest& request, qint64 start0, qint64 end0, bool follow) {
   const bool explicitPrice = request.priceMin && request.priceMax;
   const bool explicitTime = request.startMs && request.endMs;
-  qint64 start = request.startMs.value_or(start0), end = request.endMs.value_or(end0);
+  const auto* axis = controller_.session().weekdays;
+  qint64 start = request.startMs ? axisTime(axis, *request.startMs) : start0;
+  qint64 end = request.endMs ? axisTime(axis, *request.endMs) : end0;
+  if (explicitTime) std::tie(start, end) = axisWindow(axis, *request.startMs, *request.endMs);
   if (follow && !explicitTime) {
     // Follow-live on: the live edge one padding inside, span kept (returnGpuToLive).
     const qint64 span = end - start;
@@ -209,7 +212,8 @@ void ViewCommands::setViewport(qint64 timeStart, qint64 timeEnd,
     controller_.viewPtr()->setAutoPriceScale(false);
     controller_.viewPtr()->enableAutoScroll(false);
   }
-  anchorExplicitViewport(timeStart, timeEnd, priceMin, priceMax);
+  const auto [start, end] = axisWindow(controller_.session().weekdays, timeStart, timeEnd);
+  anchorExplicitViewport(start, end, priceMin, priceMax);
   onViewChanged(timeStart, timeEnd, priceMin, priceMax);
   controller_.syncGpuView(); // also when the values were unchanged (price now known)
 }
@@ -329,7 +333,8 @@ bool ViewCommands::panDevicePixels(double dx, double dy) {
 void ViewCommands::onViewChanged(qint64 startTimeMs, qint64 endTimeMs,
                                         double minPrice, double maxPrice) {
   if (controller_.viewPtr()) {
-    controller_.viewPtr()->setViewport(startTimeMs, endTimeMs, minPrice, maxPrice);
+    const auto [start, end] = axisWindow(controller_.session().weekdays, startTimeMs, endTimeMs);
+    controller_.viewPtr()->setViewport(start, end, minPrice, maxPrice);
   }
 
   emit updateRequested();

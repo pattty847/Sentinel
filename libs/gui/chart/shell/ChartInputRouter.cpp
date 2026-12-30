@@ -181,7 +181,7 @@ void ChartInputRouter::point(QPointF at, const void* pane) {
     const auto bar = hoveredBar(view_, pointer, bars_);
     bool rebuilt = false;
     if (auto* state = getViewState()) {
-        const auto [start, end] = clockWindow(state->displayedTimeWindow());
+        const auto [start, end] = clockWindow(view_.realWindow(state->displayedTimeWindow()));
         auto& zone = crosshair_.zone();
         const qint64 from = bar.coverFrom(start);
         rebuilt = !zoneFresh_ || !zone.covers(from, end);

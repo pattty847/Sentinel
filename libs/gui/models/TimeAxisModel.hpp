@@ -27,6 +27,10 @@ namespace chart { class ChartViewController; }
  * (or one, for a calendar step) takes a smaller one. A calendar axis names its
  * year at least once, on the first label when no other label has it.
  * 
+ * A 1D stock chart that skips weekends is labelled with New York dates in any display zone, by the
+ * same calendar steps from one day up. A weekend has no tick; a month or year that begins on one is
+ * labelled at its first weekday.
+ *
  * When the chart's axis counts executions (tick candles), labels sit at candle starts
  * and name the exchange time of the candle's first execution. Nothing is labelled where
  * no candle exists, so the space after the newest candle never reads as a future time.
@@ -73,11 +77,18 @@ private:
     qint64 fitStep(qint64 step, qint64 timeStart, qint64 timeEnd, int targetTicks) const;
     qint64 calculateNiceTimeStep(qint64 rangeMs, int targetTicks) const;
     QString formatTimeLabel(qint64 timestampMs, qint64 stepMs) const;
-    static QString formatCalendarLabel(qint64 timestampMs, qint64 previousMs, const CalendarStep& step,
+    // `previous` is the label's left neighbour (null: none).
+    static QString formatCalendarLabel(QDate date, QDate previous, const CalendarStep& step,
                                        bool withYear, bool* hasYear);
     bool updateEffectiveViewport();
     void bindChart();
+    int targetTicks() const;
+    const chart::WeekdayAxis* weekdays() const; // null: elapsed time
     void addExecutionTicks();
+    void addWeekdayTicks(const chart::WeekdayAxis& axis);
+    // Calls draw(date, x) for the step's ticks on screen, left to right.
+    template <class Draw> void forEachWeekdayTick(const CalendarStep& step, Draw&& draw) const;
+    CalendarStep weekdayStep(double dayPx, int targetTicks);
     
     // Predefined nice time steps
     static const std::vector<TimeStep> TIME_STEPS;

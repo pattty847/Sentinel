@@ -145,7 +145,8 @@ void LivePlacement::returnGpuToLive() {
 
 int64_t LivePlacement::clockViewEndMs(int64_t span) const {
   const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
-  const int64_t liveEnd = tf >= LiveEdge::kMinuteMs ? liveEndCeil(clock_(), tf) : initialLiveEndMs();
+  const int64_t liveEnd = tf >= LiveEdge::kMinuteMs
+      ? axisTime(controller_.session().weekdays, liveEndCeil(clock_(), tf)) : initialLiveEndMs();
   return liveEnd + std::max<int64_t>(tf, static_cast<int64_t>(static_cast<double>(span) * kAutoScrollPaddingFrac));
 }
 

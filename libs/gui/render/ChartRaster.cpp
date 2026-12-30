@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 
 namespace chart_raster {
 
@@ -79,6 +80,7 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     cam.widthDev = devicePixels(in.itemWidthLogical, cam.dpr);
     cam.heightDev = devicePixels(in.itemHeightLogical, cam.dpr);
     cam.tfMs = in.tfMs;
+    cam.weekdays = in.weekdays;
     const double timeSpan = double(in.timeEnd - in.timeStart);
     const bool beyondDensity = in.densityLimitMs > 0 && timeSpan > in.densityLimitMs;
     cam.maxTimeSpanMs = heatmap::cameraTimeSpanMs(in.tfMs,
@@ -201,7 +203,7 @@ bool sameTimeAxis(const RasterCamera &a, const RasterCamera &b) {
     const bool fractional = a.colPxF != a.colPx || a.leftF != a.leftColIndex ||
                             b.colPxF != b.colPx || b.leftF != b.leftColIndex;
     const double tolerance = fractional ? std::max(1e-6, 0.50001 * a.pxPerMs()) : 1e-6;
-    return a.valid && b.valid && std::abs(a.colPxF - b.colPxF) <= 1e-9 * a.colPxF &&
+    return a.valid && b.valid && a.weekdays == b.weekdays && std::abs(a.colPxF - b.colPxF) <= 1e-9 * a.colPxF &&
            std::abs(a.leftF - b.leftF) <= tolerance && a.widthDev == b.widthDev &&
            a.dpr == b.dpr && a.tfMs == b.tfMs;
 }
@@ -280,8 +282,8 @@ TimeAxisMapping toMapping(const RasterCamera &cam) {
     m.colPxDev = cam.colPx;
     if (!cam.valid) return m;
     const double tf = cam.tfMs, P = cam.rowPx, C = cam.colPx;
-    m.viewStartMs = cam.drawnStartMs;
-    m.viewEndMs = cam.drawnEndMs;
+    m.weekdays = cam.weekdays;
+    std::tie(m.viewStartMs, m.viewEndMs) = cam.drawnEpochWindow();
     m.viewMinPrice = cam.drawnMinPrice;
     m.viewMaxPrice = cam.drawnMaxPrice;
     // Columns are anchored to epoch multiples of the timeframe (spec rule 3). The
@@ -292,8 +294,8 @@ TimeAxisMapping toMapping(const RasterCamera &cam) {
     const double cutColumns = double(cam.leftColIndex - firstBucket * cam.colPx) / C;
     m.dataStartMs = double(firstBucket) * tf;
     m.dataEndMs = std::ceil(cam.drawnEndMs / tf) * tf;
-    m.actualDataStartMs = cam.drawnStartMs;
-    m.actualDataEndMs = cam.drawnEndMs;
+    m.actualDataStartMs = m.viewStartMs;
+    m.actualDataEndMs = m.viewEndMs;
     m.viewportColumns = true;
     m.dataMinPrice = cam.drawnMinPrice;
     m.dataMaxPrice = cam.drawnMaxPrice;

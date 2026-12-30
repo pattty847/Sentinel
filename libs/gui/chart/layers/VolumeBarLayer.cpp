@@ -111,7 +111,7 @@ bool VolumeBarLayer::render(const ChartFrame& frame, PaneValueAxis* axis) {
     if (axis) style.bandPercent = 100;
     const double rightEdge = axis && f.rightGutterPx > 0 ? f.itemBounds.right() : std::numeric_limits<double>::infinity();
     const Key next{state_->revision(), axis ? axis->revision() : 0, style, f.surfaceBounds, m.drawRect, f.surfaceDpr,
-                   m.dataStartMs, m.srcRect.x(), m.srcRect.width(), rightEdge, candle_pixels::axisSnap(f.raster).x, drawable(f, data)};
+                   m.dataStartMs, m.srcRect.x(), m.srcRect.width(), rightEdge, candle_pixels::axisSnap(f.raster).x, drawable(f, data), m.weekdays};
     if (!dirty_ && key_ == next) return false;
     key_ = next;
     dirty_ = false;

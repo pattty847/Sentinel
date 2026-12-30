@@ -13,6 +13,8 @@ class GridViewState : public QObject {
 public:
     explicit GridViewState(QObject* parent = nullptr);
     
+    // Camera ms: epoch ms, except on a daily stock chart that skips weekends, where they count
+    // weekdays (ChartSession::weekdays). Real bounds: ChartViewController::realWindow.
     qint64 getVisibleTimeStart() const { return m_visibleTimeStart_ms; }
     qint64 getVisibleTimeEnd() const { return m_visibleTimeEnd_ms; }
     double getMinPrice() const { return m_minPrice; }

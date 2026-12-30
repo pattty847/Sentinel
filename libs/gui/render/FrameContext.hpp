@@ -11,7 +11,7 @@
 /// Per-frame viewport snapshot captured from GridViewState.
 struct FrameViewportSnapshot {
     bool valid = false;
-    qint64 timeStart = 0;
+    qint64 timeStart = 0; // the stored view's camera ms (GridViewState)
     qint64 timeEnd = 0;
     chart::PaneCameraSnapshot price; // the price range and the camera revision
     QPointF panVisualOffset;

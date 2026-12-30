@@ -2770,6 +2770,7 @@ TEST(HeatmapSettingsBindings, OrdinaryControlsShowWriteAndFollowTheirOwnKey) {
         {"wallMultiple", 3.5, 3.5, 5, 5},
         {"extendHeatmap", true, true, false, false},
         {"paperPositionStyle", "band", "band", "tag", "tag"},
+        {"skipStockWeekends", false, false, true, true},
         {"showStockSessions", false, false, true, true},
         {"stockPremarketOpacity", 0.25, 25, 0, 0},
         {"stockAfterHoursOpacity", 0.5, 50, 100, 1},
@@ -2843,7 +2844,7 @@ TEST(HeatmapSettingsBindings, OrdinaryControlsShowWriteAndFollowTheirOwnKey) {
 const QStringList kVolumeAppearanceResetKeys{"volumeBandPercent", "volumeOpacity", "volumeUpColor", "volumeDownColor",
                                              "volumeConnected", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx"};
 const std::vector<std::pair<const char *, QStringList>> kTabResetKeys{
-    {"Chart", {"timeZoneId", "showPriceLine", "crosshair", "paperPositionStyle", "showStockSessions",
+    {"Chart", {"timeZoneId", "showPriceLine", "crosshair", "paperPositionStyle", "skipStockWeekends", "showStockSessions",
                "stockPremarketColor", "stockPremarketOpacity", "stockAfterHoursColor", "stockAfterHoursOpacity",
                "stockOvernightColor", "stockOvernightOpacity", "textMinPx", "textMaxPx", "textPadPx"}},
     {"Candles", {"candleStyle", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
@@ -2883,6 +2884,7 @@ QJsonObject everyResetKeyChanged() {
         {"showBandEdges", true}, {"smoothZoomOut", true}, {"paperPositionStyle", "band"}, {"bubblesOverFootprint", "dim"},
         {"gpuCapBytes", qint64(256 * MiB)}, {"uploadBudgetBytes", qint64(4 * MiB)}, {"prefetchTiles", 3},
         {"liveMinIntervalMs", 1200}, {"showTelemetry", true},
+        {"skipStockWeekends", false},
         {"showStockSessions", false}, {"stockPremarketColor", "#135790"}, {"stockPremarketOpacity", 0.2},
         {"stockAfterHoursColor", "#246801"}, {"stockAfterHoursOpacity", 0.3},
         {"stockOvernightColor", "#975310"}, {"stockOvernightOpacity", 0.4}};
@@ -2897,7 +2899,7 @@ TEST(HeatmapSettingsBindings, ResetListsKeepTheirKeysAndOrder) {
     }
     EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("chart").isEmpty());
     EXPECT_TRUE(HeatmapSettingsDialog::tabKeys(QString()).isEmpty());
-    EXPECT_EQ(all.size(), 70);
+    EXPECT_EQ(all.size(), 71);
     for (const auto &key : all) {
         // A reset skips a key the settings do not know without an error.
         EXPECT_TRUE(known.contains(key)) << key.toStdString();
@@ -4290,6 +4292,96 @@ TEST_F(SettingsPresentation, StockSessionsAreFoundByPlainWordsAndFitTheCompactDi
         EXPECT_EQ(edit->text(), "100%");
         EXPECT_GE(edit->contentsRect().width() - 4, edit->fontMetrics().horizontalAdvance("100%"));
     }
+}
+
+// Settings > Chart > Daily stocks: weekends are skipped by default. The switch moves the open chart
+// at once, keeps the dates and prices it shows, asks for no candles and is saved.
+TEST(StockWeekendControls, OneSettingDefaultsOnAndRoundTripsThroughDialogApiStoreAndChart) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    CandleSeriesBuffer buffer;
+    UnifiedGridRenderer renderer;
+    renderer.setSize({640, 320});
+    renderer.setCandleBuffer(&buffer);
+    HeatmapChartControls controls(&model);
+    controls.setRenderer(&renderer);
+    constexpr qint64 day = 86'400'000, monday = 1'797'829'200'000; // Dec 21, 2026 in New York
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (int week = -8; week < 2; ++week)
+        for (int i = 0; i < 5; ++i) {
+            const qint64 start = monday + (week * 7 + i) * day + (week < -7 ? -3'600'000 : 0); // Oct 26: daylight time
+            bars.push_back({start, start + day, 100, 105, 95, 101, 1, true});
+        }
+    renderer.setActiveSymbol("EQ:AAPL");
+    renderer.view()->setTimeframe(day);
+    buffer.replaceObserved("EQ:AAPL", day, bars);
+    renderer.view()->setViewport(monday - 14 * day, monday + 10 * day, 50, 150);
+    QSignalSpy pages(&buffer, &CandleSeriesBuffer::candlesDirty);
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    auto *check = child<QCheckBox>(dialog, "skipStockWeekends");
+    ASSERT_NE(check, nullptr);
+    EXPECT_EQ(check->text(), "Skip weekends");
+    const auto chartIs = [&](bool on) {
+        EXPECT_EQ(renderer.view()->property("skipsWeekends").toBool(), on);
+        const auto data = AgentApi::viewportJson(renderer.agentPort().snapshot())["data"].toObject();
+        EXPECT_EQ(data["axis"].toString(), on ? "weekdays" : "elapsed");
+        EXPECT_EQ(check->isChecked(), on);
+        EXPECT_EQ(heatmap::settingsJson(model.settings())["skipStockWeekends"].toBool(), on);
+        EXPECT_EQ(renderer.view()->getVisibleTimeStart(), monday - 14 * day);
+        EXPECT_EQ(renderer.view()->getVisibleTimeEnd(), monday + 10 * day);
+        EXPECT_EQ(renderer.view()->getMinPrice(), 50);
+        EXPECT_EQ(renderer.view()->getMaxPrice(), 150);
+        EXPECT_FALSE(renderer.view()->autoScrollEnabled());
+    };
+    const auto saved = [&] { return heatmap::settingsJson(t.reload())["skipStockWeekends"].toBool(); };
+    chartIs(true);
+    check->setChecked(false);
+    chartIs(false);
+    EXPECT_FALSE(saved());
+    check->setChecked(true);
+    chartIs(true);
+    EXPECT_TRUE(saved());
+    const AgentApi::Request request{"POST", "/api/v1/heatmap/settings", {}, R"({"skipStockWeekends":false,"persist":false})"};
+    const auto validated = AgentApi::validateControl(request, std::nullopt);
+    ASSERT_EQ(validated.status, 200);
+    ASSERT_TRUE(model.apply(validated.body.heatmapSettings, validated.body.persistHeatmapSettings).isEmpty());
+    chartIs(false);
+    EXPECT_TRUE(saved()) << "a transient patch";
+    EXPECT_FALSE(model.apply({{"skipStockWeekends", "no"}}).isEmpty());
+    check->setChecked(true);
+    check->setChecked(false);
+    child<QPushButton>(dialog, "resetChart")->click();
+    chartIs(true);
+    EXPECT_TRUE(pages.isEmpty()) << "the candles are only placed again";
+    // A chart that attaches later starts from the saved choice.
+    ASSERT_TRUE(model.apply({{"skipStockWeekends", false}}).isEmpty());
+    UnifiedGridRenderer next;
+    controls.setRenderer(&next);
+    next.setActiveSymbol("EQ:AAPL");
+    next.view()->setTimeframe(day);
+    EXPECT_FALSE(next.view()->property("skipsWeekends").toBool());
+    controls.setRenderer(nullptr);
+}
+
+TEST_F(SettingsPresentation, StockWeekendsAreFoundByPlainWords) {
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    dialog.resize(480, 450);
+    dialog.show();
+    QCoreApplication::processEvents();
+    auto *search = child<QLineEdit>(dialog, "settingsSearch");
+    ASSERT_TRUE(search);
+    for (const char *query : {"skip weekends", "daily stocks", "saturday", "trading days", "weekday"}) {
+        SCOPED_TRACE(query);
+        search->clear();
+        dialog.tabs()->setCurrentIndex(3);
+        search->setFocus();
+        search->setText(query);
+        EXPECT_EQ(dialog.tabs()->tabText(dialog.tabs()->currentIndex()), "Chart");
+        QTest::keyClick(search, Qt::Key_Return);
+        ASSERT_TRUE(dialog.focusWidget());
+        EXPECT_EQ(dialog.focusWidget()->objectName(), "skipStockWeekends");
+    }
+    EXPECT_EQ(dialog.size(), QSize(480, 450));
 }
 
 // The pointer mode is one saved boolean (crosshair, default on): the header's pointer
