@@ -1,4 +1,5 @@
 #include "SentinelStreamClientParseHelpers.hpp"
+#include <charconv>
 #include <utility>
 #include <cmath>
 #include "../flow/FlowCodec.hpp"
@@ -21,8 +22,20 @@ Trade parseTrade(const nlohmann::json& msg) {
         if (side == "buy") t.side = basis == "maker" ? AggressorSide::Sell : AggressorSide::Buy;
         if (side == "sell") t.side = basis == "maker" ? AggressorSide::Buy : AggressorSide::Sell;
     }
-    const auto time = QDateTime::fromString(QString::fromStdString(msg.value("time", "")), Qt::ISODateWithMs);
-    if (time.isValid()) t.timestamp = std::chrono::system_clock::time_point(std::chrono::milliseconds(time.toMSecsSinceEpoch()));
+    const auto text = msg.value("time", "");
+    const auto time = QDateTime::fromString(QString::fromStdString(text), Qt::ISODateWithMs);
+    if (time.isValid()) {
+        auto ms = time.toMSecsSinceEpoch();
+        // TRD1 truncates fractional seconds. Validate the entire timestamp
+        // and offset first, then undo Qt's one-ms carry (including .999 -> .000).
+        if (text.size() > 23 && text[19] == '.' && text[23] >= '0' && text[23] <= '9') {
+            int fraction = 0;
+            const auto end = text.data() + 23;
+            if (std::from_chars(text.data() + 20, end, fraction).ptr == end &&
+                time.time().msec() == (fraction + 1) % 1000) --ms;
+        }
+        t.timestamp = std::chrono::system_clock::time_point(std::chrono::milliseconds(ms));
+    }
     return t; // missing/invalid time stays zero; never invent an exchange timestamp
 }
 

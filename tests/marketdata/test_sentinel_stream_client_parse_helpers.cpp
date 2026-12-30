@@ -1,6 +1,35 @@
 #include <gtest/gtest.h>
 #include "protocol/SentinelStreamClientParseHelpers.hpp"
 
+TEST(SentinelStreamClientParseHelpers, TradeTimeMatchesTruncatedHistoryMilliseconds) {
+    using namespace std::chrono;
+    // TRD1 uses duration_cast<milliseconds> on the exchange clock. In particular
+    // the last microsecond in a bucket is still in that half-open bucket.
+    const auto epoch = duration_cast<milliseconds>(sys_days{2026y/January/1}.time_since_epoch()).count();
+    const auto check = [&](const char* time, int64_t expected) {
+        SCOPED_TRACE(time);
+        const auto trade = protocol::clientparse::parseTrade({{"time", time}});
+        EXPECT_EQ(duration_cast<milliseconds>(trade.timestamp.time_since_epoch()).count(), expected);
+    };
+    check("2026-01-01T00:00:00.789600Z", epoch + 789);
+    check("2026-01-01T00:00:00.999999Z", epoch + 999);
+    check("2026-01-01T00:00:59.999999Z", epoch + 59'999);
+    check("2026-01-01T00:59:59.999999Z", epoch + 3'599'999);
+    check("2025-12-31T23:59:59.999999Z", epoch - 1);
+    check("2026-01-01T05:30:00.789600+05:30", epoch + 789);
+    check("2025-12-31T19:00:00.000999999-05:00", epoch);
+    check("2026-01-01T00:00:00.001Z", epoch + 1);
+    check("2026-01-01T00:00:00.7Z", epoch + 700);
+    check("2026-01-01T00:00:00Z", epoch);
+    check("2026-01-01T00:00:00.7896x0Z", 0);
+    check("2026-01-01T00:00:00.789600+xx:00", 0);
+    check("2026-01-01T24:00:00.000900Z", 0);
+    check("2026-02-30T00:00:00.789600Z", 0);
+    check("", 0);
+    EXPECT_EQ(protocol::clientparse::parseTrade(nlohmann::json::object()).timestamp,
+              system_clock::time_point{});
+}
+
 TEST(SentinelStreamClientParseHelpers, ParseServerConfigMapsFields) {
     nlohmann::json msg = {
         {"chart", {{"timeframes_ms", {0, 1000, -1, 60000}},
