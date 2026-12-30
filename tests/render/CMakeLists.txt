@@ -126,6 +126,12 @@ target_link_libraries(test_live_execution_feed PRIVATE GTest::gtest sentinel_gui
 add_test(NAME LiveExecutionFeedTests COMMAND test_live_execution_feed)
 set_tests_properties(LiveExecutionFeedTests PROPERTIES LABELS "render" TIMEOUT 180)
 
+add_executable(test_live_volume_feed test_live_volume_feed.cpp)
+target_include_directories(test_live_volume_feed PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_live_volume_feed PRIVATE GTest::gtest sentinel_gui_lib Qt6::Core)
+add_test(NAME LiveVolumeFeedTests COMMAND test_live_volume_feed)
+set_tests_properties(LiveVolumeFeedTests PROPERTIES LABELS "render" TIMEOUT 180)
+
 # The replay in the real window, its scene drawn offscreen (skips without a GPU backend).
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 add_executable(test_live_execution_chart test_live_execution_chart.cpp)
