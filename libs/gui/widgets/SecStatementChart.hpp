@@ -7,10 +7,10 @@ class QTableWidget;
 
 namespace secFinancials {
 // One statement row per chart. The table is also the accessible keyboard
-// control and defines the period-column geometry. A null table is a sparkline.
+// control and defines the period-column geometry.
 class StatementChart final : public QWidget {
 public:
-    explicit StatementChart(QTableWidget* table = nullptr);
+    explicit StatementChart(QTableWidget* table);
     void setLine(const Line& line, Cadence cadence, const QList<QDate>& dates);
     void setColumn(int column);
 

@@ -1,69 +1,187 @@
 #include "SecFinancialOverview.hpp"
-#include "SecStatementChart.hpp"
 #include "SecStatementsDialog.hpp"
 #include "SecUi.hpp"
 #include "TableChrome.hpp"
+#include <QLocale>
 #include <QTableWidget>
+#include <algorithm>
+#include <array>
+#include <cmath>
 
 namespace secFinancials {
 namespace {
+enum Column { metricColumn, priorColumn, latestColumn, changeColumn };
+
+QString iso(const QDate& date) { return date.toString(Qt::ISODate); }
+
+// Statement order: each line sits beside the lines that explain it.
+int rank(const Line& line) {
+    static const QStringList order{
+        "revenue", "cost_of_revenue", "gross_profit", "operating_income", "net_income",
+        "diluted_eps", "basic_eps", "diluted_shares",
+        "operating_cash_flow", "capex", "fcf", "dep_amort", "sbc",
+        "cash_equivalents", "current_assets", "total_assets",
+        "current_liabilities", "total_liabilities", "stockholders_equity"};
+    const auto index = order.indexOf(line.metric);
+    return int(index < 0 ? order.size() : index);
+}
+
+// The same metric in decreasing length. The table shows the longest that fits.
+QStringList namesFor(const Line& line) {
+    static const QMap<QString, QString> shortNames{
+        {"cost_of_revenue", "Cost of rev."}, {"operating_income", "Operating inc."},
+        {"operating_cash_flow", "Operating cash"}, {"capex", "Capex"}, {"dep_amort", "Dep. & amort."},
+        {"sbc", "Stock comp."}, {"cash_equivalents", "Cash & equiv."},
+        {"current_liabilities", "Current liab."}, {"total_liabilities", "Liabilities"}};
+    QStringList names{line.label, shortNames.value(line.metric, line.label)};
+    if (line.unit == "USD/shares") names.prepend(line.label + " (" + unitName(line.unit) + ")");
+    return names;
+}
+
+QString observation(const QDate& date, const QJsonObject& point, const QString& unit) {
+    if (point.isEmpty()) return iso(date) + " · Unavailable";
+    return iso(date) + " · " + exact(point["value"].toDouble()) + " " + unit
+        + (point["derived"].toBool() ? " · Derived" : " · Reported");
+}
+
+// Latest minus prior, only when both dates have an observation.
+std::optional<double> difference(const QJsonObject& prior, const QJsonObject& latest) {
+    if (prior.isEmpty() || latest.isEmpty()) return {};
+    const double from = prior["value"].toDouble(), to = latest["value"].toDouble();
+    if (!std::isfinite(to - from)) return {};
+    // Keep the decimals of the two amounts. In binary, 4.02 - 3.12 is 0.8999999999999999.
+    qsizetype decimals = 0;
+    for (double value : {from, to}) {
+        const auto digits = QString::number(value, 'f', QLocale::FloatingPointShortest);
+        if (const auto dot = digits.indexOf('.'); dot >= 0) decimals = std::max(decimals, digits.size() - dot - 1);
+    }
+    return QString::number(to - from, 'f', int(decimals)).toDouble();
+}
+
 class Highlights final : public QTableWidget {
 public:
-    explicit Highlights(const QList<QDate>& dates) : m_dates(dates) {
+    explicit Highlights(const QList<QDate>& dates) : m_prior(dates.value(dates.size() - 2)), m_latest(dates.last()) {
         setColumnCount(4);
-        setHorizontalHeaderLabels({"Metric", "Trend", dates.value(dates.size() - 2).toString(Qt::ISODate),
-                                   dates.last().toString(Qt::ISODate)});
-        for (int i : {2, 3}) horizontalHeaderItem(i)->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        horizontalHeaderItem(1)->setTextAlignment(Qt::AlignCenter);
-        horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-        horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-        horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-        horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-        setColumnHidden(2, true);
-        horizontalHeader()->hide();
+        setHorizontalHeaderLabels({"Metric", "Prior\n" + iso(m_prior), "Latest\n" + iso(m_latest), "Change"});
+        for (int column : {priorColumn, latestColumn, changeColumn})
+            horizontalHeaderItem(column)->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+        horizontalHeader()->setFixedHeight(34);
     }
 
     void add(const Line& line, Cadence cadence) {
         const int row = rowCount();
         insertRow(row);
-        const QMap<QString, QString> shortNames{
-            {"operating_cash_flow", "Operating cash"}, {"current_liabilities", "Current liab."},
-            {"cash_equivalents", "Cash & equiv."}, {"capex", "Capex"}, {"dep_amort", "Dep. & amort."},
-            {"operating_income", "Operating inc."}, {"sbc", "Stock comp."}, {"total_liabilities", "Liabilities"}};
-        auto* label = new QTableWidgetItem(shortNames.value(line.metric, line.label));
-        label->setData(Qt::UserRole, line.metric);
-        label->setToolTip(line.label + " · " + unitName(line.unit));
-        setItem(row, 0, label);
-        auto* spark = new StatementChart;
-        spark->setLine(line, cadence, m_dates);
-        setCellWidget(row, 1, spark);
-        for (int column : {2, 3}) {
-            const auto date = m_dates.value(m_dates.size() + column - 4);
-            const auto point = line.series(cadence).value(date);
-            const auto number = point["value"].toDouble();
-            const auto suffix = point["derived"].toBool() ? "*" : "";
-            auto* value = new QTableWidgetItem(point.isEmpty() ? QStringLiteral("—") : compact(number) + suffix);
-            value->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-            if (number < 0) value->setForeground(theme::negative().lighter(120));
-            const auto tooltip = line.label + " · " + date.toString(Qt::ISODate) + " · "
-                + (point.isEmpty() ? QStringLiteral("Unavailable")
-                    : exact(number) + " " + unitName(line.unit) + (point["derived"].toBool() ? " · Derived" : " · Reported"));
-            value->setToolTip(tooltip);
-            value->setData(Qt::AccessibleTextRole, tooltip);
-            setItem(row, column, value);
-        }
+        m_names.append(namesFor(line));
+        const auto unit = unitName(line.unit);
+        const auto prior = line.series(cadence).value(m_prior), latest = line.series(cadence).value(m_latest);
+        const auto priorText = observation(m_prior, prior, unit), latestText = observation(m_latest, latest, unit);
+        const auto change = difference(prior, latest);
+        const QString sign = change.value_or(0) > 0 ? "+" : "";
+        const bool derived = change && (prior["derived"].toBool() || latest["derived"].toBool());
+        const QString changeText = change ? sign + exact(*change) + " " + unit + (derived ? " · From derived values" : "")
+                                          : QStringLiteral("unavailable");
+
+        // The Prior column can be hidden, so the other cells carry its amount too.
+        const auto priorLine = m_prior.isValid() ? "\nPrior " + priorText : QString();
+        const auto changeLine = m_prior.isValid() ? "\nChange " + changeText : QString();
+        put(row, metricColumn, m_names.last().first(),
+            line.label + " · " + unit + "\nLatest " + latestText + priorLine + changeLine);
+        item(row, metricColumn)->setData(Qt::UserRole, line.metric);
+        putAmount(row, priorColumn, prior, line.label + " · " + priorText);
+        putAmount(row, latestColumn, latest, line.label + " · " + latestText + priorLine);
+        put(row, changeColumn, change ? sign + compact(*change) + (derived ? "*" : "") : QStringLiteral("—"),
+            line.label + " · Change " + changeText + "\nLatest " + latestText + priorLine);
+        if (!change) item(row, changeColumn)->setForeground(theme::text3());
     }
 
 protected:
     void resizeEvent(QResizeEvent* event) override {
         QTableWidget::resizeEvent(event);
-        const bool wide = width() >= 478 && m_dates.size() > 1;
-        setColumnHidden(2, !wide);
-        horizontalHeader()->setVisible(wide);
+        fitColumns();
+    }
+    void changeEvent(QEvent* event) override {
+        QTableWidget::changeEvent(event);
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) fitColumns();
     }
 
 private:
-    QList<QDate> m_dates;
+    void put(int row, int column, const QString& text, const QString& description) {
+        auto* cell = new QTableWidgetItem(text);
+        cell->setToolTip(description);
+        cell->setData(Qt::AccessibleTextRole, QString(description).replace('\n', " · "));
+        if (column != metricColumn) cell->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        setItem(row, column, cell);
+    }
+
+    void putAmount(int row, int column, const QJsonObject& point, const QString& description) {
+        const auto value = point["value"].toDouble();
+        put(row, column, point.isEmpty() ? QStringLiteral("—") : compact(value) + (point["derived"].toBool() ? "*" : ""),
+            description);
+        auto* cell = item(row, column);
+        if (column == latestColumn) {
+            QFont strong; // Only the weight is set, so the family follows the font preference.
+            strong.setWeight(QFont::DemiBold);
+            cell->setFont(strong);
+        }
+        if (value < 0) cell->setForeground(theme::negative().lighter(120));
+        else if (point.isEmpty() || column == priorColumn) cell->setForeground(theme::text3());
+    }
+
+    // Amounts always get their full width. A narrow table gives up the Prior
+    // column first, then Change. Metric names use whatever is left.
+    void fitColumns() {
+        if (rowCount() == 0) return;
+        const auto metrics = fontMetrics();
+        int current = 0, shortest = 0, longest = 0;
+        for (int row = 0; row < rowCount(); ++row) {
+            current = std::max(current, metrics.horizontalAdvance(item(row, metricColumn)->text()));
+            shortest = std::max(shortest, metrics.horizontalAdvance(m_names[row].last()));
+            longest = std::max(longest, metrics.horizontalAdvance(m_names[row].first()));
+        }
+        const int padding = sizeHintForColumn(metricColumn) - current + 2;
+
+        const auto captions = horizontalHeader()->fontMetrics();
+        int caption = 0;
+        for (const auto& text : {QStringLiteral("Change vs"), iso(m_prior), iso(m_latest)})
+            caption = std::max(caption, captions.horizontalAdvance(text));
+        std::array<int, 4> widths{};
+        for (int column : {priorColumn, latestColumn, changeColumn})
+            widths[column] = std::max(sizeHintForColumn(column), caption + 16) + 2;
+
+        int rest = viewport()->width() - widths[latestColumn];
+        const auto fits = [&](int column) {
+            if (!m_prior.isValid() || rest - widths[column] < shortest + padding) return false;
+            rest -= widths[column];
+            return true;
+        };
+        const bool change = fits(changeColumn);
+        const bool prior = change && fits(priorColumn);
+        if ((currentColumn() == priorColumn && !prior) || (currentColumn() == changeColumn && !change))
+            setCurrentCell(currentRow(), latestColumn);
+        setColumnHidden(priorColumn, !prior);
+        setColumnHidden(changeColumn, !change);
+        horizontalHeaderItem(changeColumn)->setText(prior ? QStringLiteral("Change") : "Change vs\n" + iso(m_prior));
+
+        // Once every full name fits, share the spare width so that the amounts stay near their names.
+        const int amounts = 1 + change + prior;
+        const int spare = std::max(0, rest - longest - padding) / (amounts + 1);
+        for (int column : {priorColumn, latestColumn, changeColumn})
+            if (!isColumnHidden(column)) setColumnWidth(column, widths[column] + spare);
+        rest = std::max(rest - spare * amounts, padding);
+        setColumnWidth(metricColumn, rest);
+        for (int row = 0; row < rowCount(); ++row) {
+            const auto& names = m_names[row];
+            const auto name = std::find_if(names.cbegin(), names.cend(), [&](const QString& text) {
+                return metrics.horizontalAdvance(text) + padding <= rest;
+            });
+            item(row, metricColumn)->setText(name == names.cend() ? names.last() : *name);
+        }
+    }
+
+    const QDate m_prior;
+    const QDate m_latest;
+    QList<QStringList> m_names;
 };
 } // namespace
 
@@ -115,16 +233,15 @@ Overview::Overview(const Report& report)
     table->verticalHeader()->setMaximumSectionSize(28);
     table->verticalHeader()->setDefaultSectionSize(27);
     QList<const Line*> highlights;
-    for (const auto* key : {"revenue", "net_income", "diluted_eps", "total_assets", "operating_cash_flow"})
-        for (const auto& line : report.lines)
-            if (line.metric == key && !line.series(m_cadence).isEmpty()) highlights << &line;
-    for (const auto& line : report.lines) {
-        if (!highlights.contains(&line) && !line.series(m_cadence).isEmpty()) highlights << &line;
-    }
+    for (const auto& line : report.lines)
+        if (!line.series(m_cadence).isEmpty()) highlights << &line;
+    std::stable_sort(highlights.begin(), highlights.end(),
+                     [](const Line* a, const Line* b) { return rank(*a) < rank(*b); });
     for (const auto* line : highlights) table->add(*line, m_cadence);
     table->setCurrentCell(0, 0);
     layout->addWidget(table, 1);
-    auto* legend = new QLabel("USD · EPS in USD/share · shares · * derived");
+    auto* legend = new QLabel("USD · EPS USD/share · share counts · * derived");
+    legend->setWordWrap(true);
     legend->setStyleSheet(theme::themed("color:@text3; font-size:11px;"));
     layout->addWidget(legend);
     auto activate = [this, table] {
