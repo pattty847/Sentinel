@@ -132,22 +132,28 @@ private:
     // column first, then Change. Metric names use whatever is left.
     void fitColumns() {
         if (rowCount() == 0) return;
-        const auto metrics = fontMetrics();
+        const auto advance = [](const QFont& font, const QString& text) {
+            return int(std::ceil(QFontMetricsF(font).horizontalAdvance(text)));
+        };
         int current = 0, shortest = 0, longest = 0;
         for (int row = 0; row < rowCount(); ++row) {
-            current = std::max(current, metrics.horizontalAdvance(item(row, metricColumn)->text()));
-            shortest = std::max(shortest, metrics.horizontalAdvance(m_names[row].last()));
-            longest = std::max(longest, metrics.horizontalAdvance(m_names[row].first()));
+            current = std::max(current, advance(font(), item(row, metricColumn)->text()));
+            shortest = std::max(shortest, advance(font(), m_names[row].last()));
+            longest = std::max(longest, advance(font(), m_names[row].first()));
         }
-        const int padding = sizeHintForColumn(metricColumn) - current + 2;
+        const int padding = sizeHintForColumn(metricColumn) - current;
 
-        const auto captions = horizontalHeader()->fontMetrics();
+        // The header style paints at 11 px, but the header widget can keep the
+        // application font. Fit both without adding spare width to the larger one.
+        const QFont inherited = horizontalHeader()->font();
+        QFont painted = inherited;
+        painted.setPixelSize(11);
         int caption = 0;
         for (const auto& text : {QStringLiteral("Change vs"), iso(m_prior), iso(m_latest)})
-            caption = std::max(caption, captions.horizontalAdvance(text));
+            caption = std::max({caption, advance(painted, text) + 12, advance(inherited, text) + 8});
         std::array<int, 4> widths{};
         for (int column : {priorColumn, latestColumn, changeColumn})
-            widths[column] = std::max(sizeHintForColumn(column), caption + 16) + 2;
+            widths[column] = std::max(sizeHintForColumn(column), caption);
 
         int rest = viewport()->width() - widths[latestColumn];
         const auto fits = [&](int column) {
@@ -173,7 +179,7 @@ private:
         for (int row = 0; row < rowCount(); ++row) {
             const auto& names = m_names[row];
             const auto name = std::find_if(names.cbegin(), names.cend(), [&](const QString& text) {
-                return metrics.horizontalAdvance(text) + padding <= rest;
+                return advance(font(), text) + padding <= rest;
             });
             item(row, metricColumn)->setText(name == names.cend() ? names.last() : *name);
         }

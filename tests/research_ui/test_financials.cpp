@@ -396,7 +396,14 @@ TEST(Financials, SummaryOpensTheComparisonForTheSelectedMetric) {
     auto* equity = table->item(summary.row("stockholders_equity"), Latest);
     ASSERT_TRUE(equity);
     table->scrollToItem(equity);
-    QTest::mouseDClick(table->viewport(), Qt::LeftButton, {}, table->visualItemRect(equity).center());
+    // For a widget, QTest::mouseDClick sends only the double-click event. An item view treats
+    // that as a first press unless the same item was already pressed, so send the whole sequence.
+    const auto target = table->visualItemRect(equity).center();
+    QTest::mouseClick(table->viewport(), Qt::LeftButton, {}, target);
+    EXPECT_EQ(table->currentRow(), equity->row());
+    EXPECT_TRUE(title->text().contains("Cost of revenue")) << "one click only selects";
+    QTest::mouseDClick(table->viewport(), Qt::LeftButton, {}, target);
+    QTest::mouseRelease(table->viewport(), Qt::LeftButton, {}, target);
     EXPECT_EQ(table->currentRow(), equity->row());
     EXPECT_TRUE(title->text().contains("Equity"));
     EXPECT_EQ(summary.provider.requests.size(), 1);
