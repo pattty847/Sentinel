@@ -73,6 +73,12 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
         clockWindow_ = {};
         repoint();
     });
+    QObject::connect(&view, &ChartViewController::timeframeChanged, &item, [this] {
+        if (instrument::liveTicks(view_.session().symbol)) {
+            clockWindow_ = {};
+            repoint();
+        }
+    });
     hold_.setSingleShot(true);
     hold_.setTimerType(Qt::PreciseTimer);
     // The timer may run before queued mouse events. Show the cue without
@@ -88,7 +94,8 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
 void ChartInputRouter::select(const QString& symbol) {
     cancel();
     editor.disarm();
-    drawings_.select(symbol);
+    clockWindow_ = {};
+    drawings_.select(instrument::liveTicks(symbol) ? QString{} : symbol);
     drawings_.unit=PriceUnits::instance().unitFor(symbol);
     editor.refresh();
     repoint(); // the new symbol's display unit

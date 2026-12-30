@@ -21,6 +21,11 @@ Rectangle {
     property bool gridModeEnabled: true
     property bool candlesEnabled: chartModeController ? chartModeController.candlesEnabled : true
     // The axis counts executions (tick candles): nothing drawn against time belongs here.
+    readonly property bool liveTicks: symbol === "TICK:LIVE:BTC-USD"
+    // A pending, empty or revoked projection has no price scale. Retain
+    // the canvas geometry for placement without exposing its seed bounds.
+    readonly property bool priced: !liveTicks || (!!unifiedGridRenderer.candleBuffer
+            && unifiedGridRenderer.candleBuffer.pricedTickStep === unifiedGridRenderer.view.timeframeMs)
     readonly property bool executionAxis: symbol.startsWith("TICK:")
     readonly property bool candlesOnly: executionAxis || symbol.startsWith("EQ:")
     property bool showCandles: candlesOnly || candlesEnabled
@@ -139,6 +144,17 @@ Rectangle {
             wrapMode: Text.Wrap
             color: "#AAB4C0"
             font.pixelSize: 12
+            Rectangle {
+                // Match the passive readout behind the text, especially
+                // where a narrow two-line legend puts it near a high wick.
+                visible: root.liveTicks
+                z: -1
+                x: -4
+                y: -1
+                width: Math.min(parent.width, parent.contentWidth) + 8
+                height: parent.height + 2
+                color: candleReadout.color
+            }
         }
 
         Column {
@@ -257,7 +273,7 @@ Rectangle {
             objectName: "volumePane"
             mappingProvider: unifiedGridRenderer
             settingsModel: unifiedGridRenderer.layers.paneModel
-            symbol: root.symbol
+            symbol: root.liveTicks ? "" : root.symbol
             timeframeMs: unifiedGridRenderer.view.timeframeMs
             kind: ChartPaneItem.Volume
             y: paneLayout.volumeTop
@@ -272,7 +288,7 @@ Rectangle {
             objectName: "cvdPane"
             mappingProvider: unifiedGridRenderer
             settingsModel: unifiedGridRenderer.layers.paneModel
-            symbol: root.symbol
+            symbol: root.liveTicks ? "" : root.symbol
             kind: ChartPaneItem.Cvd
             y: paneLayout.cvdTop
             width: chartArea.width
@@ -289,7 +305,7 @@ Rectangle {
             objectName: "rsiPane"
             mappingProvider: unifiedGridRenderer
             settingsModel: unifiedGridRenderer.layers.paneModel
-            symbol: root.symbol
+            symbol: root.liveTicks ? "" : root.symbol
             timeframeMs: unifiedGridRenderer.view.timeframeMs
             kind: ChartPaneItem.Rsi
             y: paneLayout.rsiTop
@@ -304,7 +320,7 @@ Rectangle {
             objectName: "flowFooterPane"
             mappingProvider: unifiedGridRenderer
             settingsModel: unifiedGridRenderer.layers.paneModel
-            symbol: root.symbol
+            symbol: root.liveTicks ? "" : root.symbol
             kind: ChartPaneItem.Footer
             y: paneLayout.footerTop
             width: chartArea.width
@@ -485,6 +501,7 @@ Rectangle {
         }
         ChartPaneItem {
             objectName: "timeAxisText"
+            visible: root.priced
             mappingProvider: unifiedGridRenderer
             kind: ChartPaneItem.TimeAxis
             x: unifiedGridRenderer.x
@@ -524,14 +541,15 @@ Rectangle {
             height: paneLayout.priceHeight
             // The chart reaches the price axis; the book ladder draws over its right edge.
             visible: true
-            priceAxisSource: priceAxisModel
+            opacity: root.priced ? 1 : 0
+            priceAxisSource: root.priced ? priceAxisModel : null
             timeAxisSource: timeAxisModel
             candleBuffer: dataSource ? dataSource.candleBuffer : null
             z: 1
 
             view.onTimeframeChanged: {
                 root.currentActiveTimeframe = unifiedGridRenderer.view.timeframeMs
-                console.log(" Timeframe changed to:", root.currentActiveTimeframe, "ms")
+                if (!root.liveTicks) console.log(" Timeframe changed to:", root.currentActiveTimeframe, "ms")
             }
 
             Component.onCompleted: {
@@ -556,7 +574,7 @@ Rectangle {
         Binding {
             target: unifiedGridRenderer.view.drawings
             property: "candleSymbol"
-            value: candleOverlay.visible && candleOverlay.candleStyle !== 2
+            value: !root.liveTicks && candleOverlay.visible && candleOverlay.candleStyle !== 2
                    && candleOverlay.candleBuffer && candleOverlay.candleBuffer === unifiedGridRenderer.candleBuffer
                    && candleOverlay.timeframeMs === unifiedGridRenderer.view.timeframeMs ? candleOverlay.symbol : ""
         }
@@ -576,7 +594,7 @@ Rectangle {
             candleBuffer: dataSource ? dataSource.candleBuffer : null
             symbol: root.symbol
             timeframeMs: unifiedGridRenderer.view.timeframeMs
-            candleStyle: unifiedGridRenderer.candles.candleStyle
+            candleStyle: root.liveTicks ? 0 : unifiedGridRenderer.candles.candleStyle
             upColor: unifiedGridRenderer.candles.candleUpColor
             downColor: unifiedGridRenderer.candles.candleDownColor
             wickColor: unifiedGridRenderer.candles.candleWickColor
@@ -619,7 +637,7 @@ Rectangle {
             id: algoOverlayRenderer
             objectName: "algoOverlayRenderer"
             visible: !root.candlesOnly
-            symbol: root.symbol
+            symbol: root.liveTicks ? "" : root.symbol
             anchors.fill: unifiedGridRenderer
             clip: true
             mappingProvider: unifiedGridRenderer
@@ -630,7 +648,7 @@ Rectangle {
         PaperTradeOverlayModel {
             id: paperTradeOverlayModel
             objectName: "paperTradeOverlayModel"
-            symbol: root.symbol
+            symbol: root.liveTicks ? "" : root.symbol
             mappingProvider: unifiedGridRenderer
         }
 
@@ -649,6 +667,7 @@ Rectangle {
 
         Item {
             id: paperTradeOverlayLayer
+            visible: !root.liveTicks
             anchors.fill: unifiedGridRenderer
             clip: true
             z: 5
@@ -1096,7 +1115,7 @@ Rectangle {
             id: priceAxis
             objectName: "priceAxisControl"
             anchors.fill: priceAxisChrome
-            enabled: true
+            enabled: root.priced
             clip: true
             z: 5
             activeFocusOnTab: true
@@ -1439,6 +1458,8 @@ Rectangle {
             Rectangle {
                 id: lockToMidButton
                 objectName: "lockToMidButton"
+                enabled: !root.liveTicks
+                opacity: enabled ? 1 : 0.4
                 width: Math.min(21, axisCorner.height - 6)
                 height: width
                 radius: 3
@@ -1451,7 +1472,7 @@ Rectangle {
                 Accessible.checked: unifiedGridRenderer.view.lockToMid
                 Accessible.name: "Lock to mid"
                 Accessible.description: "Keep the book mid centred. Press M to toggle. Replaces auto price scale; a price-axis zoom turns it off."
-                Accessible.onPressAction: unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid
+                Accessible.onPressAction: if (enabled) unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid
                 Text {
                     anchors.centerIn: parent
                     text: "M"
@@ -1696,7 +1717,7 @@ Rectangle {
             && !unifiedGridRenderer.view.drawings.ownsInput()) {
             if (slash) headerModel.openSearch()
             else if (event.key === Qt.Key_F12) headerModel.showShortcuts()
-            else if (headerModel.chartAttached && !root.executionAxis)
+            else if (headerModel.chartAttached && (!root.executionAxis || root.liveTicks))
                 chartHeader.beginInterval(String(event.key - Qt.Key_0))
             else return
             event.accepted = true
@@ -1708,7 +1729,7 @@ Rectangle {
             case root.followLiveShortcutKey:
             case root.followLiveAliasKey: unifiedGridRenderer.view.enableAutoScroll(!unifiedGridRenderer.view.autoScrollEnabled); event.accepted = true; break;
             case Qt.Key_P: unifiedGridRenderer.view.autoPriceScale = !unifiedGridRenderer.view.autoPriceScale; event.accepted = true; break;
-            case Qt.Key_M: unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid; event.accepted = true; break;
+            case Qt.Key_M: if (!root.liveTicks) unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid; event.accepted = true; break;
             case Qt.Key_Plus:
             case Qt.Key_Equal: unifiedGridRenderer.view.zoomIn(); event.accepted = true; break;
             case Qt.Key_Minus:

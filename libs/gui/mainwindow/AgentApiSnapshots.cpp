@@ -25,12 +25,17 @@ std::optional<CandleSnapshot> captureCandles(const CandleSeriesBuffer& buffer,
     out.meta = std::move(meta);
     out.meta.coverage = bars.empty() ? "unknown" : "partial";
     out.meta.truncated = hasMore;
+    out.timeframeMs = timeframeMs;
+    if (instrument::liveTicks(symbol)) {
+        if (const auto* window = buffer.tickWindow(timeframeMs))
+            out.meta.ticks = TickSource{window->stream, window->generation, window->revision};
+    }
     out.bars.reserve(bars.size());
     for (const auto& b : bars) {
         if (!std::isfinite(b.open) || !std::isfinite(b.high) || !std::isfinite(b.low) ||
             !std::isfinite(b.close) || !std::isfinite(b.volume)) continue;
         out.bars.push_back({b.timeStartMs, b.timeEndMs, b.open, b.high, b.low,
-                            b.close, b.volume, b.isClosed, b.seq, b.exchangeMs});
+                            b.close, b.volume, b.isClosed, b.seq, b.exchangeMs, b.ticks});
     }
     if (hasMore) out.nextStartMs = nextStartMs;
     return out;

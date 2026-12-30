@@ -316,3 +316,21 @@ TEST_F(LivePlacementTest, LiveEndHelpers) {
     EXPECT_EQ(Placement::liveEndCeil(-1001, 1000), -1000);
 }
 } // namespace
+
+TEST_F(LivePlacementTest, LiveTenTicksNeverFollowClockBookOrTradeTime) {
+    controller.session().setSymbol("TICK:LIVE:BTC-USD");
+    controller.session().timeframeMs = 10'000;
+    env.bookEnd = env.anchor = 1'880'000'010'000;
+    live.bootstrapGpuTimeView();
+    EXPECT_FALSE(view.isTimeWindowValid()) << "no exchange IDs have arrived";
+    live.setLiveBookTop(95, 105);
+    live.onTrade("BTC-USD", 125, 9'999);
+    EXPECT_FALSE(controller.session().bookMidValid);
+    EXPECT_EQ(controller.gpuLivePrice(), 0);
+    EXPECT_EQ(controller.session().lastTradeMs, 0);
+    view.setViewport(800'000, 1'000'000, 90, 110);
+    view.enableAutoScroll(true);
+    controller.session().candleEndMs = 1'100'000;
+    live.followGpuLive();
+    window(916'000, 1'116'000);
+}

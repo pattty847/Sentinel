@@ -83,6 +83,7 @@ public:
     void connectionChanged(bool connected);
     void timeframeChanged();
     void candlesReceived();
+    void clearCandleReceipt() { m_candlesReceivedAtMs.reset(); }
     void bookReceived();
     void tradeReceived(const Trade& trade);
 

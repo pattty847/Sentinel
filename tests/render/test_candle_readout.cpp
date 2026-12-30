@@ -1,5 +1,6 @@
 // The hovered candle's readout and the bar countdown, on made-up candles with injected time.
 #include "chart/core/BarCountdown.hpp"
+#include "chart/core/LiveTickPolicy.hpp"
 #include "chart/core/CandleReadout.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/PublishedFrame.hpp"
@@ -277,4 +278,187 @@ TEST_F(Candles, StaleOrClosedLiveTailIsNotFuture) {
     EXPECT_EQ(candle_readout::read(&source, kBtc, kMin, after, scratch, after + 1).state, State::Unknown);
     live(2, 10, true);
     EXPECT_EQ(at(after).state, State::Unknown);
+}
+
+namespace {
+using Slot = CandleSeriesBuffer::Slot;
+using Issue = CandleSeriesBuffer::TickIssue;
+using Coverage = sentinel::marketdata::TickCoverage;
+using Range = CandleSeriesBuffer::IdRange;
+constexpr auto hundred = 100'000;
+Slot priced(uint64_t key, uint32_t left = 0, uint32_t right = 99) {
+    const auto count = right - left + 1;
+    return {key, 100, count, 0, left == 0, right == 99,
+            Slot::Prices{key * 100 + left, key * 100 + right, kT0, 10001, 10003, 9999, 10002},
+            123'456'789, count == 100 ? Coverage::Complete : Coverage::Incomplete};
+}
+struct LiveReadout : Candles {
+    const QString& key = instrument::liveBtc;
+    CandleSeriesBuffer::TickWindow window{Range{1000, 1399}};
+    candle_readout::Reading read(int64_t position) {
+        return candle_readout::read(&source, key, hundred, position, scratch, kT0);
+    }
+    bool publish(const std::vector<Slot>& slotsIn, bool reset = false) {
+        return buffer.updateObservedTicks(100, window, slotsIn, {}, reset);
+    }
+};
+} // namespace
+
+TEST_F(LiveReadout, MissingIdsHaveNoPriceClockOrQuietHistory) {
+    ASSERT_TRUE(publish({priced(10, 1), priced(12, 0, 98), priced(13)}, true));
+    const auto left = read(10 * hundred);
+    ASSERT_EQ(left.state, State::Bar);
+    EXPECT_EQ(left.bar.ticks.observed, 99);
+    EXPECT_EQ(left.bar.exchangeMs, kT0);
+    EXPECT_EQ(left.bar.timeEndMs, 11 * hundred);
+    EXPECT_DOUBLE_EQ(left.bar.volume, 1.23456789);
+    EXPECT_DOUBLE_EQ(left.bar.open, 100.01);
+    EXPECT_FALSE(left.bar.isClosed);
+    EXPECT_EQ(candle_readout::tickNote(left.state, left.bar.ticks, hundred), "99/100 · Partial · Provisional open");
+    const auto right = read(13 * hundred - 1);
+    EXPECT_EQ(candle_readout::tickNote(right.state, right.bar.ticks, hundred), "99/100 · Partial · Provisional close");
+    EXPECT_TRUE(read(13 * hundred).bar.isClosed);
+    EXPECT_EQ(read(14 * hundred).state, State::Future);
+    EXPECT_EQ(read(10 * hundred - 1).state, State::Unknown);
+    buffer.applyHistory(key, hundred, {bar(11 * hundred, 1, 1, 1, 1, 1, hundred)}, 0, 20 * hundred);
+    buffer.applyUpdate(key, hundred, bar(11 * hundred, 2, 2, 2, 2, 1, hundred), 1, true);
+    EXPECT_EQ(buffer.coverage(key, hundred), nullptr);
+    const auto missing = read(11 * hundred);
+    EXPECT_EQ(missing.state, State::Missing);
+    EXPECT_EQ(missing.bar.exchangeMs, 0);
+    EXPECT_EQ(candle_readout::tickNote(missing.state, {}, hundred), "0/100 · Missing trades");
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 11 * hundred, 12 * hundred), Issue::Missing);
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 13 * hundred, 16 * hundred), Issue::None);
+    EXPECT_EQ(buffer.nearestObservedId(hundred, {1000, 1100}), 1001u);
+    EXPECT_FALSE(buffer.nearestObservedId(hundred, {1100, 1199}));
+}
+
+TEST_F(LiveReadout, PublicationIsAtomicAndAnOlderConflictWithdrawsThePrice) {
+    ASSERT_TRUE(publish({priced(10), priced(11), priced(12), priced(13)}, true));
+    const auto at = 11 * hundred;
+    int calls = 0;
+    State wanted = State::Conflict;
+    QObject::connect(&buffer, &CandleSeriesBuffer::candlesDirty, &buffer,
+                     [&](const QString& symbol, int64_t step, qint64 lo, qint64 hi) {
+        EXPECT_EQ(key, symbol);
+        EXPECT_EQ(step, hundred);
+        EXPECT_EQ(lo, at);
+        EXPECT_EQ(hi, at + hundred);
+        EXPECT_EQ(read(at).state, wanted);
+        ++calls;
+    });
+    const Slot withdrawn{11, 100, 0, 1, false, false, std::nullopt, 0, Coverage::Conflict};
+    ASSERT_TRUE(publish({withdrawn}));
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 10 * hundred, 14 * hundred), Issue::Conflict);
+    EXPECT_EQ(read(at).bar.exchangeMs, 0);
+    // A new projection can replace a previously withdrawn slot without
+    // rebuilding either neighbouring candle or changing the dirty window.
+    wanted = State::Bar;
+    ASSERT_TRUE(publish({priced(11, 1)}));
+    ASSERT_TRUE(publish({priced(11)}));
+    EXPECT_EQ(calls, 3);
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 0, 20 * hundred), Issue::None);
+    auto broken = priced(11);
+    broken.prices->high = -1;
+    EXPECT_FALSE(publish({withdrawn, broken}));
+    EXPECT_FALSE(publish({priced(13), priced(10)}));
+    EXPECT_EQ(read(at).bar.ticks.observed, 100);
+    EXPECT_EQ(calls, 3);
+}
+
+TEST_F(LiveReadout, MarksPendingBothEdgesAndForgetsWithdrawnCoverageBeforeNotification) {
+    window.loadingBefore = 1000;
+    window.loadingAfter = 1399;
+    ASSERT_TRUE(publish({priced(10), priced(13)}, true));
+    EXPECT_EQ(read(9 * hundred).state, State::Loading);
+    EXPECT_EQ(read(14 * hundred).state, State::Loading);
+    window.loadingBefore.reset();
+    window.loadingAfter.reset();
+    window.extent = Range{2000, 2099};
+    const std::array<Range, 1> removals{Range{1000, 1999}};
+    ASSERT_TRUE(buffer.updateObservedTicks(100, window, std::array{priced(20)}, removals, false));
+    EXPECT_EQ(read(10 * hundred).state, State::Unavailable);
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 9 * hundred, 12 * hundred), Issue::Unavailable);
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 20 * hundred, 22 * hundred), Issue::None);
+    int called = 0;
+    QObject::connect(&buffer, &CandleSeriesBuffer::candlesDirty, &buffer,
+                     [&](const QString&, int64_t, qint64 lo, qint64 hi) {
+        EXPECT_EQ(lo, 10 * hundred);
+        EXPECT_EQ(hi, 21 * hundred);
+        EXPECT_FALSE(buffer.tickWindow(hundred));
+        EXPECT_EQ(read(20 * hundred).state, State::Unknown);
+        ++called;
+    });
+    buffer.clearObservedTicks();
+    EXPECT_EQ(called, 1);
+}
+
+TEST_F(LiveReadout, SparseToLastRepresentableTradeAndBoundedBeforeMutation) {
+    constexpr auto last = chart::live_ticks::lastId;
+    window.extent = Range{1000, last};
+    const auto far = priced(last / 100);
+    ASSERT_TRUE(publish({priced(10), far}, true));
+    EXPECT_EQ(read(int64_t(last * 1000)).bar.exchangeMs, kT0);
+    EXPECT_EQ(read(int64_t(last * 500)).state, State::Missing);
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 0, last * 1000), Issue::Missing);
+    const std::vector<Slot> tooMany(CandleSeriesBuffer::maxObservedBars + 1, priced(11));
+    EXPECT_FALSE(publish(tooMany, true));
+    EXPECT_FALSE(publish({priced(last / 100 + 1)}, true));
+    EXPECT_EQ(read(int64_t(last * 1000)).bar.ticks.expected, 100);
+    window = {};
+    ASSERT_TRUE(publish({}, true));
+    EXPECT_EQ(read(10 * hundred).state, State::Unknown);
+    EXPECT_EQ(buffer.oldestTimeMs(key, hundred), 0);
+    CandleBar newest;
+    EXPECT_FALSE(buffer.newestBar(key, hundred, newest));
+    EXPECT_FALSE(buffer.updateObservedTicks(250, {}, {}, {}, true));
+}
+
+TEST_F(LiveReadout, IncrementalLimitIsCheckedBeforeAnyCoverageOrPriceIsChanged) {
+    constexpr auto limit = CandleSeriesBuffer::maxObservedBars;
+    window.extent = Range{1000, (10 + limit) * 100 - 1};
+    std::vector<Slot> full;
+    full.reserve(limit);
+    for (size_t n = 0; n < limit; ++n) full.push_back(priced(10 + n));
+    ASSERT_TRUE(publish(full, true));
+    window.extent->last += 100;
+    // A valid update before an over-cap insertion must not leak either.
+    EXPECT_FALSE(publish({priced(10, 1), priced(10 + limit)}));
+    EXPECT_EQ(read(10 * hundred).bar.ticks.observed, 100);
+    EXPECT_EQ(read((10 + limit) * int64_t(hundred)).state, State::Future);
+    ASSERT_TRUE(buffer.updateObservedTicks(100, window, std::array{priced(10 + limit)},
+        std::array{Range{1000, 1099}}, false));
+    EXPECT_EQ(read(10 * hundred).state, State::Unavailable);
+    EXPECT_EQ(read((10 + limit) * int64_t(hundred)).bar.ticks.observed, 100);
+}
+
+TEST_F(LiveReadout, InvalidEndpointsAndEmptyExtentCannotLeakFromARejectedDelta) {
+    ASSERT_TRUE(publish({priced(10)}, true));
+    auto bad = priced(10, 1);
+    bad.firstPresent = true;
+    EXPECT_FALSE(publish({bad}));
+    bad = priced(10, 1);
+    ++bad.observed;
+    EXPECT_FALSE(publish({bad}));
+    bad = priced(10, 1);
+    bad.coverage = Coverage::Conflict;
+    EXPECT_FALSE(publish({bad}));
+    EXPECT_FALSE(buffer.updateObservedTicks(100, {}, {}, {}, false));
+    EXPECT_EQ(read(10 * hundred).bar.ticks.observed, 100);
+    EXPECT_EQ(buffer.pricedTickStep(), hundred);
+    buffer.clearObservedTicks();
+    EXPECT_EQ(buffer.pricedTickStep(), 0);
+}
+
+TEST_F(LiveReadout, UnknownPastCannotMaskALaterKnownProblemInTheSameView) {
+    window.unknownBefore = 1200;
+    ASSERT_TRUE(publish({priced(10), priced(13, 1)}, true));
+    EXPECT_EQ(read(11 * hundred).state, State::Unknown);
+    EXPECT_EQ(read(12 * hundred).state, State::Missing);
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 10 * hundred, 13 * hundred), Issue::Missing);
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 11 * hundred, 13 * hundred), Issue::Missing);
+    window.unknownBefore = 1400;
+    ASSERT_TRUE(publish({}));
+    EXPECT_EQ(buffer.visibleTickIssue(hundred, 11 * hundred, 14 * hundred), Issue::Partial);
+    EXPECT_EQ(read(13 * hundred).bar.ticks.observed, 99);
 }

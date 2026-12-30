@@ -20,6 +20,13 @@ int64_t followDistance(const ChartSession& session, int64_t end, int64_t target,
   return chart_raster::followShift(end, target, session.timeframeMs, columnPx);
 }
 
+int64_t followOpenEnd(const ChartSession& session, const IChartEnvironment& environment, int64_t openEnd) {
+  if (instrument::liveTicks(session.symbol)) return session.candleEndMs;
+  if (session.timeframeMs < LiveEdge::kMinuteMs || instrument::candlesOnly(session.symbol))
+    return std::max(LiveEdge::endMs(session, environment, session.timeframeMs), environment.openBookEndMs());
+  return openEnd;
+}
+
 bool hasSessionPrice(const ChartSession& session) {
   return (session.bookMidValid && session.bookMid > 0) || session.lastTrade > 0;
 }
@@ -65,7 +72,7 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
       !controller_.viewPtr()->isAutoScrollEnabled() || controller_.viewPtr()->isDragging())
     return;
   const int64_t tf = controller_.session().timeframeMs;
-  if (tf < LiveEdge::kMinuteMs || instrument::candlesOnly(controller_.session().symbol)) openEnd = std::max(LiveEdge::endMs(controller_.session(), environment_, tf), environment_.openBookEndMs());
+  openEnd = followOpenEnd(controller_.session(), environment_, openEnd);
   if (openEnd <= 0 || tf <= 0) return;
   const int64_t start = controller_.viewPtr()->getVisibleTimeStart(), end = controller_.viewPtr()->getVisibleTimeEnd();
   const int64_t span = end - start;
@@ -100,6 +107,10 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
 // Seed immediately from book top, then trade or decoded median; do not wait for history.
 // An untouched seed follows layout size while preserving its initial column width.
 void LivePlacement::seedGpuViewport(double bestBid, double bestAsk) {
+  if (!instrument::liveTicks(controller_.session().symbol)) seedPrice(bestBid, bestAsk);
+}
+
+void LivePlacement::seedPrice(double bestBid, double bestAsk) {
   if (!shouldSeed(bestBid, bestAsk)) return;
   const bool timeValid = controller_.viewPtr()->isTimeWindowValid();
   qint64 start = controller_.viewPtr()->getVisibleTimeStart(), end = controller_.viewPtr()->getVisibleTimeEnd();
@@ -117,7 +128,7 @@ void LivePlacement::seedGpuViewport(double bestBid, double bestAsk) {
   const bool carry = controller_.priceFitter().priceCarry() && timeValid && controller_.flags().reseedPrice;
   if (!carry) controller_.priceFitter().priceCarry().reset();
   controller_.flags().markPriceKnown();
-  sLog_Render("GPU heatmap viewport seeded from the book top: mid=" << mid << " time=[" << start << ".." << end
+  sLog_Render("GPU viewport seeded: mid=" << mid << " time=[" << start << ".." << end
               << "] carry=" << carry << " autoPriceScale=" << controller_.viewPtr()->autoPriceScale());
   // A symbol switch with auto price scale off: the carried zoom; else the default band
   // (auto price scale on: the visible candles win inside setViewport).
@@ -136,6 +147,42 @@ int64_t LivePlacement::clockViewEndMs(int64_t span) const {
   const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
   const int64_t liveEnd = tf >= LiveEdge::kMinuteMs ? liveEndCeil(clock_(), tf) : initialLiveEndMs();
   return liveEnd + std::max<int64_t>(tf, static_cast<int64_t>(static_cast<double>(span) * kAutoScrollPaddingFrac));
+}
+
+void LivePlacement::enterLiveTicks(int64_t step) {
+  const auto prior = controller_.snapshot();
+  clockView_ = ClockView{prior.start, prior.end, prior.low, prior.high,
+                         prior.followLive, prior.autoScale, prior.lockMid};
+  stopBootstrap();
+  followPadding_.reset();
+  controller_.midLock().release("live tick chart");
+  controller_.priceCarry().stop();
+  controller_.priceFitter().priceCarry().reset();
+  flags_.priceKnown = false;
+  flags_.reseedPrice = true;
+  flags_.pristine = false;
+  auto* view = controller_.viewPtr();
+  controller_.setTimeframe(step);
+  view->enableAutoScroll(true);
+  view->setAutoPriceScale(true);
+  view->setRasterAnchor(1.0, 0.5);
+  controller_.setGpuViewportSelf(0, gpuInitialSpanMs(environment_.surface().widthLogical), 0, 1);
+  controller_.syncGpuView();
+}
+
+void LivePlacement::leaveLiveTicks() {
+  if (!clockView_) return;
+  const auto prior = *clockView_;
+  clockView_.reset();
+  followPadding_.reset();
+  controller_.priceCarry().stop();
+  controller_.priceFitter().priceCarry().reset();
+  auto* view = controller_.viewPtr();
+  view->enableAutoScroll(prior.follow);
+  view->setAutoPriceScale(prior.autoScale);
+  if (prior.end > prior.start)
+    controller_.setGpuViewportSelf(prior.start, prior.end, prior.low, prior.high);
+  controller_.midLock().setEnabled(prior.lock);
 }
 
 void LivePlacement::placeAtClock() {
@@ -167,7 +214,8 @@ void LivePlacement::placeAtLive(bool automatic) {
 }
 
 void LivePlacement::bootstrapGpuTimeView() {
-  if (!environment_.attached() || !controller_.viewPtr() || controller_.viewPtr()->isTimeWindowValid()) {
+  if (instrument::liveTicks(controller_.session().symbol) || !environment_.attached() ||
+      !controller_.viewPtr() || controller_.viewPtr()->isTimeWindowValid()) {
     if (bootstrapTimer_) bootstrapTimer_->stop();
     return;
   }
@@ -215,6 +263,7 @@ void LivePlacement::enableAutoScroll(bool enabled) {
 }
 
 void LivePlacement::setLiveBookTop(double bestBid, double bestAsk) {
+  if (instrument::liveTicks(controller_.session().symbol)) return;
   // The book top seeds the first viewport (and the price window after a symbol switch).
   auto& session = controller_.session();
   const bool hadPrice = hasSessionPrice(session);
@@ -233,6 +282,7 @@ bool LivePlacement::matchesUtf8Product(QStringView symbol, std::string_view prod
 }
 
 void LivePlacement::onTrade(const std::string& product, double price, int64_t timeMs) {
+  if (instrument::liveTicks(controller_.session().symbol)) return;
   if (!tradeTimeAllowed(timeMs)) return;
   const bool hadPrice = hasSessionPrice(controller_.session());
   // The live price for auto-fit compares the ASCII product id without conversion.
@@ -262,7 +312,9 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
 void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
   auto& session = controller_.session();
   if (symbol != session.symbol || timeframeMs != session.timeframeMs) return;
-  if (instrument::candlesOnly(symbol)) {
+  if (instrument::liveTicks(symbol)) {
+    observedTicksChanged(controller_.priceFitter().candleSource());
+  } else if (instrument::candlesOnly(symbol)) {
     const auto* source = controller_.priceFitter().candleSource();
     CandleBar bar;
     if (!source || !source->newestBar(symbol, timeframeMs, bar)) {
@@ -283,6 +335,31 @@ void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
     else followGpuLiveTo(bar.timeEndMs);
   }
   emit lineMayMove();
+}
+
+void LivePlacement::observedTicksChanged(const ICandleSource* source) {
+  auto& session = controller_.session();
+  const auto step = session.timeframeMs;
+  const auto* window = source ? source->tickWindow(step) : nullptr;
+  CandleBar bar;
+  if (!window || !window->extent || !source->newestBar(session.symbol, step, bar)) {
+    session.candleEndMs = 0;
+    flags_.priceKnown = false;
+    flags_.reseedPrice = true;
+    controller_.syncGpuView();
+    emit updateRequested();
+    return;
+  }
+  const bool first = !session.candleEndMs;
+  // The newest slot may itself be quarantined. Reserve its position,
+  // but do not carry the previous close forward as a current price.
+  session.candleEndMs = int64_t(window->extent->last / bar.ticks.expected + 1) * step;
+  if (first) {
+    seedPrice(bar.close, bar.close);
+    if (controller_.viewPtr()->isAutoScrollEnabled()) placeAtLive(true);
+  } else {
+    followGpuLiveTo(session.candleEndMs);
+  }
 }
 
 void LivePlacement::followTrade(int64_t previousTradeMs) {

@@ -8,7 +8,8 @@ namespace chart {
 using candle_readout::State;
 namespace {
 bool sameValues(const CandleBar& a, const CandleBar& b) {
-    return a.open == b.open && a.high == b.high && a.low == b.low && a.close == b.close && a.volume == b.volume;
+    return a.open == b.open && a.high == b.high && a.low == b.low && a.close == b.close && a.volume == b.volume &&
+           a.ticks == b.ticks;
 }
 } // namespace
 
@@ -83,6 +84,10 @@ void CandleReadoutQml::refresh() {
 }
 
 QString CandleReadoutQml::note() const {
+    if (instrument::liveTicks(symbol_)) {
+        const auto note = candle_readout::tickNote(state_, lastBar_.ticks, timeframeMs_);
+        if (!note.isEmpty()) return note;
+    }
     switch (state_) {
     case State::Quiet: return QStringLiteral("No trades");
     case State::Future: return QStringLiteral("No candle yet");

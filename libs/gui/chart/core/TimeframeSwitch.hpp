@@ -1,5 +1,6 @@
 #pragma once
 #include "chart/core/LivePlacement.hpp"
+#include "chart/core/LiveTickPolicy.hpp"
 #include "render/ChartRaster.hpp"
 
 namespace chart {
@@ -12,6 +13,7 @@ struct TimeframeSwitchInputs {
     bool following = false, keepColumns = false;
     double maxTimeSpanMs = 0;
     chart_raster::RasterCamera drawnBefore;
+    std::optional<live_ticks::Anchor> tradeAnchor;
     std::function<chart_raster::RasterCamera(int64_t end, int64_t span)> restAt;
     std::function<int64_t(int64_t span)> nominalLiveEnd;
 };

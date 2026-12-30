@@ -13,11 +13,30 @@ bool drawable(const CandleBar& bar) {
            std::isfinite(bar.volume) && bar.volume >= 0;
 }
 State missing(const ICandleSource& source, const QString& symbol, int64_t timeframeMs, int64_t t, int64_t nowMs) {
+    if (instrument::liveTicks(symbol)) {
+        using Issue = CandleSeriesBuffer::TickIssue;
+        switch (source.tickIssue(timeframeMs, t)) {
+        case Issue::Missing: return State::Missing;
+        case Issue::Conflict: return State::Conflict;
+        case Issue::Loading: return State::Loading;
+        case Issue::Unavailable: return State::Unavailable;
+        case Issue::Future: return State::Future;
+        default: return State::Unknown;
+        }
+    }
     const auto coverage = source.coverageAt(symbol, timeframeMs, t);
     if (coverage == ICandleSource::Coverage::History) return State::Quiet;
     CandleBar newest;
     if (coverage != ICandleSource::Coverage::Live || !source.newestBar(symbol, timeframeMs, newest)) return State::Unknown;
     return liveGap(CandleWindow::from(newest), t, nowMs);
+}
+
+QString provisionalEndpoints(const TradeIdCoverage& coverage) {
+    if (coverage.state == sentinel::marketdata::TickCoverage::Forming) return {};
+    if (!coverage.firstPresent && !coverage.lastPresent) return QStringLiteral(" · Provisional open and close");
+    if (!coverage.firstPresent) return QStringLiteral(" · Provisional open");
+    if (!coverage.lastPresent) return QStringLiteral(" · Provisional close");
+    return {};
 }
 
 QString grouped(double value, int decimals) {
@@ -29,7 +48,8 @@ QString grouped(double value, int decimals) {
 
 Reading read(const ICandleSource* source, const QString& symbol, int64_t timeframeMs, double timeMs,
              std::vector<CandleBar>& scratch, int64_t nowMs) {
-    if (!source || !source->available() || timeframeMs <= 0 || !std::isfinite(timeMs) || std::abs(timeMs) > 1e15)
+    const double limit = instrument::liveTicks(symbol) ? 0x1.fffffffffffffp52 : 1e15;
+    if (!source || !source->available() || timeframeMs <= 0 || !std::isfinite(timeMs) || std::abs(timeMs) > limit)
         return {State::Unknown, {}};
     const auto t = int64_t(std::floor(timeMs));
     scratch.clear();
@@ -83,7 +103,7 @@ QString formatVolume(double volume) {
 Text format(const CandleBar& bar, double rowTick, sentinel::PriceDisplayUnit unit, const QString& base) {
     Text out;
     out.change = formatChange(bar.open, bar.close, out.direction);
-    double step = priceStep(rowTick, bar.close, unit);
+    double step = bar.ticks.expected ? 0.01 : priceStep(rowTick, bar.close, unit);
     // A signed move can fit within one rounding cell. The same precision
     // applies to all four prices, even when the chart's rows are coarse.
     if (out.direction != 0) {
@@ -111,6 +131,27 @@ QString timeframeLabel(int64_t ms, bool executions) {
     if (ms < 3600000) return QString::number(ms / 60000) + u'm';
     if (ms < 86400000) return QString::number(ms / 3600000) + u'h';
     return QString::number(ms / 86400000) + u'D';
+}
+
+QString tickNote(State state, const TradeIdCoverage& coverage, int64_t step) {
+    using Coverage = sentinel::marketdata::TickCoverage;
+    const auto expected = step / instrument::unitsPerTradeId;
+    if (state == State::Missing) return QStringLiteral("0/%1 · Missing trades").arg(expected);
+    if (state == State::Conflict) return QStringLiteral("0/%1 · Conflicting trades").arg(expected);
+    if (state == State::Loading) return QStringLiteral("Loading trades…");
+    if (state == State::Unavailable) return QStringLiteral("Trades unavailable");
+    if (state != State::Bar || !coverage.expected) return {};
+    QString label;
+    switch (coverage.state) {
+    case Coverage::Complete: label = QStringLiteral("Complete"); break;
+    case Coverage::Forming: label = QStringLiteral("Forming"); break;
+    case Coverage::Loading: label = QStringLiteral("Loading"); break;
+    case Coverage::Incomplete: label = QStringLiteral("Partial"); break;
+    case Coverage::Conflict: label = QStringLiteral("Conflict"); break;
+    case Coverage::Unavailable: label = QStringLiteral("Unavailable"); break;
+    }
+    return QStringLiteral("%1/%2 · %3").arg(coverage.observed).arg(coverage.expected).arg(label)
+           + provisionalEndpoints(coverage);
 }
 
 QString baseUnit(const QString& symbol) {

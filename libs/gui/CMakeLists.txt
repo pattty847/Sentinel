@@ -47,6 +47,8 @@ set(GRID_CORE_SOURCES
     mainwindow/AgentApiTypes.hpp
     mainwindow/AgentApiSnapshots.cpp
     mainwindow/AgentApiSnapshots.hpp
+    mainwindow/LiveTickChart.cpp
+    mainwindow/LiveTickChart.hpp
     mainwindow/SymbolSwitchController.cpp
     mainwindow/SymbolSwitchController.hpp
     mainwindow/GuiApiServer.cpp
@@ -294,6 +296,9 @@ add_library(sentinel_chart_core STATIC
     chart/core/ChartCamera.hpp
     chart/core/ChartCamera.cpp
     chart/core/ChartSession.hpp
+    models/ChartInterval.hpp
+    chart/core/LiveTickPolicy.hpp
+    chart/core/LiveTickPolicy.cpp
     chart/core/ExecutionAxis.hpp
     chart/core/ExecutionAxis.cpp
     chart/core/PriceFitter.hpp

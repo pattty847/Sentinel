@@ -258,6 +258,10 @@ void TimeAxisModel::calculateTicks() {
 }
 
 QString TimeAxisModel::formatLabel(double value) const {
+    if (m_chart && instrument::executionAxis(m_chart->session().symbol)) {
+        const auto time = m_executions.at(value);
+        return time ? DisplayTime::instance().at(*time).toString("HH:mm:ss.zzz") : QString{};
+    }
     qint64 timestampMs = static_cast<qint64>(value);
     qint64 rangeMs = m_effectiveViewportValid
         ? static_cast<qint64>(m_effectiveEnd - m_effectiveStart)

@@ -670,9 +670,21 @@ QJsonObject stateJson(const StateSnapshot& s) {
     };
     return envelope(s.meta, data);
 }
-// Tick candles: startMs and endMs hold positions on an axis that counts executions.
-static void markAxis(const Metadata& meta, QJsonObject& data) {
+// Replay counts executions. The live grid reserves the position of every numeric ID.
+static void markAxis(const Metadata& meta, QJsonObject& data, qint64 step) {
     if (!instrument::executionAxis(meta.symbol)) return;
+    if (instrument::liveTicks(meta.symbol)) {
+        data["axis"] = "tradeIds";
+        data["product"] = instrument::btc;
+        data["unitsPerTradeId"] = qint64(instrument::unitsPerTradeId);
+        data["ticks"] = qint64(step / instrument::unitsPerTradeId);
+        if (const auto& source = meta.ticks) {
+            data["stream"] = source->stream;
+            data["generation"] = QString::number(source->generation);
+            data["revision"] = QString::number(source->revision);
+        }
+        return;
+    }
     data["axis"] = "executions";
     data["unitsPerExecution"] = qint64(instrument::unitsPerExecution);
 }
@@ -695,8 +707,20 @@ QJsonObject viewportJson(const ViewportSnapshot& s) {
                                                    {"rowPx", s.drawn->rowPx}, {"colPx", s.drawn->colPx},
                                                    {"dpr", s.drawn->dpr}})
                           : QJsonValue(QJsonValue::Null)}};
-    markAxis(s.meta, data);
+    markAxis(s.meta, data, s.candleTimeframeMs.value_or(0));
     return envelope(s.meta, data);
+}
+static QString tickCoverage(sentinel::marketdata::TickCoverage value) {
+    using enum sentinel::marketdata::TickCoverage;
+    switch (value) {
+    case Complete: return "complete";
+    case Forming: return "forming";
+    case Incomplete: return "partial";
+    case Conflict: return "conflict";
+    case Loading: return "loading";
+    case Unavailable: return "unavailable";
+    }
+    return "unknown";
 }
 QJsonObject candlesJson(const CandleSnapshot& s) {
     QJsonArray bars;
@@ -706,10 +730,18 @@ QJsonObject candlesJson(const CandleSnapshot& s) {
             {"high", b.high}, {"low", b.low}, {"close", b.close},
             {"volume", b.volume}, {"closed", b.closed}, {"seq", QString::number(b.seq)}};
         if (b.exchangeMs > 0) bar["exchangeMs"] = b.exchangeMs;
+        if (instrument::liveTicks(s.meta.symbol)) {
+            bar["coverage"] = tickCoverage(b.ticks.state);
+            bar["observed"] = b.ticks.observed;
+            bar["expected"] = b.ticks.expected;
+            bar["conflicts"] = b.ticks.conflicts;
+            bar["firstPresent"] = b.ticks.firstPresent;
+            bar["lastPresent"] = b.ticks.lastPresent;
+        }
         bars.append(bar);
     }
     QJsonObject data{{"bars", bars}, {"nextStartMs", integer(s.nextStartMs)}};
-    markAxis(s.meta, data);
+    markAxis(s.meta, data, s.timeframeMs);
     return envelope(s.meta, data);
 }
 QJsonObject bookJson(const BookSnapshot& s) {

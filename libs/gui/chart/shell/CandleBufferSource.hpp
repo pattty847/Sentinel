@@ -21,6 +21,15 @@ public:
         if (coverage->spanContaining(timeMs)) return Coverage::History;
         return coverage->liveFromMs() > 0 && timeMs >= coverage->liveFromMs() ? Coverage::Live : Coverage::Unknown;
     }
+    CandleSeriesBuffer::TickIssue tickIssue(int64_t step, int64_t position) const override {
+        return buffer_ ? buffer_->tickIssue(step, position) : CandleSeriesBuffer::TickIssue::Unknown;
+    }
+    std::optional<uint64_t> nearestObservedId(int64_t step, CandleSeriesBuffer::IdRange range) const override {
+        return buffer_ ? buffer_->nearestObservedId(step, range) : std::nullopt;
+    }
+    const CandleSeriesBuffer::TickWindow* tickWindow(int64_t step) const override {
+        return buffer_ ? buffer_->tickWindow(step) : nullptr;
+    }
     bool live(const QString& symbol, int64_t tfMs) const override {
         const auto* coverage = buffer_ ? buffer_->coverage(symbol, tfMs) : nullptr;
         return coverage && coverage->liveFromMs() > 0;

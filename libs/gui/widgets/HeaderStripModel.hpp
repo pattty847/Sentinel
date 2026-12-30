@@ -22,6 +22,7 @@
 //   values, log mapping and drag and keyboard rules; the slider works in 0..1 track
 //   positions through liquidityPress/Move/Release/Cancel/Step.
 #include "models/ChartHeaderRules.hpp"
+#include "models/ChartInterval.hpp"
 #include "models/LiquidityRangeScale.hpp"
 #include <QColor>
 #include <QObject>
@@ -57,6 +58,7 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(QString loadingImage READ loadingImage CONSTANT)
     Q_PROPERTY(bool equity READ equity NOTIFY timeframesChanged)
     Q_PROPERTY(bool searchOpen READ searchOpen NOTIFY searchOpenChanged)
+    Q_PROPERTY(QString liveInterval READ liveInterval NOTIFY timeframesChanged)
     Q_PROPERTY(QVariantList timeframes READ timeframes NOTIFY timeframesChanged)
     Q_PROPERTY(QVariantMap unavailableTimeframes READ unavailableTimeframes NOTIFY timeframesChanged)
     Q_PROPERTY(qreal timeframeMs READ timeframeMsValue NOTIFY timeframesChanged)
@@ -136,7 +138,12 @@ public:
     Q_INVOKABLE void closeSearch();
 
     // ---- timeframes
+    // Clock values stay numeric. Live labels are distinct string tokens
+    // across QML, menu data and keyboard entry, even on a BTC clock chart.
     QVariantList timeframes() const;
+    QString liveInterval() const;
+    void setLiveIntervals(bool confirmed, int64_t activeTicks);
+    Q_INVOKABLE void selectLiveInterval(const QString& token);
     QVariantMap unavailableTimeframes() const;
     int64_t timeframeMs() const { return m_timeframeMs; }
     qreal timeframeMsValue() const { return qreal(m_timeframeMs); }
@@ -312,6 +319,7 @@ signals:
     void profileSessionSelected(const QString& session);
     void profileNakedSelected(const QString& naked);
     void candlesToggled(bool enabled);
+    void intervalSelected(ChartInterval interval);
     void timeframeSelected(qlonglong timeframeMs);
     void candleStyleSelected(int style);
     void palettePresetSelected(const QString &preset);
@@ -387,6 +395,8 @@ private:
     QString m_equityStatus;
     bool m_waiting = false;
     bool m_equity = false;
+    bool m_liveConfirmed = false;
+    int64_t m_liveTicks = 0;
     bool m_searchOpen = false;
     QString timeframeDisabledReason(int64_t ms) const;
     void rebuildTimeframes();

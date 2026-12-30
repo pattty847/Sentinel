@@ -26,6 +26,7 @@
 #include <QAction>
 #include <QActionEvent>
 #include <QActionGroup>
+#include <cmath>
 #include <QApplication>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -325,9 +326,40 @@ QString HeaderStripModel::timeframeLabel(int64_t ms) {
     return QString::number(ms / 86400000) + "D";
 }
 
+namespace {
+QString liveToken(int64_t ticks) { return QString::number(ticks) + u'T'; }
+}
+
+QString HeaderStripModel::liveInterval() const {
+    return m_liveTicks ? liveToken(m_liveTicks) : QString{};
+}
+
+void HeaderStripModel::setLiveIntervals(bool confirmed, int64_t activeTicks) {
+    if (m_liveConfirmed == confirmed && m_liveTicks == activeTicks) return;
+    const bool hadTicks = m_liveConfirmed || m_liveTicks;
+    m_liveConfirmed = confirmed;
+    if (activeTicks && !m_equity) liquidityAbort();
+    if (activeTicks || m_liveTicks) m_equity = activeTicks != 0;
+    m_liveTicks = activeTicks;
+    if (hadTicks != (confirmed || activeTicks)) rebuildTimeframes();
+    emit timeframesChanged();
+}
+
+void HeaderStripModel::selectLiveInterval(const QString& token) {
+    if (!m_chartAttached || !m_liveConfirmed) return;
+    for (auto n : ChartInterval::liveSizes) {
+        if (token != liveToken(n)) continue;
+        // The window commits the selection only after the feed accepts it.
+        emit intervalSelected({ChartInterval::Kind::LiveTicks, n});
+        return;
+    }
+}
+
 QVariantList HeaderStripModel::timeframes() const {
     QVariantList list;
     for (const int64_t ms : m_choices) list << qreal(ms);
+    if (m_liveConfirmed || m_liveTicks)
+        for (auto n : ChartInterval::liveSizes) list << liveToken(n);
     return list;
 }
 
@@ -337,7 +369,7 @@ bool HeaderStripModel::timeframeAvailable(int64_t ms) const {
 
 QString HeaderStripModel::timeframeDisabledReason(int64_t ms) const {
     if (!timeframeAvailable(ms)) return QStringLiteral("This provider does not serve this timeframe.");
-    if (!m_equity && m_profiles && !chart::profileSessionFits(m_profileSession.toStdString(), ms))
+    if ((!m_equity || m_liveTicks) && m_profiles && !chart::profileSessionFits(m_profileSession.toStdString(), ms))
         return QStringLiteral("A full %1 profile session exceeds the chart limit of %2 bars.")
             .arg(profileSessionText()).arg(heatmap::kMaxChartColumns);
     return {};
@@ -349,6 +381,9 @@ QVariantMap HeaderStripModel::unavailableTimeframes() const {
         const auto reason = timeframeDisabledReason(ms);
         if (!reason.isEmpty()) reasons.insert(QString::number(ms), reason);
     }
+    if (m_liveTicks && !m_liveConfirmed)
+        for (auto n : ChartInterval::liveSizes)
+            reasons.insert(liveToken(n), QStringLiteral("Waiting for the BTC-USD subscription."));
     return reasons;
 }
 
@@ -361,7 +396,7 @@ void HeaderStripModel::setTimeframeMs(int64_t ms) {
 
 void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &servedTimeframesMs, bool providerOnly) {
     if (providerOnly && !m_equity) liquidityAbort();
-    m_equity = providerOnly;
+    m_equity = providerOnly || m_liveTicks;
     const auto choices = providerOnly ? servedTimeframesMs : std::vector<int64_t>(std::begin(kTimeframesMs), std::end(kTimeframesMs));
     if (choices != m_choices) {
         m_choices = choices;
@@ -381,6 +416,13 @@ QString HeaderStripModel::submitTimeframe(const QString &entry) {
     if (!m_chartAttached || instrument::executionAxis(m_symbol))
         return QStringLiteral("Timeframes are unavailable on this chart.");
     const auto text = entry.trimmed();
+    if (m_liveConfirmed) {
+        for (auto n : ChartInterval::liveSizes) {
+            if (text.toUpper() != liveToken(n)) continue;
+            selectLiveInterval(liveToken(n));
+            return {};
+        }
+    }
     for (const auto ms : m_choices) {
         if (!chartheader::matchesTimeframeEntry(text, timeframeLabel(ms))) continue;
         if (const auto reason = timeframeDisabledReason(ms); !reason.isEmpty()) return reason;
@@ -391,12 +433,18 @@ QString HeaderStripModel::submitTimeframe(const QString &entry) {
 }
 
 void HeaderStripModel::selectTimeframe(qreal value) {
+    if (!std::isfinite(value) || value <= 0 || value > 2592000000. || std::floor(value) != value) return;
     const auto ms = int64_t(value);
-    if (!m_chartAttached || ms == m_timeframeMs || !timeframeDisabledReason(ms).isEmpty() ||
+    if (!m_chartAttached || (!m_liveTicks && ms == m_timeframeMs) || !timeframeDisabledReason(ms).isEmpty() ||
         std::find(m_choices.begin(), m_choices.end(), ms) == m_choices.end())
         return;
-    m_timeframeMs = ms;
-    emit timeframesChanged();
+    if (!m_liveTicks) {
+        m_timeframeMs = ms;
+        emit timeframesChanged();
+    }
+    emit intervalSelected(instrument::executionAxis(m_symbol)
+        ? ChartInterval{ChartInterval::Kind::Replay, chart::ExecutionAxis::executions(ms)}
+        : ChartInterval{ChartInterval::Kind::Clock, ms});
     emit timeframeSelected(qlonglong(ms));
 }
 
@@ -1157,17 +1205,17 @@ void HeaderStripModel::refreshControlsMenu() {
         showChoice(menu, *current);
         for (auto* entry : menu->actions()) entry->setEnabled(m_chartAttached && !m_equity);
     }
+    const auto unavailable = unavailableTimeframes();
     for (QAction *a : m_timeframesMenu->actions()) {
-        const int64_t ms = a->data().toLongLong();
-        const auto reason = timeframeDisabledReason(ms);
+        const auto reason = unavailable.value(a->data().toString()).toString();
         a->setEnabled(m_chartAttached && reason.isEmpty());
         a->setToolTip(reason);
     }
-    showChoice(m_timeframesMenu, qlonglong(m_timeframeMs));
+    showChoice(m_timeframesMenu, m_liveTicks ? QVariant(liveInterval()) : QVariant(qlonglong(m_timeframeMs)));
     // A layer's options are live while it is off.
-    m_stylesMenu->menuAction()->setEnabled(m_chartAttached);
+    m_stylesMenu->menuAction()->setEnabled(m_chartAttached && !m_liveTicks);
     showChoice(m_stylesMenu, m_candleStyle);
-    for (QAction *a : m_stylesMenu->actions()) a->setEnabled(m_chartAttached);
+    for (QAction *a : m_stylesMenu->actions()) a->setEnabled(m_chartAttached && !m_liveTicks);
     for (QMenu *options : {m_heatmapMenu, m_footprintMenu}) options->menuAction()->setEnabled(m_chartAttached && !m_equity);
     refreshTickMenu();
     m_rangeMenuAction->setEnabled(!m_equity && m_mode.heatmap && m_chartAttached);
@@ -1339,7 +1387,7 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
         refreshControlsMenu();
         return popup(which, m_timeframesMenu, anchor, false);
     }
-    if (m_equity && which != "candles") return;
+    if (m_equity && (m_liveTicks || which != "candles")) return;
     if (QMenu *menu = layerMenu(which)) popup(which, menu, anchor, false);
 }
 
@@ -1490,5 +1538,15 @@ void HeaderStripModel::rebuildTimeframes() {
         action->setCheckable(true);
         group->addAction(action);
         connect(action, &QAction::triggered, this, [this, ms] { selectTimeframe(qreal(ms)); });
+    }
+    if (!m_liveConfirmed && !m_liveTicks) return;
+    for (auto n : ChartInterval::liveSizes) {
+        const auto token = liveToken(n);
+        auto *action = m_timeframesMenu->addAction(token);
+        action->setObjectName("controlsLiveTicks");
+        action->setData(token);
+        action->setCheckable(true);
+        group->addAction(action);
+        connect(action, &QAction::triggered, this, [this, token] { selectLiveInterval(token); });
     }
 }

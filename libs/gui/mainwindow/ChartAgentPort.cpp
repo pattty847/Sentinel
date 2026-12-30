@@ -2,6 +2,8 @@
 // QML notices belong on view/candles/tpo/debug/layers; mapping observers use
 // viewNotifications while liveRenderTick and frame reads remain on the shell.
 #include "ChartAgentPort.hpp"
+#include "AgentApiSnapshots.hpp"
+#include "chart/shell/CandleBufferSource.hpp"
 #include "chart/shell/ChartTpoQml.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/PublishedFrame.hpp"
@@ -16,19 +18,37 @@
 #include "render/heatmap/HeatmapSettingsModel.hpp"
 #include <QPointer>
 
+std::optional<AgentApi::CandleSnapshot> ChartAgentPort::liveCandles(const AgentApi::ValidationResult& query,
+                                                                     AgentApi::Metadata meta) const {
+    if (!view_ || !instrument::liveTicks(meta.symbol) || view_->session().symbol != meta.symbol ||
+        query.timeframeMs != view_->session().timeframeMs) return std::nullopt;
+    const auto* source = dynamic_cast<const chart::CandleBufferSource*>(view_->priceFitter().candleSource());
+    if (!source || !source->buffer()) return std::nullopt;
+    return AgentApi::captureCandles(*source->buffer(), instrument::liveBtc, query.startMs, query.endMs,
+                                    query.timeframeMs, size_t(query.limit), std::move(meta));
+}
+
 AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) const {
     AgentApi::ViewportSnapshot s;
     s.meta = std::move(meta);
     if (!view_) return s;
     const auto view = view_->snapshot();
     const int64_t tf = view.timeframeMs;
+    const bool live = instrument::liveTicks(view_->session().symbol);
     if (tf > 0) {
-        s.heatmapTimeframeMs = tf;
+        if (!live) s.heatmapTimeframeMs = tf;
         s.candleTimeframeMs = tf; // v1 QML links candle cadence to renderer cadence.
     }
     s.followLive = view.followLive;
     s.autoScale = view.autoScale;
     s.lockMid = view.lockMid;
+    if (live) {
+        const auto* source = view_->priceFitter().candleSource();
+        const auto* window = source ? source->tickWindow(tf) : nullptr;
+        if (!window) return s;
+        s.meta.ticks = AgentApi::TickSource{window->stream, window->generation, window->revision};
+        if (!view_->flags().priceKnown || !view_->session().candleEndMs) return s;
+    }
     if (!view.timeWindowValid) return s;
     const qint64 start = view.start;
     const qint64 end = view.end;
@@ -40,7 +60,13 @@ AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) con
     if (view.width > 0) s.widthPx = view.width;
     if (view.height > 0) s.heightPx = view.height;
     // What the last frame drew (the raster camera; the bounds above are the stored view).
-    if (const auto cam = published_->current().raster; cam.valid)
+    const auto frame = published_->current();
+    // A previous projection can still be published while the new chart is
+    // waiting for sync. Never report its trade-ID positions as clock time.
+    const bool compatible = frame.activeTimeframeMs == tf || (!live && !frame.activeTimeframeMs);
+    if (const auto& cam = frame.raster; cam.valid && compatible &&
+        (!live || (frame.viewportTimeStart == start && frame.viewportTimeEnd == end &&
+                   frame.viewportMinPrice == low && frame.viewportMaxPrice == high)))
         s.drawn = AgentApi::ViewportSnapshot::Drawn{cam.drawnStartMs, cam.drawnEndMs, cam.drawnMinPrice,
                                                     cam.drawnMaxPrice, cam.rowPx,
                                                     cam.free ? cam.colPxF : double(cam.colPx), cam.dpr};
@@ -103,6 +129,7 @@ void ChartAgentPort::bindFlowSource(IGridDataSource& source) const {
     if (cvd_) cvd_->bindSource(source);
 }
 QJsonObject ChartAgentPort::profileSnapshot() const {
+    if (view_ && instrument::liveTicks(view_->session().symbol)) return {{"status", "unavailable"}};
     return profiles_ ? profiles_->snapshot() : QJsonObject{{"status", "unavailable"}};
 }
 void ChartAgentPort::applyProfileLook(const QJsonObject& patch) const {
@@ -119,7 +146,7 @@ QJsonObject ChartAgentPort::profileLook() const {
 void ChartAgentPort::bindFootprintRows(heatmap::HeatmapSettingsModel* model) const {
     if (!flow_) return;
     flow_->setRowLookup([settings = QPointer(model)](const QString& symbol, int64_t tf) {
-        return settings ? settings->store().loadFootprintRows(settings->chartId(), symbol, tf) : chart::FootprintStep{};
+        return settings && !instrument::liveTicks(symbol) ? settings->store().loadFootprintRows(settings->chartId(), symbol, tf) : chart::FootprintStep{};
     });
 }
 chart::FootprintSelection ChartAgentPort::footprintRows() const {
@@ -142,6 +169,8 @@ QString ChartAgentPort::selectFootprintStep(heatmap::HeatmapSettingsModel& model
 }
 QString ChartAgentPort::applyFootprintPatch(heatmap::HeatmapSettingsModel& model, QJsonObject patch,
                                            const chart::FootprintSelection* shown) const {
+    if (view_ && instrument::liveTicks(view_->session().symbol))
+        return QStringLiteral("Footprint is unavailable on a trade ID chart");
     const auto mode = patch.take("footprintRowMode");
     if (mode.isUndefined()) return patch.isEmpty() ? QString{} : model.apply(patch);
     if (mode != "fixed" && mode != "auto") return QStringLiteral("Invalid Footprint row mode");

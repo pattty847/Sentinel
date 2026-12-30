@@ -9,12 +9,18 @@ Threading: GUI thread only.
 #include <QString>
 #include <QHash>
 #include "CandleCoverage.hpp"
+#include "../models/ChartInterval.hpp"
+#include "../models/ChartInstrument.hpp"
+#include <memory>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
 class CandleSeriesBuffer : public QObject {
     Q_OBJECT
+    Q_PROPERTY(qlonglong pricedTickStep READ pricedTickStep NOTIFY pricedTickStepChanged)
 public:
+    qlonglong pricedTickStep() const;
     struct CandleBar {
         qint64 timeStartMs = 0;
         qint64 timeEndMs = 0;
@@ -29,9 +35,30 @@ public:
         // The first execution's exchange time where timeStartMs and timeEndMs count
         // executions (chart/core/ExecutionAxis.hpp); 0 on a clock axis.
         qint64 exchangeMs = 0;
+        TradeIdCoverage ticks{};
     };
 
     explicit CandleSeriesBuffer(QObject* parent = nullptr);
+    ~CandleSeriesBuffer() override;
+
+    // Independent sparse index for the one selected live grid. Gaps have no
+    // CandleBar, no exchange time and no clock-history coverage.
+    using IdRange = sentinel::marketdata::ExecutionRunStore::IdRange;
+    using Slot = sentinel::marketdata::TickSlot;
+    struct TickWindow {
+        std::optional<IdRange> extent;
+        std::optional<uint64_t> loadingBefore, loadingAfter, unknownBefore;
+        quint64 generation = 0, revision = 0;
+        QString stream;
+    };
+    enum class TickIssue { None, Loading, Partial, Missing, Conflict, Unavailable, Unknown, Future };
+    bool updateObservedTicks(int ticks, TickWindow window, std::span<const Slot> changed,
+                             std::span<const IdRange> evicted, bool reset);
+    void clearObservedTicks();
+    const TickWindow* tickWindow(int64_t step) const;
+    TickIssue tickIssue(int64_t step, int64_t position) const;
+    TickIssue visibleTickIssue(int64_t step, int64_t start, int64_t end) const;
+    std::optional<uint64_t> nearestObservedId(int64_t step, IdRange visible) const;
 
     void applyUpdate(const QString& symbol,
                      int64_t timeframeMs,
@@ -56,7 +83,7 @@ public:
     // One daily row per date in [1970, 2100), with room for calendar boundaries.
     static constexpr size_t maxObservedBars = 48000;
     void replaceObserved(const QString& symbol, int64_t ms, std::vector<CandleBar> bars) {
-        if (bars.size() > maxObservedBars) return;
+        if (instrument::liveTicks(symbol) || bars.size() > maxObservedBars) return;
         discardSeries(symbol, ms);
         if (!bars.empty()) {
             // Snapshots are already sorted and complete. Adopt their storage directly,
@@ -109,6 +136,7 @@ public:
     MemoryApprox approxMemory() const;
 
 signals:
+    void pricedTickStepChanged();
     void candlesDirty(const QString& symbol,
                       int64_t timeframeMs,
                       qint64 dirtyStartMs,
@@ -152,5 +180,7 @@ private:
     static void limitBarlessCoverage(Series& series);
     Series& seriesFor(const QString& symbol, int64_t timeframeMs);
 
+    struct TickSeries;
+    std::unique_ptr<TickSeries> m_ticks;
     std::unordered_map<SeriesKey, Series, SeriesKeyHash> m_series;
 };

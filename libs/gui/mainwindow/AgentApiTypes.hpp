@@ -8,6 +8,7 @@
 #include <optional>
 #include <vector>
 #include "../render/heatmap/HeatmapWalls.hpp"
+#include "../models/ChartInterval.hpp"
 
 namespace AgentApi {
 
@@ -58,6 +59,10 @@ struct ControlApply {
     QString pendingSymbol;
 };
 
+struct TickSource {
+    QString stream;
+    quint64 generation, revision;
+};
 struct Metadata {
     QString sessionId;
     QString symbol;
@@ -66,6 +71,7 @@ struct Metadata {
     bool stale = false;
     QString coverage = "unknown";
     bool truncated = false;
+    std::optional<TickSource> ticks{};
 };
 
 struct StateSnapshot {
@@ -137,12 +143,14 @@ struct CandleRow {
     double open = 0, high = 0, low = 0, close = 0, volume = 0;
     bool closed = false;
     qint64 seq = 0;
-    qint64 exchangeMs = 0; // set where startMs and endMs are execution-axis positions
+    qint64 exchangeMs = 0; // first observed execution, on a non-clock axis only
+    TradeIdCoverage ticks{};
 };
 struct CandleSnapshot {
     Metadata meta;
     std::vector<CandleRow> bars;
     std::optional<qint64> nextStartMs;
+    qint64 timeframeMs = 0; // selected step even on an empty page
 };
 
 struct BookLevel { double price = 0, qty = 0; };

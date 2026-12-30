@@ -57,6 +57,7 @@ Item {
         timeframes: m ? m.timeframes : []
         unavailableTimeframes: m ? m.unavailableTimeframes : ({})
         timeframeMs: m ? m.timeframeMs : 0
+        liveInterval: m ? m.liveInterval : ""
         candles: m ? m.candles : false
         heatmap: m ? m.heatmap : false
         footprint: m ? m.footprint : false
@@ -77,6 +78,7 @@ Item {
         onSearchSubmitted: (text) => { m.submitSearch(text); if (!m.searchOpen) header.returnFocus() }
         onSearchCancelled: { if (m.searchOpen) { m.closeSearch(); header.returnFocus() } }
         onTimeframeSelected: (ms) => m.selectTimeframe(ms)
+        onLiveIntervalSelected: (token) => m.selectLiveInterval(token)
         onTimeframeMenuRequested: (anchor) => m.openMenu("timeframes", anchor)
         onCandlesToggled: (on) => m.toggleLayer("candles", on)
         onHeatmapToggled: (on) => m.toggleLayer("heatmap", on)

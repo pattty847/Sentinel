@@ -122,12 +122,36 @@ camera: `startMs`, `endMs`, `priceMin`, `priceMax`, `rowPx`, `colPx`, and `dpr`.
 `null` before a frame exists and can differ from the stored view during a zoom glide.
 `colPx` is the actual device pixels per timeframe interval and can be below one;
 `rowPx` is the integer price-row rung.
-While an offline tick-candle replay is shown (`meta.symbol` starts with `TICK:`), the viewport
-and candle replies add `axis:"executions"` and `unitsPerExecution:1000`. Every `startMs`,
-`endMs`, `nextStartMs`, `msPerPx` and timeframe is then a count of executions times that unit,
-not a time: `100000` is a candle of 100 executions. Each candle row's `exchangeMs` is the
-exchange time of its first execution. Requests use the same positions. Such a session serves
-one instrument and cannot be selected through `POST /api/v1/symbol`.
+
+Read `meta.symbol` and the `axis` in the viewport and candle replies before interpreting positions.
+
+- The live BTC chart has `meta.symbol` equal to `TICK:LIVE:BTC-USD`, `axis` equal to `tradeIds`,
+  `unitsPerTradeId` equal to 1000, `product` equal to `BTC-USD` and `ticks` equal to 10, 100 or 1000.
+  For N ticks and trade ID i the candle starts at `floor(i/N) * N * 1000`. Its exclusive end is
+  another `N * 1000` units to the right. Both stored and drawn bounds, `startMs`, `endMs`,
+  `nextStartMs` and `zoom.msPerPx` use these position units. Take `timeframeMs` for candle reads
+  from the current `candleTimeframeMs`. On 100T it is `100000`. Omit the optional symbol or use
+  the exact active key. Continue a truncated read at `nextStartMs` with the same end and step.
+  The live chart advertises only `10000`, `100000` and `1000000`. Only its active projection can
+  be read. The heatmap timeframe and an unpriced or obsolete drawn view are null.
+- An offline BTC replay has `meta.symbol` equal to `TICK:BTC-USD`, `axis` equal to `executions`
+  and `unitsPerExecution` equal to 1000. Its positions count verified execution ranks.
+  Calendar and ordinary pair charts keep their time coordinates.
+
+A live projection includes its decimal-string `generation` and `revision`, and `stream` is
+`syncing` or `live`. A syncing projection may already contain observed history. Recheck the
+selection and revision when combining reads. Each priced row includes `exchangeMs` for its
+first observed ID, `observed`, `expected`, `conflicts`, `firstPresent`, `lastPresent` and
+`coverage` (`complete`, `forming`, `partial`, `conflict`, `loading` or `unavailable`).
+Only complete slots have `closed` true. Missing endpoints make the corresponding open or
+close provisional. An entirely missing or quarantined slot has no row, price or clock.
+An empty response cannot prove there were no trades.
+
+Choose live tick sizes in the chart interval control. These series identities cannot be
+selected with `POST /api/v1/symbol`. In live ticks, numeric timeframe writes, layer and
+heatmap writes and `lockMid:true` are refused. Supported viewport controls use the same
+position units as reads. Returning to a clock interval restores ordinary controls.
+
 `zoom` contains nullable `msPerPx` and `pricePerPx`. A viewport version changes when
 stored bounds change; a resize alone does not advance it.
 

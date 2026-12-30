@@ -20,6 +20,7 @@
 #include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "mainwindow/LayoutOrchestrator.h"
 #include "datasources/IGridDataSource.hpp"
+#include "datasources/LiveExecutionFeed.hpp"
 #include "datasources/EquityFeed.hpp"
 #include "mainwindow/SymbolSwitchController.hpp"
 #include "../core/trading/TradingTypes.hpp"
@@ -36,6 +37,8 @@ class StockChartDock;
 class OrderBookDock;
 class PaperTradingDock;
 class HeaderStripModel;
+class LiveTickChart;
+struct ChartInterval;
 class ThemeBridge;
 class HeatmapSettingsDialog;
 class HeatmapTelemetryDock;
@@ -88,6 +91,9 @@ protected:
 
 private:
     friend struct MainWindowSymbolLifecyclePeer;
+    // An injected GUI-thread source already owns its connection.
+    MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::unique_ptr<EquityFeed> replayFeed,
+                  std::unique_ptr<IGridDataSource> source, LiveExecutionFeed::Clock clock);
     void setupUI();
     void setupMenuBar();
     void setupShortcuts();
@@ -99,6 +105,9 @@ private:
     void startReplay();
     bool subscribeSymbol(const QString& symbol);
     void syncWatchlistChartState();
+    void selectInterval(ChartInterval interval);
+    bool liveTicksAllowed() const;
+    void syncLiveIntervals();
     void selectTimeframe(qint64 ms);
     void propagateSymbolChange(const QString& symbol);
     bool canRequestConfiguredHistoryForSymbol(const QString& symbol) const;
@@ -166,6 +175,7 @@ private:
     QDoubleSpinBox* m_orderQtyInput = nullptr;
 
     bool m_firstShow = true;
+    std::unique_ptr<LiveTickChart> m_liveTicks;
     // Last member: dies before every callback dependency, including QObject child docks.
     std::unique_ptr<SymbolSwitchController> m_symbolSwitch;
 };

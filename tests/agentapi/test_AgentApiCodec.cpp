@@ -1109,3 +1109,87 @@ TEST(AgentApiProfiles, ValidatesAndDescribesLayerControls) {
     EXPECT_TRUE(schema["profileNaked"].toObject()["persists"].toBool());
     EXPECT_TRUE(isLayerKey("profileNaked", LayerKeyKind::Setting));
 }
+
+TEST(AgentApiSnapshots, LiveTradeIdsKeepTheirPositionsCoverageAndProvenanceAcrossPages) {
+    using Slot = CandleSeriesBuffer::Slot;
+    using Coverage = sentinel::marketdata::TickCoverage;
+    constexpr qint64 step = 100'000;
+    constexpr qint64 t = 1'812'345'678'123;
+    CandleSeriesBuffer buffer;
+    const std::array slotsIn{
+        Slot{10, 100, 99, 0, false, true, Slot::Prices{1001, 1099, t, 900001, 900004, 900000, 900003},
+             99'000'000, Coverage::Incomplete},
+        Slot{12, 100, 98, 1, true, false, Slot::Prices{1200, 1297, t - 23, 900003, 900006, 900001, 900002},
+             98'000'000, Coverage::Conflict},
+        Slot{13, 100, 1, 0, true, false, Slot::Prices{1300, 1300, t + 19, 900001, 900001, 900001, 900001},
+             100, Coverage::Forming}};
+    CandleSeriesBuffer::TickWindow window{CandleSeriesBuffer::IdRange{1001, 1300}};
+    window.generation = 11;
+    window.revision = 32;
+    window.stream = "live";
+    ASSERT_TRUE(buffer.updateObservedTicks(100, window, slotsIn, {}, true));
+    Metadata meta;
+    meta.symbol = instrument::liveBtc;
+    const auto page = [&](qint64 start, qint64 end, int limit) {
+        auto snapshot = captureCandles(buffer, meta.symbol, start, end, step, limit, meta);
+        EXPECT_TRUE(snapshot);
+        return snapshot ? candlesJson(*snapshot)["data"].toObject() : QJsonObject{};
+    };
+    const auto first = page(0, 14 * step, 1);
+    EXPECT_EQ(first["nextStartMs"].toInteger(), 12 * step);
+    EXPECT_EQ(first["axis"].toString(), "tradeIds");
+    EXPECT_EQ(first["product"].toString(), "BTC-USD");
+    EXPECT_EQ(first["unitsPerTradeId"].toInt(), 1000);
+    EXPECT_EQ(first["ticks"].toInt(), 100);
+    EXPECT_FALSE(first.contains("unitsPerExecution"));
+    EXPECT_EQ(first["generation"].toString(), "11");
+    EXPECT_EQ(first["revision"].toString(), "32");
+    EXPECT_EQ(first["stream"].toString(), "live");
+    const auto a = first["bars"].toArray().at(0).toObject();
+    EXPECT_EQ(a["coverage"].toString(), "partial");
+    EXPECT_EQ(a["observed"].toInt(), 99);
+    EXPECT_EQ(a["expected"].toInt(), 100);
+    EXPECT_FALSE(a["firstPresent"].toBool(true));
+    EXPECT_TRUE(a["lastPresent"].toBool());
+    EXPECT_EQ(a["exchangeMs"].toInteger(), t);
+    EXPECT_FALSE(a["closed"].toBool(true));
+    const auto empty = page(11 * step, 12 * step, 1);
+    EXPECT_EQ(empty["ticks"].toInt(), 100);
+    EXPECT_TRUE(empty["bars"].toArray().isEmpty());
+    EXPECT_TRUE(empty["nextStartMs"].isNull());
+    const auto rest = page(first["nextStartMs"].toInteger(), 14 * step, 5)["bars"].toArray();
+    ASSERT_EQ(rest.size(), 2);
+    EXPECT_EQ(rest.at(0)["coverage"].toString(), "conflict");
+    EXPECT_EQ(rest.at(0)["conflicts"].toInt(), 1);
+    EXPECT_EQ(rest.at(0)["exchangeMs"].toInteger(), t - 23);
+    EXPECT_EQ(rest.at(1)["coverage"].toString(), "forming");
+    EXPECT_FALSE(captureCandles(buffer, meta.symbol, 0, 14 * step, 10'000, 10, meta));
+    ViewportSnapshot view;
+    view.meta = meta;
+    view.candleTimeframeMs = step;
+    const auto data = viewportJson(view)["data"].toObject();
+    for (const auto* field : {"axis", "product", "unitsPerTradeId", "ticks"})
+        EXPECT_EQ(data[field], first[field]) << field;
+    EXPECT_FALSE(data.contains("unitsPerExecution"));
+    const auto query = "symbol=TICK:LIVE:BTC-USD&startMs=1&endMs=999999&timeframeMs=100000";
+    EXPECT_EQ(validateQuery({"GET", "/api/v1/candles", query}, meta.symbol).status, 200);
+    EXPECT_EQ(validateQuery({"GET", "/api/v1/candles", query}, "BTC-USD").status, 409);
+    EXPECT_EQ(validateControl({"POST", "/api/v1/symbol", {}, R"({"symbol":"TICK:LIVE:BTC-USD"})"}, {}).status, 422);
+}
+
+TEST(AgentApiSnapshots, MaxLivePageFitsTheExistingResponseCeiling) {
+    CandleSnapshot page;
+    page.meta.symbol = instrument::liveBtc;
+    page.meta.ticks = TickSource{"syncing", UINT64_MAX, UINT64_MAX};
+    page.timeframeMs = 1'000'000;
+    for (int i = 0; i < 2000; ++i) {
+        const auto end = 9'007'151'254'000'000LL - i * page.timeframeMs;
+        CandleRow row{end - page.timeframeMs, end, 999999999999.1234, 9999999999999.123,
+                      99999999999.123456, 999999999999.1234, 12345678901.123456, false, 0, 1'797'555'555'123};
+        row.ticks = {998, 1000, 1, 1, sentinel::marketdata::TickCoverage::Conflict, false, false};
+        page.bars.push_back(row);
+    }
+    const auto bytes = jsonBytes(candlesJson(page));
+    EXPECT_LT(bytes.size(), 1024 * 1024);
+    EXPECT_EQ(QJsonDocument::fromJson(bytes).object()["data"].toObject()["bars"].toArray().size(), 2000);
+}

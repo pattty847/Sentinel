@@ -147,13 +147,37 @@ visible. Edit note keeps up to 500 characters per account and instrument in
 memory until exit. Layouts retain placement and visibility. The sample preview
 is for injected test fixtures only.
 
+### Live BTC tick candles
+
+On a confirmed BTC-USD main subscription the existing interval control and keyboard
+accept `10T`, `100T` and `1000T`. Choose any clock interval in that same control to return.
+The heatmap price tick stays independent. Changing N leaves the real product lease in
+place and preserves the previous clock preference. A pending switch blocks entry.
+Reconnect requires the manager to confirm the held BTC lease again.
+
+`MainWindowGPU` routes a tagged `ChartInterval`. The local series `TICK:LIVE:BTC-USD`
+belongs to the chart, buffer and read-only API. Market consumers, the watchlist and
+subscription manager retain `BTC-USD`. The layer mask suspends heatmap, studies,
+drawings and order actions without rewriting the user's layer preferences.
+`LiveTickChart` keeps one `LiveExecutionFeed` per GUI source, checks the selection
+generation, step and publication revision, and withdraws the projection on departure
+or loss of proof. Stale replies cannot repopulate a different selection.
+
+`LiveTickPolicy` maps the drawn half-open window to inclusive numeric IDs.
+Following tracks the occupied edge with ordinary padding. A detached retune keeps
+an observed ID at its original horizontal fraction. Only the storage pin is shortened
+when the viewport spans over 200 aligned blocks. Camera bounds remain independent
+of the pin. The execution clock maps each priced slot to its first observed exchange
+time, including out-of-order timestamps. See [market data](MARKETDATA.md#live-btc-tick-coverage)
+and the [Agent API](AGENT_API.md) for coverage and coordinates.
+
 ### Tick candles, offline replay
 
 `sentinel-gui --event-replay <file> --event-replay-sha256 <hex> --event-replay-origin <id>:<rank>`
 shows BTC-USD candles of 100, 250 or 1000 executions from one pinned local file. It needs
 `--agent-host`, opens no server connection and refuses every other instrument. Optional
 `--event-replay-from <epoch ms>` and `--event-replay-speed <0.1..1000>` set the replay clock.
-No live tick candles exist and no rank origin is chosen: the launch supplies it.
+The launch supplies the execution rank origin for this offline chart.
 
 **Tools → Open Offline BTC Tick Replay…** opens the same thing without a terminal, for one
 approved recording only (`approvedBtcReplay`): Coinbase BTC-USD, 17-18 December 2026, by SHA-256

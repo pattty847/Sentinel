@@ -151,7 +151,14 @@ void SymbolSwitchController::applySubscriptionActions(const QVector<SymbolSubscr
     syncWatchlistChartState();
 }
 
+bool SymbolSwitchController::confirmedMain(const QString& product) const {
+    return m_sink.connected() && subscribed() && pendingSymbol().isEmpty() &&
+           m_sink.currentSymbol() == product && m_symbolSubscriptions.held("main") == product &&
+           m_symbolSubscriptions.requested(product);
+}
+
 void SymbolSwitchController::subscriptionAcknowledged(const QString& symbol) {
+    if (!m_sink.connected() || !m_symbolSubscriptions.requested(symbol)) return;
     const auto actions = m_symbolSubscriptions.acknowledged(symbol);
     const bool activatedMain = std::any_of(actions.begin(), actions.end(), [](const auto& action) {
         return action.kind == SymbolSubscriptionManager::Action::Activate
@@ -169,8 +176,9 @@ void SymbolSwitchController::subscriptionAcknowledged(const QString& symbol) {
 
 void SymbolSwitchController::subscriptionRefused(const QString& symbol, int cap, const QString& message) {
     const QString normalized = symbol.trimmed().toUpper();
-    const bool heldReconnect = normalized == m_symbolSubscriptions.held("main")
-        && !subscribed() && m_symbolSubscriptions.requested(normalized);
+    const bool heldRefused = normalized == m_symbolSubscriptions.held("main")
+        && m_symbolSubscriptions.requested(normalized);
+    if (heldRefused && subscribed()) m_lease = Unconfirmed{};
     const auto actions = m_symbolSubscriptions.refused(symbol);
     const bool pendingRefused = std::any_of(actions.begin(), actions.end(), [](const auto& action) {
         return action.kind == SymbolSubscriptionManager::Action::Refused
@@ -184,7 +192,7 @@ void SymbolSwitchController::subscriptionRefused(const QString& symbol, int cap,
         m_outcome.failure = {refusedSymbol, message};
         m_sink.fail(refusedSymbol, "connection_cap", message);
         if (!scheduleRetry(message)) m_sink.showMessage(message);
-    } else if (heldReconnect && pendingSymbol().isEmpty()) {
+    } else if (heldRefused && pendingSymbol().isEmpty()) {
         m_outcome.failure = {normalized, message};
         scheduleRetry(message);
     }
@@ -196,6 +204,7 @@ void SymbolSwitchController::serverConfigUpdated(const std::vector<std::string>&
         && m_outcome.refusedSymbol.isEmpty()
         && AgentHostMode::symbolAllowed(QString::fromStdString(defaultSymbols.front()).trimmed().toUpper())) {
         const QString defaultSymbol = QString::fromStdString(defaultSymbols.front()).trimmed().toUpper();
+        if (defaultSymbol.startsWith("TICK:")) return; // never an upstream subscription
         sLog_App("Default symbol from server config: symbol=" << defaultSymbol
                  << " prev=" << m_sink.currentSymbol());
         m_sink.inputText(defaultSymbol);
@@ -225,6 +234,7 @@ void SymbolSwitchController::onReconnect() {
         const QString requested = pendingSymbol();
         requestMainSymbol(requested);
     } else if (m_startup == Startup::Unattempted && !m_sink.currentSymbol().isEmpty()
+               && !m_sink.currentSymbol().startsWith("TICK:")
                && m_symbolSubscriptions.held("main").isEmpty()) {
         m_startup = Startup::AutomaticAttempted;
         requestMainSymbol(m_sink.currentSymbol());

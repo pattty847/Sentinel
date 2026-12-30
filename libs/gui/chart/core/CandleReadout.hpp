@@ -35,6 +35,7 @@ QString formatVolume(double volume);
 Text format(const CandleBar& bar, double rowTick, sentinel::PriceDisplayUnit unit, const QString& baseUnit);
 
 QString timeframeLabel(int64_t timeframeMs, bool executions); // as the header's timeframe buttons
+QString tickNote(State state, const TradeIdCoverage& coverage, int64_t step);
 QString baseUnit(const QString& symbol);                      // "BTC" of "BTC-USD"; empty when unknown
 
 } // namespace chart::candle_readout

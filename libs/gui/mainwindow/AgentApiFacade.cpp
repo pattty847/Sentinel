@@ -124,7 +124,7 @@ void AgentApiFacade::setupGuiApiServer() {
                                                     [this](const heatmap::WallQuery& query,
                                                            std::function<void(heatmap::WallsSnapshot)> complete) {
                                                         auto* renderer = m_context.renderer();
-                                                        if (!renderer || !renderer->gpuHeatmapLayer()) {
+                                                        if (!renderer || !renderer->gpuHeatmapLayer() || instrument::liveTicks(m_context.currentSymbol())) {
                                                             heatmap::WallsSnapshot unavailable;
                                                             unavailable.status = 503;
                                                             complete(std::move(unavailable));
@@ -300,7 +300,11 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
     if (portOk && port > 0 && port <= 65535) s.serverPort = port;
     if (m_context.serverConfigReady())
         AgentApi::applyAdvertisedServerConfig(s, GuiConfigStore::instance().serverConfig());
-    if (instrument::candlesOnly(s.meta.symbol)) {
+    if (instrument::liveTicks(s.meta.symbol)) {
+        QList<qint64> steps;
+        for (auto ticks : ChartInterval::liveSizes) steps << ticks * instrument::unitsPerTradeId;
+        s.servedTimeframesMs = steps;
+    } else if (instrument::candlesOnly(s.meta.symbol)) {
         const auto served = instrument::executionAxis(s.meta.symbol) ? chart::ExecutionAxis::intervals()
                                                                      : instrument::equityIntervals;
         s.servedTimeframesMs = QList<qint64>(served.begin(), served.end());
@@ -352,6 +356,7 @@ QJsonObject AgentApiFacade::agentApiHeatmapSnapshot() const {
         {"gpuBytes", missing}, {"liveVersion", missing}, {"liveAgeMs", missing}, {"controllerStats", missing},
         {"settings", heatmap::settingsJson(s)}};
     out["ui"] = m_context.heatmapControls()->uiState();
+    if (instrument::liveTicks(m_context.currentSymbol())) return out;
     if (m_context.heatmapDataService()) {
         const auto stats = m_context.heatmapDataService()->stats();
         out["service"] = QJsonObject{{"connected", m_context.heatmapDataService()->connected()},
@@ -388,6 +393,14 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
     auto* renderer = m_context.renderer();
     if (!renderer) {
         out.status = 503; out.code = "chart_unavailable"; out.message = "Chart renderer is unavailable";
+        return out;
+    }
+    if (instrument::liveTicks(m_context.currentSymbol()) &&
+        (kind == "timeframe" || kind == "layers" || kind == "heatmap/settings" ||
+         (kind == "viewport" && body.lockMid.value_or(false)))) {
+        out.status = 422;
+        out.code = "candles_only";
+        out.message = "Live tick intervals are selected in the chart. Only candle viewport controls are available.";
         return out;
     }
     const bool unlock = kind == "layers" && body.layers.size() == 1 && body.layers.value("footprintRowMode") == "auto"
@@ -471,6 +484,8 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
 
 std::optional<AgentApi::CandleSnapshot> AgentApiFacade::agentApiCandlesSnapshot(
     const AgentApi::ValidationResult& query) const {
+    if (instrument::liveTicks(m_context.currentSymbol()))
+        return chartAgentPort().liveCandles(query, agentApiMetadata());
     const auto* remote = dynamic_cast<const RemoteGridDataSource*>(m_context.dataSource());
     const auto* buffer = remote ? qobject_cast<const CandleSeriesBuffer*>(remote->candleBuffer()) : nullptr;
     if (!buffer) return std::nullopt;
@@ -480,7 +495,7 @@ std::optional<AgentApi::CandleSnapshot> AgentApiFacade::agentApiCandlesSnapshot(
 
 AgentApi::BookSnapshot AgentApiFacade::agentApiBookSnapshot(int levels) const {
     AgentApi::Metadata meta = agentApiMetadata();
-    if (!m_context.dataSource() || m_context.currentSymbol().isEmpty() || !m_bookReceivedAtMs) {
+    if (instrument::liveTicks(meta.symbol) || !m_context.dataSource() || meta.symbol.isEmpty() || !m_bookReceivedAtMs) {
         AgentApi::BookSnapshot out;
         out.meta = std::move(meta);
         return out;
