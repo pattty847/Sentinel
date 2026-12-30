@@ -246,6 +246,109 @@ TEST(BacktestCore, ReplayResultIsStableAcrossRuns) {
     }
 }
 
+TEST(BacktestCore, DefaultBrokerKeepsFullHistoryAndDrawdown) {
+    using Type = trading::ExecutionEventType;
+    trading::SimulationBroker broker({}, std::make_unique<trading::TradeDrivenExecutionModel>(), 0.0);
+    std::vector<trading::ExecutionEvent> emitted;
+    const auto keep = [&emitted](std::vector<trading::ExecutionEvent> events) {
+        emitted.insert(emitted.end(), events.begin(), events.end());
+    };
+    keep(broker.onMarketEvent(tradeEvent(1000, 100.0)));
+    trading::OrderIntent buy;
+    buy.intentId = "buy-1";
+    buy.symbol = "BTC-USD";
+    buy.side = trading::OrderSide::Buy;
+    buy.qty = 1.0;
+    buy.timestampMs = 1500;
+    keep(broker.submitIntents({buy}));
+    trading::OrderIntent risk;
+    risk.action = trading::OrderIntentAction::SetAttachedRisk;
+    risk.symbol = "BTC-USD";
+    risk.hasTakeProfit = true;
+    risk.takeProfitPrice = 125.0;
+    risk.timestampMs = 1600;
+    keep(broker.submitIntents({risk}));
+    trading::OrderIntent cancel;
+    cancel.intentId = "cancel-1";
+    cancel.action = trading::OrderIntentAction::CancelOrder;
+    cancel.symbol = "BTC-USD";
+    cancel.targetOrderId = "ord-404";
+    cancel.timestampMs = 1700;
+    keep(broker.submitIntents({cancel}));
+    keep(broker.onMarketEvent(tradeEvent(2000, 120.0)));
+    keep(broker.onMarketEvent(tradeEvent(3000, 90.0)));
+    keep(broker.onMarketEvent(tradeEvent(4000, 130.0)));  // take profit exits at 125
+
+    trading::BacktestConfig config;
+    config.symbol = "BTC-USD";
+    config.strategyId = "Scripted";
+    const auto result = broker.buildResult(config);
+
+    std::vector<Type> logged;
+    for (const auto& event : result.executionEvents) logged.push_back(event.type);
+    EXPECT_EQ(logged, (std::vector<Type>{
+        Type::OrderAccepted, Type::OrderFilled, Type::PositionUpdated, Type::PnlSnapshot,  // buy
+        Type::RiskUpdated, Type::TradeRejected,
+        Type::PositionUpdated, Type::PnlSnapshot,  // 120
+        Type::PositionUpdated, Type::PnlSnapshot,  // 90
+        Type::OrderAccepted, Type::OrderFilled,    // 130: mark, then exit
+        Type::PositionUpdated, Type::PositionUpdated, Type::PnlSnapshot, Type::PnlSnapshot, Type::RiskUpdated}));
+    ASSERT_EQ(emitted.size(), logged.size());
+    for (std::size_t i = 0; i < emitted.size(); ++i) EXPECT_EQ(emitted[i].type, logged[i]) << i;
+
+    ASSERT_EQ(result.marketEvents.size(), 4u);
+    EXPECT_DOUBLE_EQ(result.marketEvents[2].trade->price, 90.0);
+    EXPECT_EQ(result.orderLifecycleLog.size(), 4u);
+    EXPECT_EQ(result.fillLog.size(), 2u);
+    EXPECT_EQ(result.positionTimeline.size(), 5u);
+    EXPECT_EQ(result.riskOrderLog.size(), 2u);
+    std::vector<double> curve;
+    for (const auto& point : result.pnlCurve) curve.push_back(point.totalPnl);
+    EXPECT_EQ(curve, (std::vector<double>{0.0, 20.0, -10.0, 30.0, 25.0}));
+
+    EXPECT_EQ(result.summary.symbol, "BTC-USD");
+    EXPECT_EQ(result.summary.strategyId, "Scripted");
+    EXPECT_EQ(result.summary.startedAtMs, 1000);
+    EXPECT_EQ(result.summary.finishedAtMs, 4000);
+    EXPECT_EQ(result.summary.eventCount, 4);
+    EXPECT_EQ(result.summary.orderEventCount, 4);
+    EXPECT_EQ(result.summary.fillCount, 2);
+    EXPECT_DOUBLE_EQ(result.summary.realizedPnl, 25.0);
+    EXPECT_DOUBLE_EQ(result.summary.unrealizedPnl, 0.0);
+    EXPECT_DOUBLE_EQ(result.summary.totalPnl, 25.0);
+    EXPECT_DOUBLE_EQ(result.summary.maxDrawdown, 30.0);
+}
+
+TEST(BacktestCore, DefaultBrokerKeepsRiskTickRejectionInHistory) {
+    // 100% slippage: the stop's market exit would fill at zero, so the broker refuses it.
+    trading::SimulationBroker broker([](const std::string&) { return 100.0; },
+                                     std::make_unique<trading::TradeDrivenExecutionModel>(), 10000.0);
+    trading::OrderIntent buy;
+    buy.symbol = "BTC-USD";
+    buy.side = trading::OrderSide::Buy;
+    buy.qty = 1.0;
+    broker.submitIntents({buy});
+    trading::OrderIntent risk;
+    risk.action = trading::OrderIntentAction::SetAttachedRisk;
+    risk.symbol = "BTC-USD";
+    risk.hasStopLoss = true;
+    risk.stopLossPrice = 150.0;
+    broker.submitIntents({risk});
+    broker.onMarketEvent(tradeEvent(1234, 140.0));
+    broker.onMarketEvent(tradeEvent(1235, 139.0));
+
+    std::vector<trading::TradeRejection> logged;
+    for (const auto& event : broker.buildResult({}).executionEvents) {
+        if (event.type != trading::ExecutionEventType::TradeRejected) continue;
+        ASSERT_TRUE(event.rejection.has_value());
+        logged.push_back(*event.rejection);
+    }
+    ASSERT_EQ(logged.size(), 1u) << "one refusal per trigger, kept in the replay history";
+    EXPECT_EQ(logged[0].reason, "invalid_fill_price");
+    EXPECT_EQ(logged[0].symbol, "BTC-USD");
+    EXPECT_EQ(logged[0].timestampMs, 1234);
+}
+
 TEST(BacktestCore, AvendellaRunsThroughAdapter) {
     trading::AlgoParams params;
     params.spreadBps = 10.0;
