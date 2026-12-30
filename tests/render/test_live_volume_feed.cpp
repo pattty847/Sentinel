@@ -1749,6 +1749,8 @@ TEST_F(LiveVolume, ExpiredGuardCoverageWithdrawsOnlyItsHourInTheSameGeneration) 
     const auto oldest = ev.cover; // exactly what the first two spans were built from
     size_t spans = 2;
     bool pinned = false;
+    std::optional<testing::ScopedTrace> stage;
+    stage.emplace(__FILE__, __LINE__, "stage: through 1,024 spans, before any trim");
     const auto sliver = [&] {
         advance(250);
         ASSERT_TRUE(requested(answered + 1));
@@ -1770,6 +1772,7 @@ TEST_F(LiveVolume, ExpiredGuardCoverageWithdrawsOnlyItsHourInTheSameGeneration) 
     }
     // At the bound: everything is still priced and nothing has been trimmed.
     ASSERT_TRUE(settles()) << diff();
+    ASSERT_EQ(last->volume.coverage.size(), 1024u);
     ASSERT_EQ(groupsAt(0), 2u);
     ASSERT_EQ(groupsAt(Hour), 1u);
     EXPECT_FALSE(last->volume.coverageTrimmed);
@@ -1777,23 +1780,27 @@ TEST_F(LiveVolume, ExpiredGuardCoverageWithdrawsOnlyItsHourInTheSameGeneration) 
     const auto retained = last->status.retained;
     const auto removed = removals;
     const auto publications = log.size();
+    stage.reset();
 
     // One more disjoint span. The oldest interval, hour 0's proof, is dropped.
+    SCOPED_TRACE("stage: the 1,025th span, after the trim");
     ASSERT_NO_FATAL_FAILURE(sliver());
     ev.cover.erase(ev.cover.begin(), ev.cover.begin() + 4); // the four replies that built it
     ASSERT_TRUE(until([&] { return last->volume.coverageTrimmed; }));
-    ASSERT_TRUE(settles()) << diff();
-    EXPECT_EQ(last->volume.coverage.size(), 1024u);
-    EXPECT_EQ(last->volume.coverage.front(), W(3'599'995, 3'600'003));
-    // The actual delta withdrew both of hour 0's groups and touched no other hour.
+    // The update that reports the trim is itself the withdrawal: both of hour
+    // 0's groups go in that one delta, and no other hour is touched.
     const auto& delta = *log[publications];
-    ASSERT_EQ(delta.hours.size(), 1u);
+    ASSERT_TRUE(delta.volume.coverageTrimmed);
+    ASSERT_EQ(delta.hours.size(), 1u) << "the trim was published without the withdrawal of the hour it unproved";
     EXPECT_EQ(delta.hours[0].hour.hourMs, Origin);
     EXPECT_EQ(delta.hours[0].hour.state, HourState::Unproved);
     EXPECT_EQ(delta.hours[0].fromIndex, 0u);
     EXPECT_TRUE(delta.hours[0].groups.empty());
     EXPECT_FALSE(delta.reset);
     EXPECT_EQ(groupsAt(0), 0u);
+    ASSERT_TRUE(settles()) << diff();
+    EXPECT_EQ(last->volume.coverage.size(), 1024u);
+    EXPECT_EQ(last->volume.coverage.front(), W(3'599'995, 3'600'003));
     EXPECT_EQ(view.at(Origin).meta.guardMs, F499.ms); // the guard row is still held
     ASSERT_EQ(groupsAt(Hour), 1u);
     EXPECT_EQ(view.at(Origin + Hour).groups[0].satoshis, 130'000'000);
@@ -1874,6 +1881,229 @@ TEST_F(LiveVolume, AwaitedRoundTripsThroughHundredAndThousandTicks) {
     }
     quiet();
     EXPECT_EQ(source->requests.size(), 16u);
+}
+
+// ---- Second correction: exact pin bounds and repairs interleaved with a new hour ----
+
+TEST_F(LiveVolume, APinFromAnUnpricedGuardDeliversExactlyItsIntersectingGroups) {
+    // The 70,000 two-fill groups again: ids 1000..70999 in one hour, 71000..140999 in the next.
+    constexpr uint32_t PerHour = 35'000;
+    utc = Origin + 2 * Hour + 3'000'000;
+    open();
+    std::vector<Fill> early, late;
+    for (uint32_t i = 0; i < 2 * PerHour; ++i) {
+        early.push_back(at(1000 + i, Hour + 40 * int64_t(i), Btc / 2, 10'000'000 + i % 911));
+        late.push_back(at(1000 + 2 * PerHour + i, 2 * Hour + 40 * int64_t(i), Btc / 2, 10'000'000 + i % 613));
+    }
+    ASSERT_NO_FATAL_FAILURE(reply(W(2 * Hour, 2 * Hour + 3'000'000), late));
+    ASSERT_NO_FATAL_FAILURE(reply(W(Hour, 2 * Hour), early));
+    ASSERT_TRUE(until([&] { return last->volume.groups == PerHour; }));
+    ASSERT_TRUE(feed->setViewport(1, Range{999, 1010}));
+    ASSERT_NO_FATAL_FAILURE(reply(W(0, Hour), {at(999, Hour - 8, 1'000'000)}));
+    ASSERT_TRUE(until([&] { return last->volume.groups == 2 * PerHour && last->status.history != History::Loading; }));
+    // Join on the newest agreeing fill, then dispute 70998.
+    live(late.back());
+    // The store already holds that exact fill, so the overlap is confirmed without a request.
+    ASSERT_TRUE(until([&] { return last->status.stream == Stream::Live; }));
+    auto disputed = early[69'998];
+    ASSERT_EQ(disputed.id, 70'998u);
+    disputed.satoshis += 1;
+    live(disputed);
+    ASSERT_TRUE(until([&] { return last->volume.groups == 2 * PerHour - 1; }));
+    // The earlier prefix ends at 70997. 70999 is unpriced and still guards 71000.
+    ASSERT_EQ(view.at(Origin + Hour).meta.state, HourState::Broken);
+    ASSERT_EQ(view.at(Origin + Hour).meta.verifiedThrough, 70'997u);
+    ASSERT_EQ(view.at(Origin + Hour).meta.groups, PerHour - 1);
+    ASSERT_EQ(view.at(Origin + Hour).meta.lastId, 70'999u);
+    ASSERT_EQ(view.at(Origin + 2 * Hour).meta.guardMs, early.back().ms);
+    ASSERT_EQ(view.at(Origin + 2 * Hour).meta.groups, PerHour);
+    ASSERT_EQ(view.at(Origin + 2 * Hour).meta.state, HourState::Live);
+    ASSERT_TRUE(settles()) << diff();
+
+    // 67 blocks, exactly 32,768 priced groups, all in the later hour: a group
+    // intersects when its last id reaches the lower end and its first id is at
+    // or below the upper end. The unpriced guard takes no place.
+    const auto check = [&](Range pin) {
+        SCOPED_TRACE("pin " + std::to_string(pin.first) + ".." + std::to_string(pin.last));
+        ASSERT_TRUE(feed->setViewport(1, pin));
+        ASSERT_TRUE(until([&] { return last->status.detached == pin; }));
+        const auto& later = view.at(Origin + 2 * Hour);
+        ASSERT_FALSE(later.groups.empty());
+        EXPECT_EQ(later.groups.size(), Feed::MaxVolumeGroups);
+        EXPECT_EQ(later.first, 0u);
+        EXPECT_EQ(later.groups.front().firstId, 71'000u);
+        EXPECT_EQ(later.groups.back().firstId, 136'534u) << "the final requested group is not delivered";
+        EXPECT_EQ(later.groups.back().lastId, 136'535u);
+        EXPECT_TRUE(holds({71'000, 136'535}));
+        EXPECT_TRUE(view.at(Origin + Hour).groups.empty()) << "a slot went to a group outside the request";
+        EXPECT_FALSE(holds({70'996, 70'997}));
+        EXPECT_EQ(view.at(Origin + Hour).first, PerHour - 1); // all of them counted as withheld before
+        EXPECT_EQ(last->volume.delivered, Feed::MaxVolumeGroups);
+        ASSERT_TRUE(settles()) << diff();
+    };
+    ASSERT_NO_FATAL_FAILURE(check({70'999, 136'535}));
+    ASSERT_TRUE(feed->setViewport(1, std::nullopt));
+    ASSERT_TRUE(until([&] { return !last->status.detached; }));
+    EXPECT_EQ(view.at(Origin + 2 * Hour).groups.back().lastId, 140'999u);
+    // Both ends inside a two-fill group: the second fill below, the first fill above.
+    ASSERT_NO_FATAL_FAILURE(check({71'001, 136'534}));
+    // The disputed id itself as the lower end changes nothing either.
+    ASSERT_NO_FATAL_FAILURE(check({70'998, 136'535}));
+
+    // One id lower and the request holds 32,769 groups: more than fits. The
+    // run is still full, starts at the requested end and says what it leaves out.
+    const Range wider{70'997, 136'535};
+    ASSERT_TRUE(feed->setViewport(1, wider));
+    ASSERT_TRUE(until([&] { return last->status.detached == wider; }));
+    EXPECT_TRUE(holds({70'996, 70'997}));
+    EXPECT_TRUE(holds({71'000, 136'533}));
+    EXPECT_FALSE(holds({136'534, 136'535}));
+    EXPECT_EQ(view.at(Origin + 2 * Hour).meta.groups, PerHour);
+    EXPECT_EQ(last->volume.delivered, Feed::MaxVolumeGroups);
+    ASSERT_TRUE(settles()) << diff();
+
+    // Ranges that hold no priced group at all: only unpriced ids, below
+    // everything, above everything. A full run near them, nothing underflows.
+    for (const auto empty : {Range{70'998, 70'999}, Range{5, 9}, Range{141'000, 141'050}}) {
+        SCOPED_TRACE("pin " + std::to_string(empty.first));
+        ASSERT_TRUE(feed->setViewport(1, empty));
+        ASSERT_TRUE(until([&] { return last->status.detached == empty; }));
+        EXPECT_EQ(last->volume.delivered, Feed::MaxVolumeGroups);
+        EXPECT_EQ(last->volume.groups, 2 * PerHour - 1);
+        ASSERT_TRUE(settles()) << diff();
+    }
+    EXPECT_EQ(view.at(Origin + 2 * Hour).groups.back().lastId, 140'999u); // above everything: the newest run
+    ASSERT_TRUE(feed->setViewport(1, Range{5, 9}));
+    ASSERT_TRUE(until([&] { return last->status.detached == Range{5, 9}; }));
+    EXPECT_EQ(view.at(Origin + Hour).first, 0u); // below everything: the oldest run
+    EXPECT_EQ(view.at(Origin + Hour).groups.front().firstId, 1000u);
+    EXPECT_EQ(last->status.retained, 4u * PerHour + 1);
+    // Three requests built the tape. The fourth is the older page for the pin below everything held.
+    ASSERT_EQ(source->requests.size(), 4u);
+    EXPECT_EQ(source->requests.back().window.to, Origin);
+}
+
+struct Interleaved : LiveVolume {
+    static constexpr Fill G503 = at(503, 3'599'998, 10'000'000, 9'999'700),
+        G504 = at(504, 3'600'005, 30'000'000, 10'000'500);
+    // Joined through 502 with 501 absent. Its first repair has timed out: one
+    // attempt spent, one left. Then 504 arrives live in the next hour, 503 missing.
+    size_t asked(Window window) const {
+        return size_t(std::count_if(source->requests.begin(), source->requests.end(),
+                                    [&](const Request& r) { return r.window == window; }));
+    }
+    // Answer whatever else is asked with an empty attested page until nothing is.
+    void drain() {
+        for (int round = 0; round < 40; ++round) {
+            ASSERT_TRUE(idle());
+            const auto count = source->requests.size();
+            advance(1000);
+            ASSERT_TRUE(idle());
+            QCoreApplication::processEvents();
+            if (source->requests.size() == count && !LiveExecutionFeedTest::probe(*feed).requestWakeMs) return;
+            if (source->requests.size() > count) answer(source->requests.back());
+        }
+        FAIL() << "requests never stopped";
+    }
+    static constexpr Window Hole501 = W(0, 3'599'996), Hole503 = W(3'599'995, 3'600'006);
+    void firstAttemptSpentThenTheNextHour() {
+        open();
+        live(F502);
+        ASSERT_NO_FATAL_FAILURE(reply(W(0, 3'599'996), {F500, F502}));
+        ASSERT_NO_FATAL_FAILURE(reply(W(-Hour, 0), {F499}));
+        ASSERT_NO_FATAL_FAILURE(reply(W(-2 * Hour, -Hour)));
+        ASSERT_NO_FATAL_FAILURE(reply(W(-3 * Hour, -2 * Hour)));
+        ASSERT_TRUE(until([&] { return last->status.coverage == W(-3 * Hour, -2 * Hour); }));
+        advance(250);
+        ASSERT_TRUE(requested(5));
+        ASSERT_EQ(source->requests.back().window, W(0, 3'599'996));
+        advance(Feed::TimeoutMs);
+        ASSERT_TRUE(history(History::TimedOut));
+        clockTo(3'600'010);
+        hourWake();
+        live(G504);
+        ASSERT_TRUE(until([&] { return last->status.retained == 4; }));
+        ASSERT_TRUE(idle());
+        // Nothing is asked for at once, and 501's last attempt comes first, alone:
+        // its window and the one around 503 together are six milliseconds over an hour.
+        EXPECT_EQ(source->requests.size(), 5u);
+        advance(999);
+        EXPECT_EQ(source->requests.size(), 5u);
+        advance(1);
+        ASSERT_TRUE(requested(6));
+        ASSERT_EQ(source->requests.back().window, W(0, 3'599'996));
+        answered = 6;
+        answer(source->requests.back(), {F500, F502}); // 501 stays absent: both of its attempts are spent
+        ASSERT_TRUE(until([&] { return last->status.coverage == W(0, 3'599'996); }));
+        ASSERT_TRUE(idle());
+    }
+};
+
+TEST_F(Interleaved, TheNewGuardIsRepairedAfterTheOldHolesLastAttempt) {
+    ASSERT_NO_FATAL_FAILURE(firstAttemptSpentThenTheNextHour());
+    // 503 has cost nothing yet, so its first repair follows after the first delay.
+    EXPECT_EQ(last->status.history, History::Loading) << "no repair was planned for the new hour's missing guard";
+    EXPECT_TRUE(LiveExecutionFeedTest::probe(*feed).requestWakeMs) << "no repair is queued for 503";
+    advance(249);
+    EXPECT_EQ(source->requests.size(), 6u);
+    advance(1);
+    ASSERT_NO_FATAL_FAILURE(reply(W(3'599'995, 3'600'006), {F502, G503, G504}));
+    ASSERT_TRUE(until([&] { return last->volume.groups == 1; }));
+    ASSERT_TRUE(settles()) << diff();
+    EXPECT_EQ(stateAt(Hour), HourState::Live);
+    EXPECT_EQ(view.at(Origin + Hour).meta.guardMs, G503.ms);
+    EXPECT_EQ(view.at(Origin + Hour).groups[0].satoshis, 30'000'000);
+    EXPECT_EQ(stateAt(0), HourState::Broken);
+    EXPECT_EQ(view.at(Origin).meta.verifiedThrough, 500u);
+    quiet(10 * Feed::TimeoutMs); // and no third request for 501
+    EXPECT_EQ(source->requests.size(), 7u);
+    // A pin and its release are new demands. They may page older history,
+    // but neither hole's window is ever asked for again.
+    ASSERT_TRUE(feed->setViewport(1, Range{499, 504}));
+    ASSERT_TRUE(until([&] { return last->status.detached.has_value(); }));
+    ASSERT_NO_FATAL_FAILURE(drain());
+    ASSERT_TRUE(feed->setViewport(1, std::nullopt));
+    ASSERT_TRUE(until([&] { return !last->status.detached; }));
+    ASSERT_NO_FATAL_FAILURE(drain());
+    EXPECT_EQ(asked(Hole501), 3u); // the first page and the two repairs
+    EXPECT_EQ(asked(Hole503), 1u);
+    ASSERT_TRUE(settles()) << diff();
+    EXPECT_EQ(stateAt(Hour), HourState::Live);
+}
+
+TEST_F(Interleaved, ABusyRetryOfTheNewGuardsRepairIsItsSecondAttempt) {
+    ASSERT_NO_FATAL_FAILURE(firstAttemptSpentThenTheNextHour());
+    advance(250);
+    ASSERT_TRUE(requested(7));
+    ASSERT_EQ(source->requests.back().window, W(3'599'995, 3'600'006));
+    source->respond(source->requests.back().page("refused", "busy"));
+    ASSERT_TRUE(history(History::Busy));
+    advance(250);
+    ASSERT_TRUE(requested(8));
+    ASSERT_EQ(source->requests.back().window, W(3'599'995, 3'600'006));
+    answer(source->requests.back(), {F502, G504}); // 503 stays absent
+    ASSERT_TRUE(until([&] { return last->status.coverage == W(3'599'995, 3'600'006); }));
+    // The busy retry counted. 503 is spent like 501, and nothing asks again.
+    quiet(10 * Feed::TimeoutMs);
+    EXPECT_EQ(source->requests.size(), 8u);
+    ASSERT_TRUE(settles()) << diff();
+    EXPECT_EQ(stateAt(Hour), HourState::Unproved);
+    EXPECT_FALSE(view.at(Origin + Hour).meta.guardMs);
+    EXPECT_EQ(last->volume.groups, 0u);
+    EXPECT_TRUE(last->status.uncertain);
+    EXPECT_EQ(asked(Hole501), 3u);
+    EXPECT_EQ(asked(Hole503), 2u); // the request and its busy retry
+    // A new selection rebuilds proof and buys neither id another attempt.
+    ASSERT_NO_FATAL_FAILURE(reselect(2));
+    answered = 8;
+    ASSERT_NO_FATAL_FAILURE(reply(W(3'600'000, 3'600'010), {G504}));
+    ASSERT_NO_FATAL_FAILURE(drain());
+    EXPECT_EQ(last->generation, 2u);
+    EXPECT_GT(source->requests.size(), 9u);
+    EXPECT_EQ(asked(Hole501), 3u);
+    EXPECT_EQ(asked(Hole503), 2u);
+    ASSERT_TRUE(settles()) << diff();
+    EXPECT_EQ(last->volume.groups, 0u);
 }
 
 TEST_F(LiveVolume, WorkerAndQueuedCallbacksCannotOutliveTheFeed) {

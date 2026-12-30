@@ -377,6 +377,9 @@ std::optional<Window> LiveExecutionSession::repairWindow(Range visible) {
     const auto gaps = store_.gaps(token_, {left->second.first, right->second.last});
     std::optional<Window> repair;
     repairScope_.reset();
+    // A volume selection's turn is what its own ids have cost on this lease,
+    // never what an earlier, different hole left behind.
+    if (volume()) repairs_ = 0;
     for (const auto gap : *gaps) {
         if (gap.last < visible.first || gap.first > visible.last) continue;
         // A retune, small pan or partial repair cannot buy another pair of
@@ -570,10 +573,9 @@ LiveExecutionSession::Output LiveExecutionSession::apply(const Batch& batch) {
         if (ended_) olderOff_ = true;
         ended_ = newHour_ = false;
         status_.requests = 0;
-        // Its own six hours of exchange time, and its own repair turn. What
-        // each id has already cost stays in the lease's ledgers.
+        // Its own six hours of exchange time. What each id has already cost
+        // stays in the lease's ledgers.
         floor_ = std::max<int64_t>(0, newHourEnd_ - 6 * Hour);
-        repairs_ = 0;
     }
     planVolume(batch.utcMs);
     if (ended_ && !joined_ && !unverified_.empty()) unavailable(Problem::NoOverlap, status_.history);
@@ -852,28 +854,30 @@ void LiveExecutionSession::show(const sentinel::marketdata::VolumeHour& hour, Sh
     output_.volume.hours.push_back(std::move(change));
 }
 
-// The position, among all groups in order, of the group that holds this id or
-// is the last one starting below it. A few single-group reads, never a scan.
-size_t LiveExecutionSession::ordinal(const std::vector<std::pair<sentinel::marketdata::VolumeHour, Shown>>& plan,
-                                     uint64_t id) const {
-    size_t at = 0, before = 0, base = 0;
-    for (size_t i = 0; i < plan.size(); ++i) {
-        if (plan[i].first.firstId <= id) {
-            at = i;
-            base = before;
+// How many groups, among all in order, end below this id (byLast) or start at
+// or below it. Every group of an hour lies inside the hour's id extent, so only
+// an hour that straddles the id is read, by halving. Unpriced ids and hours
+// without groups count nothing.
+size_t LiveExecutionSession::groupsBelow(const std::vector<std::pair<sentinel::marketdata::VolumeHour, Shown>>& plan,
+                                         uint64_t id, bool byLast) const {
+    size_t count = 0;
+    for (const auto& [hour, slice] : plan) {
+        if (!hour.groups || (byLast ? hour.firstId >= id : hour.firstId > id)) continue;
+        if (byLast ? hour.lastId < id : hour.lastId <= id) {
+            count += hour.groups;
+            continue;
         }
-        before += plan[i].first.groups;
+        uint32_t low = 0, high = hour.groups; // groups [0, low) qualify
+        while (low < high) {
+            const auto middle = low + (high - low) / 2;
+            sentinel::marketdata::VolumeGroup group;
+            if (groups_->groups(token_, hour.hourMs, middle, {&group, 1}) &&
+                (byLast ? group.lastId < id : group.firstId <= id)) low = middle + 1;
+            else high = middle;
+        }
+        count += low;
     }
-    if (plan.empty()) return 0;
-    const auto& hour = plan[at].first;
-    uint32_t low = 0, high = hour.groups; // groups [0, low) start at or below id
-    while (low < high) {
-        const auto middle = low + (high - low) / 2;
-        sentinel::marketdata::VolumeGroup group;
-        if (groups_->groups(token_, hour.hourMs, middle, {&group, 1}) && group.firstId <= id) low = middle + 1;
-        else high = middle;
-    }
-    return base + (low ? low - 1 : 0);
+    return count;
 }
 
 void LiveExecutionSession::projectVolume(const Feed::Status& previous, bool reset) {
@@ -929,9 +933,11 @@ void LiveExecutionSession::projectVolume(const Feed::Status& previous, bool rese
                 const size_t cap = Feed::MaxVolumeGroups;
                 size_t start = volume_.groups - cap;
                 if (status_.detached) {
-                    const auto first = ordinal(plan, status_.detached->first);
-                    const auto last = std::max(first, ordinal(plan, status_.detached->last));
-                    const auto spare = (cap - std::min(cap, last - first + 1)) / 2;
+                    // A group intersects the pin when its last id reaches the
+                    // lower end and its first id is at or below the upper end.
+                    const auto first = groupsBelow(plan, status_.detached->first, true);
+                    const auto end = groupsBelow(plan, status_.detached->last, false);
+                    const auto spare = (cap - std::min(cap, end > first ? end - first : 0)) / 2;
                     start = std::min(start, first > spare ? first - spare : 0);
                 }
                 size_t before = 0;
