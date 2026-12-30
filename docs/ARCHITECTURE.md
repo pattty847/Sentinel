@@ -251,7 +251,9 @@ no menu item for another replay.
    passes values through unchanged.
    `TimeAxisPolicy` chooses the axis when a page, symbol, interval or the setting changes,
    never per frame, and converts the stored view in the same step. It lands a zoom and
-   commits a drag first. A symbol or interval is always left on elapsed time. One candle
+   commits a drag first. Each axis has its own whole-pixel column history. Going back to the
+   axis a view came from restores that window and its columns, unless the view moved or the
+   selection changed in between. A symbol or interval is always left on elapsed time. One candle
    that no weekday can hold puts the whole series on elapsed time.
    Drawings keep epoch anchors and are never rewritten. Moving a whole mark shifts its
    anchors by one elapsed time, so its width can change by up to two columns when an end

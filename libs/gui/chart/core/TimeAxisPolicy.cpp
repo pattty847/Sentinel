@@ -1,9 +1,12 @@
 #include "chart/core/TimeAxisPolicy.hpp"
 #include "chart/core/ChartViewController.hpp"
+#include "chart/core/PublishedFrame.hpp"
 #include "models/ChartInstrument.hpp"
 #include "SentinelLogging.hpp"
 #include <algorithm>
 #include <limits>
+#include <tuple>
+#include <utility>
 
 namespace chart {
 void TimeAxisPolicy::setSkipWeekends(bool on) {
@@ -17,8 +20,15 @@ bool TimeAxisPolicy::dailyStock() const {
     return session.timeframeMs == int64_t(WeekdayAxis::kDayMs) && instrument::calendarBars(session.symbol);
 }
 
-void TimeAxisPolicy::leave() { use(nullptr, Keep::Columns); }
-void TimeAxisPolicy::enter() { use(wanted(), Keep::Columns); }
+// Another selection has no way back to this one's view, also when the axis stays.
+void TimeAxisPolicy::leave() {
+    origin_.reset();
+    use(nullptr, Keep::Columns);
+}
+void TimeAxisPolicy::enter() {
+    origin_.reset();
+    use(wanted(), Keep::Columns);
+}
 void TimeAxisPolicy::refresh() { use(wanted(), Keep::Dates); }
 
 void TimeAxisPolicy::candlesDirty(const QString& symbol, int64_t timeframeMs) {
@@ -49,8 +59,11 @@ void TimeAxisPolicy::use(const WeekdayAxis* next, Keep keep) {
     controller_.zoomGlide().land();
     controller_.commands().endPanAt(); // a drag commits what it shows, on the axis it was made on
     auto* view = controller_.viewPtr();
-    const qint64 span = view->getVisibleTimeEnd() - view->getVisibleTimeStart();
-    const auto dates = controller_.realWindow({view->getVisibleTimeStart(), view->getVisibleTimeEnd()});
+    const auto stored = [view] { return Window{view->getVisibleTimeStart(), view->getVisibleTimeEnd()}; };
+    const auto left = stored();
+    const auto dates = controller_.realWindow(left);
+    const int leftColPx = controller_.camera().restCameraNow(false).colPx;
+    const auto origin = std::exchange(origin_, std::nullopt);
     session.weekdays = next;
     sLog_Render("time axis=" << (next ? "weekdays" : "elapsed") << " symbol=" << session.symbol
                 << " tfMs=" << session.timeframeMs);
@@ -58,9 +71,18 @@ void TimeAxisPolicy::use(const WeekdayAxis* next, Keep keep) {
         auto [start, end] = axisWindow(next, dates.first, dates.second);
         // Weekends widen the same dates. Following, a view at its widest loses its oldest, not the live edge.
         const double most = view->maxTimeSpanMs();
-        if (keep == Keep::Columns) start = end - span;
+        if (keep == Keep::Columns) start = end - (left.second - left.first);
         else if (view->isAutoScrollEnabled() && most > 0 && double(end - start) > most) start = end - qint64(most);
+        if (keep == Keep::Dates) {
+            const bool back = origin && origin->became == left;
+            if (back) std::tie(start, end) = origin->view;
+            // Before the view moves: the price fit inside that change reads the columns too.
+            auto step = published_.step();
+            step.colPx = back ? origin->colPx : 0;
+            published_.setStep(step);
+        }
         controller_.setGpuViewportSelf(start, end, view->getMinPrice(), view->getMaxPrice(), true);
+        if (keep == Keep::Dates) origin_ = Origin{left, stored(), leftColPx};
         controller_.syncGpuView();
     }
     emit controller_.timeAxisChanged();

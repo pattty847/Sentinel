@@ -347,6 +347,48 @@ TEST(DailyStockAxis, ARealWeekendCandleIsShownOnElapsedTime) {
     s.expectWeekdayColumns("corrected");
 }
 
+// 75 columns on 640 px are 8.53 px each. They stay 8 px wide when zoomed in from 80 of exactly 8 px,
+// and would be 9 px wide without that history. A page with a weekend candle, then a corrected one,
+// takes the chart to elapsed time and back. The odd candle is months before the view.
+TEST(DailyStockAxis, ChangingTheAxisAndBackDrawsTheSameCandles) {
+    const auto weekdays = daily({2026, 1, 2}, {2026, 12, 30});
+    auto odd = weekdays;
+    odd.insert(odd.begin() + 1, CandleBar{newYork({2026, 1, 3}), newYork({2026, 1, 4}), 100, 105, 95, 101, 7, true});
+    const QDate from(2026, 6, 1);
+    for (const bool startsOnWeekdays : {true, false}) {
+        SCOPED_TRACE(startsOnWeekdays ? "weekdays first" : "elapsed first");
+        Scene s;
+        const auto page = [&](bool skips) {
+            s.bars = skips ? weekdays : odd;
+            s.buffer.replaceObserved(kStock, kDay, s.bars);
+            s.draw();
+            EXPECT_EQ(s.viewport()["axis"].toString(), skips ? "weekdays" : "elapsed");
+        };
+        s.select(kStock, kDay, startsOnWeekdays ? weekdays : odd);
+        page(startsOnWeekdays);
+        const auto view = [&](int days) {
+            const auto to = startsOnWeekdays ? plusWeekdays(from, days) : from.addDays(days);
+            s.chart.view()->setViewport(newYork(from), newYork(to), 50, 150);
+            s.draw();
+            ASSERT_DOUBLE_EQ(s.column(), 8) << days;
+        };
+        ASSERT_NO_FATAL_FAILURE(view(80));
+        ASSERT_NO_FATAL_FAILURE(view(75));
+        const auto window = s.dates();
+        const auto before = s.wicks();
+        const auto edges = std::pair{s.mapping().viewStartMs, s.mapping().viewEndMs};
+        for (int trip = 0; trip < 2; ++trip) {
+            page(!startsOnWeekdays);
+            EXPECT_NE(s.column(), 8);
+            page(startsOnWeekdays);
+            EXPECT_DOUBLE_EQ(s.column(), 8);
+            EXPECT_EQ(s.dates(), window);
+            EXPECT_EQ((std::pair{s.mapping().viewStartMs, s.mapping().viewEndMs}), edges);
+            EXPECT_EQ(s.wicks(), before) << "the same candles in the same pixels";
+        }
+    }
+}
+
 TEST(DailyStockAxis, OtherChartsStayOnElapsedTime) {
     Scene s;
     s.select(kStock, kDay, daily({2026, 11, 2}, {2026, 12, 30}));

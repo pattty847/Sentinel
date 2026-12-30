@@ -37,7 +37,7 @@ class ChartViewController : public QObject {
     Q_OBJECT
 public:
     ChartViewController(IChartEnvironment& environment, IHeatmapViewSink& sink,
-                        ITickOracle& ticks, const PublishedFrame& published, QObject* parent = nullptr);
+                        ITickOracle& ticks, PublishedFrame& published, QObject* parent = nullptr);
 
     ViewSnapshot snapshot() const;
     QString applyViewportRequest(const ViewportRequest& request) { return commands_.applyViewportRequest(request); }
@@ -154,7 +154,7 @@ private:
     ViewCommands commands_;
     MidLock midLock_;
     KeyboardPan keyboardPan_;
-    TimeAxisPolicy timeAxis_{*this};
+    TimeAxisPolicy timeAxis_;
     std::vector<CandleBar> clockBars_; // reused by captureExecutionClock
 };
 

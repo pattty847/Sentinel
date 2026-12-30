@@ -282,6 +282,117 @@ TEST_F(DailyStock, TogglingKeepsTheDatesThePricesAndTheDetachment) {
     EXPECT_EQ(changes, 2);
 }
 
+namespace {
+// 94 columns on 800 px are 8.51 px each: drawn 9 px wide afresh, but 8 px coming from 8 px columns.
+struct DailyStockColumns : DailyStock {
+    int64_t from = newYork(2026, 6, 1); // a Monday
+    void frame() { published.setStep(c.camera().restCameraNow(false).step()); } // what drawing one leaves
+    int colPx() const { return c.camera().restCameraNow(false).colPx; }
+    std::pair<double, double> drawn() const { return c.camera().rasterCameraNow().drawnEpochWindow(); }
+    void open(bool weekdays) {
+        fill({2026, 1, 2}, {2026, 12, 30});
+        for (auto& bar : candles.bars) if (bar.timeStartMs == from) bar.high = 300; // in view at 8 px, out at 9
+        select("EQ:AAPL");
+        page();
+        view.enableAutoScroll(false);
+        c.timeAxis().setSkipWeekends(weekdays);
+        c.commands().setViewport(from, weekdays ? newYork(2026, 10, 9) : from + 94 * kDay, 50, 150);
+        ASSERT_EQ(span(), 94 * kDay);
+        hold();
+    }
+    void hold() {
+        auto step = published.step();
+        step.colPx = 8;
+        published.setStep(step);
+        ASSERT_EQ(colPx(), 8);
+        frame();
+    }
+    void toggle() {
+        c.timeAxis().setSkipWeekends(!c.session().weekdays);
+        frame();
+    }
+};
+} // namespace
+
+TEST_F(DailyStockColumns, ARoundTripRestoresTheColumnsEdgesAndPriceFitFromEitherAxis) {
+    for (const bool weekdays : {true, false}) for (const bool automatic : {false, true}) {
+        SCOPED_TRACE(testing::Message() << (weekdays ? "weekdays" : "elapsed") << (automatic ? " auto" : " manual"));
+        candles.bars.clear();
+        ASSERT_NO_FATAL_FAILURE(open(weekdays));
+        if (automatic) {
+            c.commands().setAutoPriceScale(true);
+            ASSERT_GT(view.getMaxPrice(), 290) << "the fit counts the candle at the edge";
+            frame();
+        }
+        const auto window = dates();
+        const auto picture = drawn();
+        const std::pair prices{view.getMinPrice(), view.getMaxPrice()};
+        for (int trip = 0; trip < 3; ++trip) {
+            toggle();
+            ASSERT_EQ(c.session().weekdays != nullptr, !weekdays);
+            EXPECT_NE(colPx(), 8);
+            toggle();
+            EXPECT_EQ(colPx(), 8);
+            EXPECT_EQ(dates(), window);
+            EXPECT_EQ(drawn(), picture);
+            EXPECT_EQ((std::pair{view.getMinPrice(), view.getMaxPrice()}), prices);
+        }
+        // Two switches before any frame.
+        c.timeAxis().setSkipWeekends(!weekdays);
+        c.timeAxis().setSkipWeekends(weekdays);
+        EXPECT_EQ(drawn(), picture);
+        EXPECT_EQ((std::pair{view.getMinPrice(), view.getMaxPrice()}), prices);
+        view.setAutoPriceScale(false);
+    }
+}
+
+TEST_F(DailyStockColumns, AnElapsedViewThatStartsInAWeekendComesBackToIt) {
+    ASSERT_NO_FATAL_FAILURE(open(false));
+    const Window window(newYork(2026, 7, 11, 14), newYork(2026, 9, 6, 9)); // Saturday to Sunday
+    c.commands().setViewport(window.first, window.second, 50, 150);
+    frame();
+    const auto picture = drawn();
+    toggle();
+    EXPECT_EQ(dates(), Window(newYork(2026, 7, 13), newYork(2026, 9, 5)));
+    toggle();
+    EXPECT_EQ(dates(), window);
+    EXPECT_EQ(drawn(), picture);
+}
+
+TEST_F(DailyStockColumns, AMovedViewOrAnotherSelectionForgetsTheOldColumns) {
+    ASSERT_NO_FATAL_FAILURE(open(true));
+    const auto window = dates();
+    // A view moved on the other axis is a new one.
+    toggle();
+    const Window later(newYork(2026, 6, 2), newYork(2026, 10, 10)); // 94 other weekdays
+    ASSERT_NE(later, window);
+    c.commands().setViewport(later.first, later.second, 50, 150);
+    frame();
+    toggle();
+    EXPECT_EQ(dates(), later);
+    EXPECT_EQ(span(), 94 * kDay);
+    EXPECT_EQ(colPx(), 9);
+    // The same dates of another symbol, and of the same one after another interval.
+    for (const bool interval : {false, true}) {
+        SCOPED_TRACE(interval ? "interval" : "symbol");
+        c.commands().setViewport(window.first, window.second, 50, 150);
+        ASSERT_NO_FATAL_FAILURE(hold());
+        toggle();
+        if (interval) {
+            c.setTimeframe(4 * kHour);
+            frame();
+            c.setTimeframe(kDay);
+        } else {
+            select("EQ:MSFT");
+        }
+        frame();
+        ASSERT_EQ(dates(), window);
+        toggle();
+        EXPECT_EQ(dates(), window);
+        EXPECT_EQ(colPx(), 9);
+    }
+}
+
 TEST_F(DailyStock, AFollowingViewStaysAtTheLiveEdgeThroughAToggle) {
     showDecember();
     c.livePlacement().enableAutoScroll(true);
