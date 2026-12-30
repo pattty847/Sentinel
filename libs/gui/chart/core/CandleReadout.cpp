@@ -31,6 +31,14 @@ State missing(const ICandleSource& source, const QString& symbol, int64_t timefr
     return liveGap(CandleWindow::from(newest), t, nowMs);
 }
 
+QString provisionalEndpoints(const TradeIdCoverage& coverage) {
+    if (coverage.state == sentinel::marketdata::TickCoverage::Forming) return {};
+    if (!coverage.firstPresent && !coverage.lastPresent) return QStringLiteral(" · Provisional open and close");
+    if (!coverage.firstPresent) return QStringLiteral(" · Provisional open");
+    if (!coverage.lastPresent) return QStringLiteral(" · Provisional close");
+    return {};
+}
+
 QString grouped(double value, int decimals) {
     char text[crosshair::kTextCap];
     const int n = crosshair::formatPrice(value, std::pow(10.0, -decimals), {}, text);
@@ -142,12 +150,8 @@ QString tickNote(State state, const TradeIdCoverage& coverage, int64_t step) {
     case Coverage::Conflict: label = QStringLiteral("Conflict"); break;
     case Coverage::Unavailable: label = QStringLiteral("Unavailable"); break;
     }
-    if (coverage.state != Coverage::Forming) {
-        if (!coverage.firstPresent && !coverage.lastPresent) label += QStringLiteral(" · Provisional open and close");
-        else if (!coverage.firstPresent) label += QStringLiteral(" · Provisional open");
-        else if (!coverage.lastPresent) label += QStringLiteral(" · Provisional close");
-    }
-    return QStringLiteral("%1/%2 · %3").arg(coverage.observed).arg(coverage.expected).arg(label);
+    return QStringLiteral("%1/%2 · %3").arg(coverage.observed).arg(coverage.expected).arg(label)
+           + provisionalEndpoints(coverage);
 }
 
 QString baseUnit(const QString& symbol) {

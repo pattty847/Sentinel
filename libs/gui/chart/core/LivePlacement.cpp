@@ -20,6 +20,13 @@ int64_t followDistance(const ChartSession& session, int64_t end, int64_t target,
   return chart_raster::followShift(end, target, session.timeframeMs, columnPx);
 }
 
+int64_t followOpenEnd(const ChartSession& session, const IChartEnvironment& environment, int64_t openEnd) {
+  if (instrument::liveTicks(session.symbol)) return session.candleEndMs;
+  if (session.timeframeMs < LiveEdge::kMinuteMs || instrument::candlesOnly(session.symbol))
+    return std::max(LiveEdge::endMs(session, environment, session.timeframeMs), environment.openBookEndMs());
+  return openEnd;
+}
+
 bool hasSessionPrice(const ChartSession& session) {
   return (session.bookMidValid && session.bookMid > 0) || session.lastTrade > 0;
 }
@@ -65,10 +72,7 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
       !controller_.viewPtr()->isAutoScrollEnabled() || controller_.viewPtr()->isDragging())
     return;
   const int64_t tf = controller_.session().timeframeMs;
-  if (instrument::liveTicks(controller_.session().symbol))
-    openEnd = controller_.session().candleEndMs;
-  else if (tf < LiveEdge::kMinuteMs || instrument::candlesOnly(controller_.session().symbol))
-    openEnd = std::max(LiveEdge::endMs(controller_.session(), environment_, tf), environment_.openBookEndMs());
+  openEnd = followOpenEnd(controller_.session(), environment_, openEnd);
   if (openEnd <= 0 || tf <= 0) return;
   const int64_t start = controller_.viewPtr()->getVisibleTimeStart(), end = controller_.viewPtr()->getVisibleTimeEnd();
   const int64_t span = end - start;
