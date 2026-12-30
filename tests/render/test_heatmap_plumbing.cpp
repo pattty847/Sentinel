@@ -458,7 +458,7 @@ TEST_F(HeatmapPlumbing, LayerChoicesSurviveRestartSymbolsAndLayouts) {
     ASSERT_TRUE(dir.isValid());
     const QJsonObject choices{{"flowFooter", true}, {"cvdStripPx", 140}, {"showTrades", true},
         {"showLadder", true}, {"showWallRadar", true}, {"showPriceLine", false}, {"crosshair", false},
-        {"showVolumeBars", false}, {"extendHeatmap", true}};
+        {"showStockSessions", false}, {"showVolumeBars", false}, {"extendHeatmap", true}};
     {
         QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
         HeatmapSettingsStore store(settings);

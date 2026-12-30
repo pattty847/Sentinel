@@ -538,6 +538,7 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     form->addRow("Paper position", paperPositionStyle);
     m_binder->choice(settingkey::paperPositionStyle, paperPositionStyle, form, "Show a compact position and live PnL tag at the entry line, or shade the full interval between entry and mark.",
                      SettingsBinder::Unlisted::First);
+    addStockSessionControls(form, page);
     addTextRuleControls(form, page);
     return page;
 }
@@ -728,6 +729,47 @@ QWidget *HeatmapSettingsDialog::buildVolumeTab() {
         showStatus(error.isEmpty() ? "Volume appearance reset" : error, !error.isEmpty());
     });
     return page;
+}
+
+void HeatmapSettingsDialog::addStockSessionControls(QFormLayout *form, QWidget *page) {
+    auto *group = new QGroupBox("Stock sessions", page);
+    group->setObjectName("stockSessionsGroup");
+    auto *rows = new QFormLayout(group);
+    form->addRow(group);
+    addHelp(rows, "Premarket and after-hours are the hours Yahoo lists for each day, even where nothing traded. "
+                  "Overnight runs from one day’s after-hours close to the next day’s premarket open. "
+                  "Weekends, holidays and days with missing hours stay unshaded.",
+            group, "Shown on 15m and 4h stock charts");
+    auto *shade = new QCheckBox("Shade extended hours", group);
+    rows->addRow(QString(), shade);
+    m_binder->check(settingkey::showStockSessions, shade, rows,
+                    "Put a faint colour behind stock candles and volume outside regular hours. Regular hours keep the plain background.");
+    const auto band = [this, group, rows](SessionBand &out, const QString &name, const char *colourKey,
+                                          const char *opacityKey, const QString &help) {
+        out.colour = new QPushButton(group);
+        out.colour->setObjectName(colourKey);
+        out.colour->setAccessibleName(name + " colour");
+        out.opacity = intSpin(group, 0, 100, 1, "%");
+        out.opacity->setMinimumWidth(96); // the full 100% beside the styled spin buttons
+        out.opacity->setAccessibleName(name + " opacity");
+        auto *line = new QHBoxLayout;
+        line->addWidget(out.colour);
+        line->addWidget(out.opacity);
+        rows->addRow(name, line);
+        m_binder->percent(opacityKey, out.opacity);
+        describe(rows, line, help + " Set its colour and opacity. 0% hides it.");
+        connect(out.colour, &QPushButton::clicked, this, [this, colourKey, swatch = out.colour] {
+            const auto picked = QColorDialog::getColor(QColor(swatch->text()), this, "Stock session colour",
+                                                       QColorDialog::DontUseNativeDialog);
+            if (picked.isValid()) apply({{colourKey, picked.name().toUpper()}});
+        });
+    };
+    band(m_sessionBands[0], "Premarket", settingkey::stockPremarketColor, settingkey::stockPremarketOpacity,
+         "Announced trading before the regular open.");
+    band(m_sessionBands[1], "After hours", settingkey::stockAfterHoursColor, settingkey::stockAfterHoursOpacity,
+         "Announced trading after the regular close.");
+    band(m_sessionBands[2], "Overnight", settingkey::stockOvernightColor, settingkey::stockOvernightOpacity,
+         "The closed hours between two trading days in a row.");
 }
 
 // The chart text rule (chart/core/ChartTextRule.hpp) shared by heatmap labels,
@@ -1340,6 +1382,10 @@ void HeatmapSettingsDialog::refreshFromModel() {
     swatch(m_candleDownColor, s.candleDownColor);
     swatch(m_candleWickColor, s.candleWickColor);
     m_candleWickAuto->setEnabled(s.candleWickColor != "auto");
+    swatch(m_sessionBands[0].colour, s.stockPremarketColor);
+    swatch(m_sessionBands[1].colour, s.stockAfterHoursColor);
+    swatch(m_sessionBands[2].colour, s.stockOvernightColor);
+    for (const auto &band : m_sessionBands) band.opacity->setEnabled(s.showStockSessions);
     m_volumeBandPercent->setEnabled(s.showVolumeBars && s.volumePlacement == "overlay");
     m_volumePanePx->setEnabled(s.showVolumeBars && s.volumePlacement == "pane");
     m_volumeOpacity->setEnabled(s.showVolumeBars);

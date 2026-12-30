@@ -70,6 +70,7 @@
 #include <array>
 #include <atomic>
 #include <climits>
+#include <cstring>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -7796,4 +7797,231 @@ TEST(UgrInput, ApiPaneTargetsKeepTimeAxisDoubleClickOnTheBottomGutter) {
     EXPECT_TRUE(renderer->view()->autoScrollEnabled()) << "timeAxis must reset, not hit the footer";
     EXPECT_TRUE(renderer->view()->autoPriceScale());
     renderer->setCandleBuffer(nullptr);
+}
+
+namespace {
+constexpr qint64 kStockHour = 3'600'000, kStock15m = 900'000, kStock4h = 4 * kStockHour;
+constexpr qint64 kStockOpen = 1'797'843'600'000; // Mon 2026-12-21 04:00 New York
+constexpr qint64 stockTime(double hours) { return kStockOpen + qint64(hours * kStockHour); }
+// Two synthetic full days in a row. 5.5 h is the 09:30 open.
+std::vector<StockSession> stockHours() {
+    using Kind = StockSession::Kind;
+    return {{stockTime(0), stockTime(5.5), Kind::Premarket}, {stockTime(12), stockTime(16), Kind::AfterHours},
+            {stockTime(16), stockTime(24), Kind::Overnight}, {stockTime(24), stockTime(29.5), Kind::Premarket},
+            {stockTime(36), stockTime(40), Kind::AfterHours}};
+}
+// Nothing trades after the first day's bell: its announced after-hours slots stay empty.
+std::vector<CandleSeriesBuffer::CandleBar> stockBars(qint64 tf) {
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (qint64 t = stockTime(0); t < stockTime(40); t += tf)
+        if (t < stockTime(12) || t >= stockTime(24)) bars.push_back({t, t + tf, 100, 103, 97, 101, 4});
+    return bars;
+}
+} // namespace
+
+TEST(UgrCandleCpu, StockSessionsFollowTheSelectedIntradayStockAndItsOwnPage) {
+    UnifiedGridRenderer renderer;
+    CandleSeriesBuffer buffer;
+    renderer.setCandleBuffer(&buffer);
+    const auto panes = renderer.paneRenderSource();
+    const auto& shown = panes->sessions->published();
+    const auto hours = stockHours();
+    renderer.setActiveSymbol("EQ:AAPL");
+    renderer.view()->setTimeframe(kStock15m);
+    EXPECT_TRUE(shown.sessions.empty());
+    buffer.replaceObserved("EQ:AAPL", kStock15m, stockBars(kStock15m), hours);
+    EXPECT_EQ(shown.sessions, hours);
+    EXPECT_EQ(shown.timeframeMs, kStock15m);
+    renderer.view()->setTimeframe(kStock4h);
+    EXPECT_TRUE(shown.sessions.empty()) << "the 4h page has not arrived";
+    buffer.replaceObserved("EQ:AAPL", kStock4h, stockBars(kStock4h), hours);
+    EXPECT_EQ(shown.sessions, hours);
+    EXPECT_EQ(shown.timeframeMs, kStock4h);
+    buffer.replaceObserved("EQ:AAPL", kStock4h, stockBars(kStock4h));
+    EXPECT_TRUE(shown.sessions.empty()) << "a page without hours withdraws the old ones";
+    buffer.replaceObserved("EQ:AAPL", kStock4h, stockBars(kStock4h), hours);
+    // Hours in a series this chart must not shade: daily and longer candles, crypto, executions.
+    for (const auto& [symbol, tf] : {std::pair{"EQ:AAPL", 24 * kStockHour}, std::pair{"EQ:AAPL", 7 * 24 * kStockHour},
+                                     std::pair{"EQ:AAPL", 30 * 24 * kStockHour}, std::pair{"BTC-USD", kStock4h},
+                                     std::pair{"BTC-USD", kStock15m}, std::pair{"TICK:BTC-USD", kStock15m}}) {
+        SCOPED_TRACE(::testing::Message() << symbol << " " << tf);
+        buffer.replaceObserved(symbol, tf, {{stockTime(0), stockTime(0) + tf, 100, 103, 97, 101, 4}}, hours);
+        renderer.setActiveSymbol(symbol);
+        renderer.view()->setTimeframe(tf);
+        EXPECT_TRUE(shown.sessions.empty());
+        renderer.setActiveSymbol("EQ:AAPL");
+        renderer.view()->setTimeframe(kStock4h);
+        EXPECT_EQ(shown.sessions, hours) << "back to the stock";
+    }
+    renderer.setActiveSymbol("EQ:MSFT");
+    EXPECT_TRUE(shown.sessions.empty()) << "another stock, before its page";
+    renderer.setActiveSymbol("EQ:AAPL");
+    EXPECT_EQ(shown.sessions, hours);
+    renderer.setCandleBuffer(nullptr);
+    EXPECT_TRUE(shown.sessions.empty());
+}
+
+TEST(UgrCandleCpu, StockSessionsShareTheVolumePanesTimeAxisBehindUnchangedBars) {
+    using Kind = StockSession::Kind;
+    constexpr int tf = int(kStock4h);
+    for (const double dpr : {1., 1.5, 2.}) {
+        SCOPED_TRACE(dpr);
+        VolumeCpuScene scene(tf, dpr, 48);
+        VolumePaneGeometry pane;
+        pane.attach(scene.volume);
+        pane.setWidth(scene.volume.width() + 68);
+        pane.setGutterWidth(68);
+        pane.submit();
+        scene.update();
+        auto* const bars = pane.geometry(); // the first node until there are hours
+        ASSERT_EQ(bars->vertexCount(), 18);
+        const auto* first = bars->vertexDataAsColoredPoint2D();
+        const std::vector<QSGGeometry::ColoredPoint2D> before(first, first + 18);
+        const auto draws = pane.draws();
+        auto& state = *scene.provider.paneRenderSource()->sessions;
+        ASSERT_TRUE(state.current().sessions.empty());
+        // The last one runs on under the value gutter. The first starts before the view.
+        state.publish(std::vector<StockSession>{{tf / 2, tf + tf * 3 / 8, Kind::Premarket},
+                                                {2LL * tf, 3LL * tf, Kind::AfterHours},
+                                                {3LL * tf, 5LL * tf, Kind::Overnight}}, tf);
+        scene.window.afterSynchronizing();
+        auto* const shade = pane.geometry();
+        ASSERT_NE(shade, bars) << "the bands sit behind the bars";
+        ASSERT_EQ(static_cast<QSGGeometryNode*>(pane.root->firstChild()->nextSibling())->geometry(), bars);
+        const auto* v = shade->vertexDataAsColoredPoint2D();
+        ASSERT_GE(shade->vertexCount(), 18);
+        const double edges[][2] = {{0, 18}, {48, 96}, {96, 144}}; // device px. 144 is the plot's end.
+        // The default #FF9800, #2664FF and #D500FF at 8%, premultiplied.
+        const std::array<std::array<int, 4>, 3> fills{{{20, 11, 0, 20}, {2, 7, 20, 20}, {16, 0, 20, 20}}};
+        for (int i = 0; i < 3; ++i) {
+            SCOPED_TRACE(i);
+            const auto &topLeft = v[6 * i], &bottomRight = v[6 * i + 5];
+            EXPECT_FLOAT_EQ(topLeft.x, float(edges[i][0] / dpr));
+            EXPECT_FLOAT_EQ(bottomRight.x, float(edges[i][1] / dpr));
+            EXPECT_EQ(topLeft.y, 0);
+            EXPECT_EQ(bottomRight.y, 64);
+            EXPECT_EQ((std::array<int, 4>{topLeft.r, topLeft.g, topLeft.b, topLeft.a}), fills[size_t(i)]);
+        }
+        EXPECT_EQ(v[11].x, v[12].x) << "one shared edge, one coat";
+        EXPECT_EQ(pane.draws(), draws) << "the bars were not rebuilt";
+        EXPECT_EQ(std::memcmp(bars->vertexData(), before.data(), before.size() * sizeof(before[0])), 0);
+        const auto reads = scene.provider.reads;
+        gAllocations = 0; gCountAllocations = true;
+        for (int i = 0; i < 100; ++i) scene.window.afterSynchronizing();
+        gCountAllocations = false;
+        EXPECT_EQ(gAllocations, 0u);
+        EXPECT_EQ(scene.provider.reads, reads) << "render sync never asks the chart object";
+        state.publish({}, 0);
+        scene.window.afterSynchronizing();
+        for (int i = 0; i < shade->vertexCount(); ++i) ASSERT_EQ(v[i].a, 0) << "no stale band";
+        EXPECT_EQ(pane.draws(), draws);
+    }
+}
+
+// The real chart, drawn with the bands off and on. Only announced hours inside the plot and the Volume
+// pane may differ, by exactly one coat, and candles stay on top. Synthetic prices and hours.
+TEST(StockSessionsGpu, ShadeExactlyTheAnnouncedHoursOfPriceAndVolume) {
+    if (const auto why = lab::gpuUnavailableReason(); !why.isEmpty())
+        GTEST_SKIP() << "GPU case skipped: " << why.toStdString();
+    lab::OffscreenQuick scene;
+    QString error;
+    ASSERT_TRUE(scene.create({768, 480}, &error)) << error.toStdString();
+    auto* window = scene.window();
+    // QQuickRenderControl omits the window loop's afterSynchronizing signal.
+    QObject::connect(window, &QQuickWindow::beforeRendering, window,
+                     [window] { window->afterSynchronizing(); }, Qt::DirectConnection);
+    CandleSeriesBuffer buffer;
+    for (const auto tf : {kStock15m, kStock4h}) buffer.replaceObserved("EQ:AAPL", tf, stockBars(tf), stockHours());
+    const QVariantMap source{{"candleBuffer", QVariant::fromValue<QObject*>(&buffer)}};
+    QQmlEngine engine;
+    engine.addImportPath("qrc:/qt/qml");
+    engine.rootContext()->setContextProperty("uiTheme", nullptr); // a black chart background
+    engine.rootContext()->setContextProperty("dataSource", source);
+    QQmlComponent component(&engine, QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    std::unique_ptr<QObject> owner(component.create());
+    auto* root = qobject_cast<QQuickItem*>(owner.get());
+    ASSERT_TRUE(root) << component.errorString().toStdString();
+    root->setSize({768, 480});
+    root->setParentItem(window->contentItem());
+    ASSERT_TRUE(root->setProperty("symbol", "EQ:AAPL"));
+    auto* chart = root->findChild<UnifiedGridRenderer*>();
+    ASSERT_TRUE(chart);
+    chart->layers()->setCandlesOnly(true);
+    chart->setActiveSymbol("EQ:AAPL");
+    heatmap::HeatmapChartSettings look;
+    const auto draw = [&](bool on) {
+        look.showStockSessions = on;
+        chart->candles()->setCandleAppearance(look);
+        chart->candles()->setStockSessions(look);
+        scene.renderFrame(&error); // lets a new pane height and the axis text settle
+        return scene.renderFrame(&error).convertToFormat(QImage::Format_RGB32);
+    };
+    const QRgb candle = QColor(QString::fromStdString(look.candleUpColor)).rgb();
+    const std::array<QRgb, 3> coat{qRgb(20, 11, 0), qRgb(2, 7, 20), qRgb(16, 0, 20)}; // over black
+    const auto check = [&](double dpr) {
+        const auto plain = draw(false), shaded = draw(true);
+        ASSERT_FALSE(plain.isNull() || shaded.isNull()) << error.toStdString();
+        const auto camera = chart->paneRenderSource()->mapping;
+        ASSERT_TRUE(candle_pixels::axisSnap(camera.raster).x);
+        const auto device = [&](const QQuickItem* item) {
+            const auto r = item->mapRectToScene(item->boundingRect());
+            return QRect(QPoint(qRound(r.left() * dpr), qRound(r.top() * dpr)),
+                         QPoint(qRound(r.right() * dpr) - 1, qRound(r.bottom() * dpr) - 1));
+        };
+        const QRect price = device(chart);
+        auto* pane = root->findChild<QQuickItem*>("volumePane");
+        ASSERT_TRUE(pane);
+        const bool separate = look.volumePlacement == "pane";
+        ASSERT_EQ(pane->isVisible(), separate);
+        QRect volume = separate ? device(pane) : QRect();
+        if (separate) volume.setRight(price.right()); // never the value gutter
+        std::vector<int> kindAt(size_t(plain.width()), -1);
+        for (const auto& s : stockHours()) {
+            const auto edge = [&](qint64 t) { return price.left() + qRound(camera.mapping.timeToScreenX(double(t)) * dpr); };
+            ASSERT_LT(edge(s.startMs), edge(s.endMs));
+            for (int x = std::max(price.left(), edge(s.startMs)); x < std::min(price.right() + 1, edge(s.endMs)); ++x)
+                kindAt[size_t(x)] = int(s.kind);
+        }
+        std::array<int, 3> onPrice{}, onVolume{};
+        int candlePixels = 0;
+        for (int y = 0; y < plain.height(); ++y) {
+            const auto* off = reinterpret_cast<const QRgb*>(plain.constScanLine(y));
+            const auto* now = reinterpret_cast<const QRgb*>(shaded.constScanLine(y));
+            for (int x = 0; x < plain.width(); ++x) {
+                const int kind = kindAt[size_t(x)];
+                const bool inPrice = price.contains(x, y), inVolume = volume.contains(x, y);
+                if (kind < 0 || !(inPrice || inVolume)) {
+                    ASSERT_EQ(now[x], off[x]) << "stray shade at " << x << ", " << y;
+                } else if (off[x] == candle) {
+                    ++candlePixels;
+                    ASSERT_EQ(now[x], off[x]) << "a wick or body lost ink at " << x << ", " << y;
+                } else if (off[x] == qRgb(0, 0, 0)) {
+                    ASSERT_EQ(now[x], coat[size_t(kind)]) << "not one coat at " << x << ", " << y;
+                    ++(inPrice ? onPrice : onVolume)[size_t(kind)];
+                }
+            }
+        }
+        EXPECT_GT(candlePixels, 0);
+        for (int kind = 0; kind < 3; ++kind) {
+            EXPECT_GT(onPrice[size_t(kind)], 0) << kind;
+            // Joined bars cover both premarkets. The quiet evening and the night stay bare in the pane.
+            if (separate && kind > 0) EXPECT_GT(onVolume[size_t(kind)], 0) << kind;
+        }
+    };
+    for (const double dpr : {1., 2.}) {
+        ASSERT_TRUE(scene.setDevicePixelRatio(dpr, &error));
+        window->screenChanged(window->screen());
+        for (const auto tf : {kStock15m, kStock4h}) {
+            for (const char* placement : {"overlay", "pane"}) {
+                SCOPED_TRACE(::testing::Message() << "dpr=" << dpr << " tfMs=" << tf << " volume=" << placement);
+                look.volumePlacement = placement;
+                chart->view()->setTimeframe(tf);
+                chart->view()->setViewport(stockTime(-2), stockTime(42), 90, 110);
+                ASSERT_NO_FATAL_FAILURE(check(dpr));
+                chart->view()->setViewport(stockTime(3), stockTime(19), 90, 110); // zoomed and panned: 09:30 mid-plot
+                ASSERT_NO_FATAL_FAILURE(check(dpr));
+            }
+        }
+    }
+    chart->setCandleBuffer(nullptr);
 }

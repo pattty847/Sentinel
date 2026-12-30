@@ -15,6 +15,24 @@
 
 namespace {
 using Bar = CandleSeriesBuffer::CandleBar;
+constexpr qint64 kEndMs = 4102444800000LL; // 2100-01-01
+// Hours only decorate the bars. One malformed, unordered or overlapping row drops them all, never a bar.
+std::vector<StockSession> decodeSessions(const QJsonArray& rows) {
+    static const QStringList kinds{"pre", "post", "overnight"}; // StockSession::Kind
+    constexpr qsizetype most = 4096;
+    if (rows.size() > most) return {};
+    std::vector<StockSession> out;
+    out.reserve(size_t(rows.size()));
+    for (const auto& value : rows) {
+        const auto row = value.toArray();
+        const auto kind = kinds.indexOf(row[2].toString());
+        const auto start = row[0].toInteger(), end = row[1].toInteger();
+        if (row.size() != 3 || kind < 0 || start <= 0 || end <= start || end > kEndMs ||
+            (!out.empty() && start < out.back().endMs)) return {};
+        out.push_back({start, end, StockSession::Kind(kind)});
+    }
+    return out;
+}
 class YahooSubscription final : public EquitySubscription {
 public:
     YahooSubscription(QString ticker, QString interpreter)
@@ -34,7 +52,7 @@ private:
         for (const auto& value : row)
             if (!value.isDouble() || !std::isfinite(value.toDouble())) return false;
         const auto start = row[0].toInteger(), end = row[1].toInteger();
-        if (start <= 0 || end <= start || end > 4102444800000LL) return false;
+        if (start <= 0 || end <= start || end > kEndMs) return false;
         bar = {start, end, row[2].toDouble(), row[3].toDouble(), row[4].toDouble(),
                row[5].toDouble(), row[6].toDouble()};
         return bar.low > 0 && bar.low <= std::min(bar.open, bar.close)
@@ -62,7 +80,7 @@ private:
                 bar.isClosed = bar.timeEndMs <= now;
                 bars.push_back(bar);
             }
-            emit page(id, bars);
+            emit page(id, bars, decodeSessions(message["sessions"].toArray()));
         }
     }
 
@@ -172,9 +190,9 @@ void EquitySelection::select(const QString& key, int64_t ms, CandleSeriesBuffer*
     worker = feed->create(instrument::providerSymbol(key), ms);
     const auto id = generation;
     worker->retune(id, ms);
-    auto apply = [this](quint64 token, const std::vector<Bar>& bars) {
+    auto apply = [this](quint64 token, const std::vector<Bar>& bars, const std::vector<StockSession>& sessions) {
         if (generation != token || !target) return;
-        target->replaceObserved(symbol, interval, bars);
+        target->replaceObserved(symbol, interval, bars, sessions);
         if (!bars.empty() && received) received();
         if (loading) loading(false);
     };
@@ -186,7 +204,7 @@ void EquitySelection::select(const QString& key, int64_t ms, CandleSeriesBuffer*
         showStatus("Candles stopped: an update did not follow the newest candle");
     }, Qt::QueuedConnection);
     connect(worker, &EquitySubscription::snapshot, this, [apply, id](const std::vector<Bar>& bars) {
-        apply(id, bars);
+        apply(id, bars, {});
     }, Qt::QueuedConnection);
     connect(worker, &EquitySubscription::note, this, [this](quint64 token, const QString& text) {
         if (generation == token) showStatus(text);

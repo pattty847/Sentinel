@@ -3,6 +3,7 @@
 #include "chart/layers/CvdLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
 #include "chart/layers/RsiLayer.hpp"
+#include "chart/layers/StockSessionLayer.hpp"
 #include "chart/layers/VolumeBarLayer.hpp"
 #include "chart/layers/CrosshairBadge.hpp"
 #include "chart/layers/PaneTimeGuide.hpp"
@@ -32,6 +33,7 @@ public:
         if (kind == ChartPaneItem::Volume) {
             volume_ = std::make_unique<chart::VolumeBarLayer>(link_->source->volume);
             volumeLabels_ = std::make_unique<chart::PaneFurniture>();
+            sessions_ = std::make_unique<chart::StockSessionLayer>(link_->source->sessions);
             appendChildNode(volume_->createContainer());
             appendChildNode(guide_.createRoot());
             appendChildNode(textRoot_ = text_.createRoot());
@@ -66,6 +68,7 @@ public:
             // presentation key, independently of CVD and the text atlas.
             const auto& drawn = source.mapping.mapping.drawRect;
             frame.context.mapping.drawRect = {drawn.left(), plot.top(), drawn.width(), plot.height()};
+            drawSessions(frame);
             if (volume_->render(frame, link_->axis.get())) ++draws_;
             drawVolumeLabels(frame.context, source.atlas);
         } else if (changed(frame, source)) draw(frame, source);
@@ -89,6 +92,13 @@ private:
         qint64 atlas;
         bool operator==(const VolumeLabelKey&) const = default;
     };
+    // The price plot's stock hours, behind the bars.
+    void drawSessions(const chart::ChartFrame& frame) {
+        sessions_->sync(frame);
+        if (!sessions_->mesh())
+            if (auto* node = sessions_->createContainer()) prependChildNode(node);
+        sessions_->render(frame);
+    }
     void drawVolumeLabels(const FrameContext& frame, const ChartTextAtlas& atlas) {
         const QRectF gutter{frame.itemBounds.right(), bounds_.top(), gutter_, bounds_.height()};
         const VolumeLabelKey next{link_->axis->drawn(), frame.surfaceBounds, gutter, atlas.image().cacheKey()};
@@ -190,6 +200,7 @@ private:
     std::unique_ptr<chart::FlowFooterLayer> footer_;
     std::unique_ptr<chart::VolumeBarLayer> volume_;
     std::unique_ptr<chart::PaneFurniture> volumeLabels_;
+    std::unique_ptr<chart::StockSessionLayer> sessions_;
     VolumeLabelKey volumeKey_{};
     chart::IChartLayer* layer_ = nullptr;
     QSGNode* container_ = nullptr;

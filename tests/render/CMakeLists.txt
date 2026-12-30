@@ -571,6 +571,13 @@ target_link_libraries(test_ChartLayers PRIVATE GTest::gtest_main sentinel_gui_li
 add_test(NAME ChartLayersTests COMMAND test_ChartLayers)
 set_tests_properties(ChartLayersTests PROPERTIES LABELS "render")
 
+add_executable(test_StockSessions test_stock_sessions.cpp)
+set_target_properties(test_StockSessions PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_include_directories(test_StockSessions PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_StockSessions PRIVATE GTest::gtest_main sentinel_gui_lib)
+add_test(NAME StockSessionTests COMMAND test_StockSessions)
+set_tests_properties(StockSessionTests PROPERTIES LABELS "render")
+
 add_executable(test_ChartLookSettings test_chart_look_settings.cpp)
 target_include_directories(test_ChartLookSettings PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_ChartLookSettings PRIVATE GTest::gtest_main sentinel_gui_lib Qt6::Test)

@@ -16,6 +16,7 @@ ChartLookSettings::ChartLookSettings(ChartLayers& layers) : profiles(layers.prof
     profiles.setPocColor(profilePoc());
     layers.profileFeed.setLookSettings(&profiles);
     syncProfileTpo();
+    setStockSessions({}); // the defaults, until the chart's settings arrive
     connect(&profiles, &ProfileLookSettings::changed, this, [this] { update(); });
 }
 void ChartLookSettings::setInitialTone(const ClientConfig& config) {
@@ -132,6 +133,24 @@ void ChartLookSettings::setCrosshair(const heatmap::HeatmapChartSettings& settin
 }
 
 bool ChartLookSettings::crosshair() const { return layers_.crosshair.enabled(); }
+
+void ChartLookSettings::setStockSessions(const heatmap::HeatmapChartSettings& s) {
+    const auto fill = [](const std::string& color, double opacity) {
+        QColor out(QString::fromStdString(color));
+        out.setAlpha(int(std::lround(std::clamp(opacity, 0.0, 1.0) * 255)));
+        return out;
+    };
+    StockSessionStyle style; // transparent: off
+    if (s.showStockSessions)
+        style.fill = {fill(s.stockPremarketColor, s.stockPremarketOpacity),
+                      fill(s.stockAfterHoursColor, s.stockAfterHoursOpacity),
+                      fill(s.stockOvernightColor, s.stockOvernightOpacity)};
+    layers_.stockSessionFeed.setStyle(style); // requests its own frame
+}
+
+const StockSessionStyle& ChartLookSettings::stockSessionStyle() const {
+    return layers_.stockSessionFeed.published().style;
+}
 
 void ChartLookSettings::applyTpoConfig(const ClientTpoConfig& config) {
     tpoConfigTheme_ = tpo::parseTheme(config.theme, tpo::Theme::Rainbow);

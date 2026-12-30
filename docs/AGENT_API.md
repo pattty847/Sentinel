@@ -279,6 +279,9 @@ the current process. The reply reports normalized settings after validation.
 | `bubblePlacement` | `individual`, `auto`, or `slot`; see [Trade bubbles](#trade-bubbles). |
 | `bubblesOverFootprint` | `over` or `dim`. |
 | `paperPositionStyle` | `tag` or `band`. |
+| `showStockSessions` | Boolean shading of announced premarket, after-hours and overnight time on 15m and 4h stock charts. |
+| `stockPremarketColor`, `stockAfterHoursColor`, `stockOvernightColor` | `#RRGGBB`. |
+| `stockPremarketOpacity`, `stockAfterHoursOpacity`, `stockOvernightOpacity` | Numeric 0..1. Zero hides that session. |
 | `timeZoneId` | `local`, `UTC`, or an available IANA ID listed by the schema. |
 | `showLabels`, `labelCurrencySymbol` | Boolean heatmap label controls. |
 | `labelCurrency` | `usd` or `asset`. |

@@ -2,7 +2,7 @@
 import json
 import math
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -19,6 +19,7 @@ MAX_ROWS = 48000  # Same bound as CandleSeriesBuffer::maxObservedBars.
 MAX_BYTES = 8 << 20
 FIRST_DAY = datetime(1970, 1, 1, tzinfo=ET)
 END_SECONDS = 4102444800
+KINDS = ("pre", "regular", "post")  # In trading-day order.
 
 
 def fetch_chart(symbol, grain, period):
@@ -76,6 +77,43 @@ def session_at(periods, stamp):
         if left <= end < right:
             end = right
     return start, end
+
+
+def day_hours(day, segments):
+    """One date's announced hours in order. Empty when any are malformed, overlap or leave that date."""
+    try:
+        midnight = datetime.fromisoformat(day).replace(tzinfo=ET)
+        edge, closing = (int(t.timestamp()) for t in (midnight, midnight + timedelta(days=1)))
+        rank, ordered = 0, sorted(map(tuple, segments))
+        for start, end, kind in ordered:
+            if type(start) is not int or type(end) is not int or not edge <= start < end <= closing:
+                return []
+            if KINDS.index(kind) < rank:
+                return []
+            edge, rank = end, KINDS.index(kind)
+        return ordered
+    except (TypeError, ValueError):
+        return []
+
+
+def sessions(page):
+    """Extended hours as [start ms, end ms, kind]: announced pre and post, whether or not anything traded.
+
+    Overnight runs only from an announced post close to the announced pre open of the very next date.
+    Weekends, holidays and days with unknown hours have no such pair, so they stay unmarked."""
+    spans, closed = [], {}
+    for day, segments in sorted(page["periods"].items()):
+        hours = day_hours(day, segments)
+        if not hours:
+            continue
+        opens, _, first = hours[0]
+        if first == "pre" and closed.get(day, opens) < opens:
+            spans.append((closed[day], opens, "overnight"))
+        spans += [segment for segment in hours if segment[2] != "regular"]
+        _, closes, last = hours[-1]
+        if last == "post":
+            closed[(date.fromisoformat(day) + timedelta(days=1)).isoformat()] = closes
+    return [[start * 1000, end * 1000, kind] for start, end, kind in spans]
 
 
 def day_start(stamp):

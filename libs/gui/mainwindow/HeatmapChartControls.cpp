@@ -106,6 +106,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     renderer->candles()->setPaperPositionStyle(m_model->settings());
     renderer->candles()->setPriceLine(m_model->settings());
     renderer->candles()->setCrosshair(m_model->settings());
+    renderer->candles()->setStockSessions(m_model->settings());
     connect(renderer, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
         disconnect(m_rowsAfterSync);
         if (window) scheduleSync();
@@ -861,6 +862,7 @@ void HeatmapChartControls::onModelChanged(bool explicitManualTick) {
         m_renderer->candles()->setPaperPositionStyle(s);
         m_renderer->candles()->setPriceLine(s);
         m_renderer->candles()->setCrosshair(s);
+        m_renderer->candles()->setStockSessions(s);
     }
     applyLadderSettings();
     applyProfileSettings();

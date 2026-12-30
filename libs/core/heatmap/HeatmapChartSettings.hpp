@@ -35,6 +35,10 @@ struct HeatmapChartSettings {
     std::string bubblePlacement = "individual";
     std::string bubblesOverFootprint = "over";
     std::string paperPositionStyle = "tag";
+    // Announced premarket, after-hours and overnight time behind 15m and 4h stock charts.
+    bool showStockSessions = true;
+    std::string stockPremarketColor = "#FF9800", stockAfterHoursColor = "#2664FF", stockOvernightColor = "#D500FF";
+    double stockPremarketOpacity = 0.08, stockAfterHoursOpacity = 0.08, stockOvernightOpacity = 0.08; // 0 hides that one
     std::string timeZoneId = "local"; // system local, UTC, or an IANA zone id (DisplayTime)
     // Liquidity labels (S7b, owner decision 1/2): on every coloured cell, all or none per
     // frame by the chart text rule below; USD (price x size) or the asset amount

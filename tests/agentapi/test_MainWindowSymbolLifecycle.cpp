@@ -29,6 +29,7 @@
 #include "models/TimeAxisModel.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "render/CandlestickOverlayItem.hpp"
+#include "render/PaneRenderSource.hpp"
 #include "render/AlgoOverlayRenderer.hpp"
 #include "render/PaperTradeOverlayModel.hpp"
 #include "render/PaperTradeOverlayRenderer.hpp"
@@ -1242,6 +1243,80 @@ TEST_F(MainWindowSymbolLifecycle, FifteenMinuteChoiceStaysWithItsTickerAndLeaves
     EXPECT_EQ(renderer->view()->getCurrentTimeframe(), 60000);
 }
 
+// Hours no page may draw. Each one arrives with a good candle.
+constexpr const char* kUnusableHours[] = {
+    R"([[200,300,"pre"],[250,400,"post"]])", R"([[300,400,"post"],[200,300,"pre"]])", R"([[300,200,"pre"]])",
+    R"([[200,300,"lunch"]])", R"([[200,300]])", R"([["200",300,"pre"]])", R"([[200.5,300,"pre"]])", R"([[0,300,"pre"]])",
+    R"([[200,4102444800001,"overnight"]])", R"([null])", R"({"pre":[200,300]})", R"("pre")", "null", "[]"};
+const std::vector<StockSession> kChildHours{{200, 300, StockSession::Kind::Premarket},
+                                            {300, 400, StockSession::Kind::AfterHours},
+                                            {400, 700, StockSession::Kind::Overnight}};
+
+TEST_F(MainWindowSymbolLifecycle, YahooHoursComeWithTheirBarsAndNeverCostOne) {
+    CandleSeriesBuffer buffer;
+    EquitySelection selection(makeEquityFeed(QCoreApplication::applicationFilePath()));
+    selection.showStatus = [](const QString&) {};
+    constexpr qint64 fifteen = 900000, four = 14400000;
+    const auto arrives = [&](qint64 ms, int request) {
+        CandleSeriesBuffer::CandleBar bar;
+        return QTest::qWaitFor([&] { return buffer.newestBar("EQ:HOURS", ms, bar) && bar.volume == request; }, 10000);
+    };
+    selection.select("EQ:HOURS", fifteen, &buffer);
+    ASSERT_TRUE(arrives(fifteen, 1));
+    const auto hours = buffer.sessions("EQ:HOURS", fifteen);
+    EXPECT_EQ(std::vector<StockSession>(hours.begin(), hours.end()), kChildHours);
+    selection.select("EQ:HOURS", four, &buffer);
+    EXPECT_TRUE(buffer.sessions("EQ:HOURS", fifteen).empty()) << "leaving an interval drops its hours at once";
+    int request = 1;
+    for (const auto* unusable : kUnusableHours) {
+        SCOPED_TRACE(unusable);
+        if (++request > 2) selection.retry();
+        ASSERT_TRUE(arrives(four, request));
+        EXPECT_TRUE(buffer.sessions("EQ:HOURS", four).empty());
+    }
+}
+
+TEST_F(MainWindowSymbolLifecycle, StockHoursReachTheChartAndLeaveWithTheSelection) {
+    MainWindowGPU window;
+    MainWindowSymbolLifecyclePeer::fixture(window, makeEquityFeed(QCoreApplication::applicationFilePath()));
+    auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
+    ASSERT_TRUE(renderer);
+    auto* buffer = qobject_cast<CandleSeriesBuffer*>(renderer->candleBuffer());
+    ASSERT_TRUE(buffer);
+    auto* input = window.findChild<ChartDock*>()->header();
+    const auto panes = renderer->paneRenderSource();
+    const auto& shown = panes->sessions->published().sessions;
+    const auto arrives = [&](const QString& symbol, qint64 ms) {
+        CandleSeriesBuffer::CandleBar bar;
+        return QTest::qWaitFor([&] { return buffer->newestBar(symbol, ms, bar); }, 10000);
+    };
+    connected(window);
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+    EXPECT_TRUE(shown.empty());
+    select(window, input, "HOURS");
+    ASSERT_TRUE(arrives("EQ:HOURS", 86400000));
+    EXPECT_TRUE(shown.empty()) << "a daily chart has no sessions";
+    input->selectTimeframe(900000);
+    ASSERT_TRUE(arrives("EQ:HOURS", 900000));
+    EXPECT_EQ(shown, kChildHours);
+    input->selectTimeframe(14400000);
+    EXPECT_TRUE(shown.empty()) << "nothing stale before the new interval's page";
+    ASSERT_TRUE(arrives("EQ:HOURS", 14400000));
+    EXPECT_TRUE(shown.empty()) << "that page has unusable hours";
+    input->selectTimeframe(900000);
+    ASSERT_TRUE(arrives("EQ:HOURS", 900000));
+    EXPECT_EQ(shown, kChildHours);
+    select(window, input, "PIPE"); // another stock, still daily
+    EXPECT_TRUE(shown.empty());
+    select(window, input, "HOURS"); // returns to its own 15m choice
+    ASSERT_TRUE(arrives("EQ:HOURS", 900000));
+    EXPECT_EQ(shown, kChildHours);
+    select(window, input, "BTC-USD");
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+    EXPECT_EQ(input->symbol(), "BTC-USD");
+    EXPECT_TRUE(shown.empty()) << "crypto trades around the clock";
+}
+
 TEST_F(MainWindowSymbolLifecycle, SameSelectionRestartsFinishedWorker) {
     class Worker final : public EquitySubscription {
         void run() override { emit status("stopped"); }
@@ -1298,14 +1373,16 @@ TEST_F(MainWindowSymbolLifecycle, RetuneRejectsStaleHistoryAndReapsWorker) {
         selection.select("EQ:AAPL", 2592000000LL, &buffer);
         ASSERT_EQ(fake->created, 1);
         ASSERT_NE(old, worker->token);
-        emit worker->page(old, {{1000, 2000, 1, 1, 1, 1, 1}});
+        emit worker->page(old, {{1000, 2000, 1, 1, 1, 1, 1}}, {{1000, 1500, StockSession::Kind::Premarket}});
         QCoreApplication::sendPostedEvents(&selection, QEvent::MetaCall);
         CandleSeriesBuffer::CandleBar bar;
         EXPECT_FALSE(buffer.newestBar("EQ:AAPL", 2592000000LL, bar));
-        emit worker->page(worker->token, {{3000, 5000, 1, 1, 1, 1, 1}});
+        EXPECT_TRUE(buffer.sessions("EQ:AAPL", 2592000000LL).empty());
+        emit worker->page(worker->token, {{3000, 5000, 1, 1, 1, 1, 1}}, {{3000, 4000, StockSession::Kind::Premarket}});
         QCoreApplication::sendPostedEvents(&selection, QEvent::MetaCall);
         ASSERT_TRUE(buffer.newestBar("EQ:AAPL", 2592000000LL, bar));
         EXPECT_EQ(bar.timeEndMs, 5000);
+        EXPECT_EQ(buffer.sessions("EQ:AAPL", 2592000000LL).size(), 1u);
     }
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     EXPECT_FALSE(worker);
@@ -2019,6 +2096,21 @@ int main(int argc, char** argv) {
                 std::cout << '[' << start << ',' << start + ms << ",10,12,8,11," << requests << ']';
             }
             std::cout << "]}" << std::endl;
+        }
+        return 0;
+    }
+    if (argc == 4 && QByteArray(argv[1]) == "stocks/equity_feed.py" && QByteArray(argv[2]) == "HOURS") {
+        long long token, ms;
+        int request = 0;
+        size_t unusable = 0;
+        while (std::cin >> token >> ms) {
+            std::cout << R"({"generation":)" << token << R"(,"bars":[[200,)" << (ms + 200)
+                      << R"(,10,12,8,11,)" << ++request << "]]";
+            if (ms == 900000)
+                std::cout << R"(,"sessions":[[200,300,"pre"],[300,400,"post"],[400,700,"overnight"]])";
+            else if (ms == 14400000)
+                std::cout << R"(,"sessions":)" << kUnusableHours[unusable++ % std::size(kUnusableHours)];
+            std::cout << "}" << std::endl;
         }
         return 0;
     }

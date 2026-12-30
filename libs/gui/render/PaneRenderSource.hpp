@@ -1,6 +1,7 @@
 #pragma once
 #include "chart/feeds/CvdState.hpp"
 #include "chart/feeds/RsiState.hpp"
+#include "chart/feeds/StockSessionState.hpp"
 #include "chart/feeds/VolumeState.hpp"
 #include "chart/core/ChartFrame.hpp"
 #include "chart/core/Crosshair.hpp"
@@ -15,6 +16,7 @@ struct PaneRenderSource {
     std::shared_ptr<chart::CvdState> cvd = std::make_shared<chart::CvdState>();
     std::shared_ptr<chart::VolumeState> volume = std::make_shared<chart::VolumeState>();
     std::shared_ptr<chart::RsiState> rsi = std::make_shared<chart::RsiState>();
+    std::shared_ptr<chart::StockSessionState> sessions = std::make_shared<chart::StockSessionState>();
     ChartTextAtlas atlas;
     std::shared_ptr<TimeAxisText> timeText = std::make_shared<TimeAxisText>();
     chart::crosshair::TimeReadout crosshairTime; // the time-axis pane's crosshair badge
