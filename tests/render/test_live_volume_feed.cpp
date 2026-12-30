@@ -634,11 +634,19 @@ TEST_F(LiveVolume, TheArmedWakeFiresOnItsOwn) {
     ASSERT_NO_FATAL_FAILURE(reply(W(-Hour, 0), {F499}));
     ASSERT_NO_FATAL_FAILURE(reply(W(-2 * Hour, -Hour)));
     ASSERT_NO_FATAL_FAILURE(reply(W(-3 * Hour, -2 * Hour)));
+    ASSERT_TRUE(history(History::Ready));
     ASSERT_TRUE(settles()) << diff();
     ASSERT_EQ(groupsAt(0), 2u);
+    // Every reply has been applied and nothing is in flight, so no batch that
+    // is already on its way can carry the new hour.
+    ASSERT_TRUE(idle());
+    QCoreApplication::processEvents();
+    ASSERT_TRUE(idle());
     EXPECT_EQ(LiveExecutionFeedTest::probe(*feed).hourWakeMs, 40);
+    const auto publications = log.size();
     clockTo(3'600'000); // nothing else: the feed's own timer delivers it
     ASSERT_TRUE(settles()) << diff();
+    EXPECT_EQ(log.size(), publications + 1);
     EXPECT_EQ(groupsAt(0), 1u);
     EXPECT_EQ(source->requests.size(), 4u);
 }
