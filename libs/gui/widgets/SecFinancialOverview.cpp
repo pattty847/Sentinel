@@ -3,6 +3,7 @@
 #include "SecUi.hpp"
 #include "TableChrome.hpp"
 #include <QLocale>
+#include <QScrollBar>
 #include <QTableWidget>
 #include <algorithm>
 #include <array>
@@ -189,6 +190,39 @@ private:
     const QDate m_latest;
     QList<QStringList> m_names;
 };
+
+// Fills the space the layout gives a scrolling table, less the part of a row
+// that would be cut at the bottom. That remainder stays empty below the table.
+class WholeRows final : public QWidget {
+public:
+    explicit WholeRows(QTableWidget* table) : m_table(table) {
+        table->setParent(this);
+        setSizePolicy(table->sizePolicy());
+    }
+    QSize sizeHint() const override { return m_table->sizeHint(); }
+    QSize minimumSizeHint() const override { return m_table->minimumSizeHint(); }
+
+protected:
+    void resizeEvent(QResizeEvent*) override { fit(); }
+    // The table has its header and border laid out only once it has been shown.
+    void showEvent(QShowEvent*) override { fit(); }
+
+private:
+    void fit() {
+        const auto* visibleRows = m_table->viewport();
+        if (!m_table->isVisible() || visibleRows->height() == 0) m_table->setGeometry(rect());
+        if (!m_table->isVisible()) return;
+        // The header and border keep their height. A narrowing table can show its
+        // horizontal bar until the columns have been laid out again, so leave that out.
+        const auto* bar = m_table->horizontalScrollBar();
+        const int around = m_table->height() - visibleRows->height() - (bar->isVisible() ? bar->height() : 0);
+        const int room = height() - around, row = m_table->verticalHeader()->defaultSectionSize();
+        const bool scrolls = m_table->verticalHeader()->length() > room;
+        m_table->setGeometry(0, 0, width(), height() - (scrolls && room > row ? room % row : 0));
+    }
+
+    QTableWidget* m_table;
+};
 } // namespace
 
 Overview::Overview(const Report& report)
@@ -245,7 +279,7 @@ Overview::Overview(const Report& report)
                      [](const Line* a, const Line* b) { return rank(*a) < rank(*b); });
     for (const auto* line : highlights) table->add(*line, m_cadence);
     table->setCurrentCell(0, 0);
-    layout->addWidget(table, 1);
+    layout->addWidget(new WholeRows(table), 1);
     auto* legend = new QLabel("USD · EPS USD/share · share counts · * derived");
     legend->setWordWrap(true);
     legend->setStyleSheet(theme::themed("color:@text3; font-size:11px;"));
