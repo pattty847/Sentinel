@@ -78,6 +78,8 @@ add_library(sentinel_core
     marketdata/MarketDataCoreEngine.hpp
     marketdata/EventCandleReducer.cpp
     marketdata/EventCandleReducer.hpp
+    marketdata/ExecutionRunStore.cpp
+    marketdata/ExecutionRunStore.hpp
     marketdata/SequenceContinuity.cpp
     marketdata/SequenceContinuity.hpp
     marketdata/auth/Authenticator.cpp
