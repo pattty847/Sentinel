@@ -55,6 +55,7 @@ public:
             normalized = m_pending.cbegin().value();
         if (normalized.isEmpty()) return {};
         m_requested.remove(normalized);
+        m_confirmed.remove(normalized);
         QVector<Action> actions;
         for (auto it = m_pending.begin(); it != m_pending.end();) {
             if (it.value() == normalized) {

@@ -49,6 +49,9 @@
 #include "mainwindow/QmlSceneController.h"
 #include "mainwindow/LayoutOrchestrator.h"
 #include "mainwindow/MainChartPreferences.hpp"
+#include "mainwindow/LiveTickChart.hpp"
+#include "models/ChartTimeframes.hpp"
+#include "chart/core/ExecutionAxis.hpp"
 #include "mainwindow/DockVisibilityController.hpp"
 #include "mainwindow/MenuBuilder.h"
 #include "mainwindow/ShortcutBinder.h"
@@ -117,30 +120,36 @@ std::function<MarketHealth::ChartFacts()> chartHealthProvider(UnifiedGridRendere
 }
 
 MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::unique_ptr<EquityFeed> replayFeed)
-    : QMainWindow(parent), m_replay(replayFeed != nullptr) {
+    : MainWindowGPU(parent, symbolSwitchTimeoutMs, std::move(replayFeed), {}, {}) {}
+
+MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::unique_ptr<EquityFeed> replayFeed,
+                             std::unique_ptr<IGridDataSource> source, LiveExecutionFeed::Clock clock)
+    : QMainWindow(parent), m_replay(replayFeed != nullptr), m_dataSource(std::move(source)) {
     setupAgentApiFacade();
     const auto& clientConfig = GuiConfigStore::instance().clientConfig();
-    auto remote = std::make_unique<RemoteGridDataSource>(
-        QString::fromStdString(clientConfig.server.host),
-        QString::fromStdString(clientConfig.server.port),
-        QString::fromStdString(clientConfig.server.caFile));
     m_heatmapSettings = std::make_unique<heatmap::HeatmapSettingsModel>(m_heatmapSettingsStore, "main",
                                                                          clientConfig.heatmap, nullptr,
                                                                          AgentHostMode::active());
     m_heatmapControls = new HeatmapChartControls(m_heatmapSettings.get(), this);
-    // Attach BEFORE connect: the adapter learns connection state only from the
-    // signal, and subscribe immediately pushes availability. No chart/controller
-    // is created here.
-    m_heatmapDataService = std::make_unique<heatmap::HeatmapDataService>(
-        [client = remote->streamClient()](QObject *) {
-            return new protocol::SentinelStreamClientTransport(*client);
-        }, m_heatmapSettings->budgets());
-    remote->marketHealth()->observeHeatmapFetcher(m_heatmapDataService->fetcher());
-    // Budgets tab: the process tiers apply to the live service at once.
-    m_heatmapSettings->setBudgetSink([this](const heatmap::HeatmapBudgets &budgets) {
-        return m_heatmapDataService && m_heatmapDataService->setBudgets(budgets);
-    });
-    m_dataSource = std::move(remote);
+    if (!m_dataSource) {
+        auto remote = std::make_unique<RemoteGridDataSource>(
+            QString::fromStdString(clientConfig.server.host),
+            QString::fromStdString(clientConfig.server.port),
+            QString::fromStdString(clientConfig.server.caFile));
+        // Attach BEFORE connect: the adapter learns connection state only from the
+        // signal, and subscribe immediately pushes availability. No chart/controller
+        // is created here.
+        m_heatmapDataService = std::make_unique<heatmap::HeatmapDataService>(
+            [client = remote->streamClient()](QObject *) {
+                return new protocol::SentinelStreamClientTransport(*client);
+            }, m_heatmapSettings->budgets());
+        remote->marketHealth()->observeHeatmapFetcher(m_heatmapDataService->fetcher());
+        // Budgets tab: the process tiers apply to the live service at once.
+        m_heatmapSettings->setBudgetSink([this](const heatmap::HeatmapBudgets &budgets) {
+            return m_heatmapDataService && m_heatmapDataService->setBudgets(budgets);
+        });
+        m_dataSource = std::move(remote);
+    }
     m_equities = std::make_unique<EquitySelection>(m_replay ? std::move(replayFeed) : makeEquityFeed());
     m_equities->loading = [this](bool wait) { if (m_header) m_header->setWaiting(wait); };
     m_equities->received = [this] { m_agentApi->candlesReceived(); };
@@ -148,14 +157,18 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
     ServiceLocator::registerDataSource(m_dataSource.get());
     SymbolSwitchController::Sink symbolSink;
     symbolSink.connected = [this] { return m_connected; };
-    symbolSink.currentSymbol = [this]() -> const QString& { return m_currentSymbol; };
+    symbolSink.currentSymbol = [this]() -> const QString& { return instrument::marketSymbol(m_currentSymbol); };
     symbolSink.setCurrentSymbol = [this](const QString& symbol) { m_currentSymbol = symbol; };
     symbolSink.showMessage = [this](const QString& message) { statusBar()->showMessage(message); };
     symbolSink.clearMessage = [this] { statusBar()->clearMessage(); };
-    symbolSink.inputText = [this](const QString& symbol) { if (m_header) m_header->setSymbolText(instrument::candlesOnly(m_currentSymbol) ? m_currentSymbol : symbol); };
+    symbolSink.inputText = [this](const QString& symbol) {
+        if (m_header) m_header->setSymbolText(instrument::candlesOnly(m_currentSymbol)
+            ? instrument::marketSymbol(m_currentSymbol) : symbol);
+    };
     symbolSink.chartSwitchState = [this](const QString& held, const QString& pending,
                                         const QString& failed, const QString& reason) {
         if (m_watchlistDock) m_watchlistDock->setChartSwitchState(held, pending, failed, reason);
+        syncLiveIntervals();
     };
     // Resolve the current source on every call; tests and adapters may replace it.
     symbolSink.subscribe = [this](const QString& symbol) { if (m_dataSource) m_dataSource->subscribe(symbol); };
@@ -166,12 +179,18 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
         m_agentApi->fail(symbol, code, message);
     };
     symbolSink.activated = [this](const QString& symbol) {
-        if (m_qmlController) m_qmlController->updateSymbolInContext(symbol);
+        if (instrument::liveTicks(m_currentSymbol) && symbol == instrument::btc) {
+            syncLiveIntervals();
+            return;
+        }
         propagateSymbolChange(symbol);
         if (m_header) m_header->setSymbolText(symbol);
         if (m_connected) requestConfiguredHistoryForSymbol(symbol);
     };
-    symbolSink.configuredHistory = [this](const QString& symbol) { requestConfiguredHistoryForSymbol(symbol); };
+    symbolSink.configuredHistory = [this](const QString& symbol) {
+        if (instrument::liveTicks(m_currentSymbol)) syncLiveIntervals();
+        else requestConfiguredHistoryForSymbol(symbol);
+    };
     m_symbolSwitch = std::make_unique<SymbolSwitchController>(std::move(symbolSink), symbolSwitchTimeoutMs);
     setupUI();
     if (m_qquickView) {
@@ -190,6 +209,8 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
     auto* configStore = &GuiConfigStore::instance();
     connect(configStore, &GuiConfigStore::serverConfigUpdated, this, [this](const ServerConfig& config) {
         m_serverConfigReady = true;
+        if (instrument::liveTicks(m_currentSymbol) && m_header)
+            m_header->setAvailableTimeframes(config.chart.servedTimeframesMs);
         if (instrument::candlesOnly(m_currentSymbol)) return;
         if (m_qmlController) {
             if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
@@ -243,6 +264,13 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
     setupConnections();
     if (m_qmlController) {
         if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
+            if (!m_replay && m_header) {
+                m_liveTicks = std::make_unique<LiveTickChart>(renderer->view()->controller(), *m_header, std::move(clock));
+                connect(m_liveTicks.get(), &LiveTickChart::received, this, [this](bool priced) {
+                    if (priced) m_agentApi->candlesReceived();
+                    else m_agentApi->clearCandleReceipt();
+                });
+            }
             connect(renderer->view(), &chart::ChartViewQml::timeframeChanged, this, [this]() {
                 m_agentApi->timeframeChanged();
                 requestCandleHistoryForSymbol(m_currentSymbol);
@@ -264,7 +292,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
     // the client too. A hello/setTimeframe may still precede chunk availability;
     // it must not synchronously construct a GPU layer from availability (S6b).
     if (m_replay) startReplay();
-    else static_cast<RemoteGridDataSource *>(m_dataSource.get())->connectToServer();
+    else if (auto* remote = dynamic_cast<RemoteGridDataSource*>(m_dataSource.get())) remote->connectToServer();
     
     if (!validateComponents()) {
         sLog_Error("Component validation failed, app may not function: qmlController="
@@ -290,6 +318,7 @@ MainWindowGPU::~MainWindowGPU() {
     // Stop timers first, but retain subscription facts: detaching the chart can
     // synchronously emit viewport changes that query history readiness.
     m_symbolSwitch->stopTimers();
+    if (m_liveTicks) m_liveTicks->stop();
     if (auto *remote = dynamic_cast<RemoteGridDataSource *>(m_dataSource.get())) {
         remote->marketHealth()->setChartProvider({});
         remote->marketHealth()->observeHeatmapFetcher(nullptr);
@@ -367,7 +396,9 @@ void MainWindowGPU::setupUI() {
         connect(m_heatmapControls, &HeatmapChartControls::heatmapTickShown, m_orderBookDock, &OrderBookDock::setHeatmapTick);
     }
     if (m_paperTradingDock) {
-        connect(this, &MainWindowGPU::symbolChanged, m_paperTradingDock, &PaperTradingDock::setSymbol, Qt::QueuedConnection);
+        connect(this, &MainWindowGPU::symbolChanged, m_paperTradingDock, [this](const QString& symbol) {
+            if (symbol == instrument::marketSymbol(m_currentSymbol)) m_paperTradingDock->setSymbol(symbol);
+        }, Qt::QueuedConnection);
     }
     if (m_header) {
         connect(m_header, &HeaderStripModel::primaryFieldRequested, this, [this](int field) {
@@ -440,9 +471,7 @@ void MainWindowGPU::setupUI() {
         hooks.resetLayout = [this]() { onResetLayout(); };
         hooks.fontSettings = [this]() { onOpenFontSettings(); };
         m_heatmapControls->setMenuHooks(std::move(hooks));
-        connect(m_header, &HeaderStripModel::timeframeSelected, this, [this](qlonglong ms) {
-            selectTimeframe(ms);
-        });
+        connect(m_header, &HeaderStripModel::intervalSelected, this, &MainWindowGPU::selectInterval);
     }
     
     setUpdatesEnabled(true);
@@ -548,8 +577,7 @@ void MainWindowGPU::setupConnections() {
                         cmd.hasStopLoss = hasStopLoss;
                         cmd.stopLossPrice = stopLossPrice;
                         m_dataSource->sendTradeCommand(cmd);
-                    },
-                    Qt::QueuedConnection);
+                    }); // validate the selection at the GUI intent, before a later switch
         }
     }
 }
@@ -602,7 +630,7 @@ void MainWindowGPU::onSubscribe() {
     const QString symbol = m_header ? m_header->symbol().trimmed().toUpper() : QString();
     const QString key = ResearchProcess::isEquityTicker(symbol) ? "EQ:" + symbol : symbol;
     if (!subscribeSymbol(key)) {
-        m_header->setSymbolText(m_currentSymbol);
+        m_header->setSymbolText(instrument::marketSymbol(m_currentSymbol));
         if (m_replay) return; // the status bar says what a replay serves
         if (m_symbolSwitch->failureSymbol() == key && !m_symbolSwitch->failureReason().isEmpty()) return;
         sLog_App("ui: subscribe rejected, invalid symbol=" << symbol);
@@ -626,7 +654,49 @@ void MainWindowGPU::syncWatchlistChartState() {
     m_symbolSwitch->syncWatchlistChartState();
 }
 
+bool MainWindowGPU::liveTicksAllowed() const {
+    return m_liveTicks && m_symbolSwitch->confirmedMain(instrument::btc) &&
+           AgentHostMode::symbolAllowed(instrument::btc);
+}
+
+void MainWindowGPU::syncLiveIntervals() {
+    if (!m_header || !m_liveTicks || m_switchingChart) return;
+    const bool held = liveTicksAllowed();
+    const bool active = instrument::liveTicks(m_currentSymbol);
+    m_header->setLiveIntervals(held, active ? m_liveTicks->ticks() : 0);
+    if (active && m_connected && !m_symbolSwitch->subscribed()) m_liveTicks->revoke();
+    if (held && active) {
+        auto* renderer = m_qmlController->getUnifiedGridRenderer();
+        if (renderer) m_liveTicks->reconfirm(m_dataSource.get(), qobject_cast<CandleSeriesBuffer*>(renderer->candleBuffer()));
+    }
+}
+
+void MainWindowGPU::selectInterval(ChartInterval interval) {
+    using Kind = ChartInterval::Kind;
+    if (interval.kind == Kind::LiveTicks) {
+        if (!liveTicksAllowed() || !ChartInterval::liveSize(interval.value)) return;
+        auto* renderer = m_qmlController->getUnifiedGridRenderer();
+        if (!renderer) return;
+        auto* buffer = qobject_cast<CandleSeriesBuffer*>(renderer->candleBuffer());
+        if (!m_liveTicks->select(m_dataSource.get(), buffer, int(interval.value))) return;
+        if (!instrument::liveTicks(m_currentSymbol)) propagateSymbolChange(instrument::liveBtc);
+        syncLiveIntervals();
+    } else if (interval.kind == Kind::Replay) {
+        constexpr auto allowed = chart::ExecutionAxis::kCandleSizes;
+        if (m_replay && std::count(allowed.begin(), allowed.end(), interval.value))
+            selectTimeframe(chart::ExecutionAxis::interval(interval.value));
+    } else if (!m_replay) {
+        if (instrument::liveTicks(m_currentSymbol)) {
+            if (!std::count(std::begin(chartheader::kTimeframesMs), std::end(chartheader::kTimeframesMs), interval.value) ||
+                !m_header->timeframeAvailable(interval.value)) return;
+            propagateSymbolChange(instrument::btc);
+        }
+        selectTimeframe(interval.value);
+    }
+}
+
 void MainWindowGPU::selectTimeframe(qint64 ms) {
+    if (instrument::liveTicks(m_currentSymbol)) return;
     auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
     if (!renderer) return;
     sLog_App("ui: timeframe selected tfMs=" << ms << " symbol=" << m_currentSymbol);
@@ -647,8 +717,20 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
     }
     const bool wasEquity = instrument::candlesOnly(m_currentSymbol);
     const bool equity = instrument::candlesOnly(symbol);
+    const bool ticks = instrument::liveTicks(symbol);
+    const bool leavingTicks = instrument::liveTicks(m_currentSymbol) && !ticks;
     m_switchingChart = true;
+    if (leavingTicks) {
+        m_liveTicks->stop();
+        m_header->setLiveIntervals(false, 0);
+    }
+    if (ticks) {
+        m_dataSource->setCandleHistoryViewport({}, 0, 0, 0);
+        m_dataSource->subscribeFlowLive({}, 0);
+        m_equities->select({}, 0, nullptr);
+    }
     m_currentSymbol = symbol;
+    if (m_qmlController) m_qmlController->updateSymbolInContext(symbol);
     if (!equity && m_header) m_header->setEquityStatus({});
     m_dockVisibility->maskBook(equity);
     if (m_paperTradingDock) m_paperTradingDock->setEnabled(!equity);
@@ -659,7 +741,12 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
             if (equity || wasEquity) {
                 auto& view = renderer->view()->controller();
                 const auto& config = GuiConfigStore::instance().serverConfig();
-                if (equity) {
+                if (ticks) {
+                    m_equities->pairInterval = view.session().timeframeMs;
+                    m_liveTicks->enter();
+                    m_header->setSymbolText(instrument::btc);
+                } else if (equity) {
+                    if (leavingTicks) view.livePlacement().leaveLiveTicks();
                     if (!wasEquity) m_equities->pairInterval = view.session().timeframeMs;
                     const auto allowed = m_equities->feed->intervals();
                     const bool daily = std::count(allowed.begin(), allowed.end(), 86400000) > 0;
@@ -669,9 +756,10 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
                 } else {
                     view.setTimeframe(m_equities->pairInterval);
                     if (m_serverConfigReady) renderer->applyServerConfig(config);
+                    if (leavingTicks) view.livePlacement().leaveLiveTicks();
                     view.livePlacement().placeAtClock(); // at the pair's final timeframe
                 }
-                if (m_header) {
+                if (m_header && !ticks) {
                     if (instrument::executionAxis(symbol)) m_header->setSymbolText(symbol); // names the intervals
                     m_header->setAvailableTimeframes(equity ? m_equities->feed->intervals() : config.chart.servedTimeframesMs, equity);
                     m_header->setTimeframeMs(view.session().timeframeMs);
@@ -680,8 +768,12 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
         }
     }
     m_switchingChart = false;
+    syncLiveIntervals();
     requestCandleHistoryForSymbol(symbol);
-    emit symbolChanged(symbol);
+    emit symbolChanged(instrument::marketSymbol(symbol));
+    if (ticks || leavingTicks)
+        if (auto* remote = dynamic_cast<RemoteGridDataSource*>(m_dataSource.get()))
+            remote->marketHealth()->refreshChartState();
 }
 
 bool MainWindowGPU::canRequestConfiguredHistoryForSymbol(const QString& symbol) const {
@@ -698,7 +790,7 @@ void MainWindowGPU::requestConfiguredHistoryForSymbol(const QString& symbol) {
 
 void MainWindowGPU::requestCandleHistoryForSymbol(const QString& symbol) {
     auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
-    if (m_switchingChart || !renderer || !m_dataSource) return;
+    if (m_switchingChart || !renderer || !m_dataSource || instrument::liveTicks(symbol)) return;
     const int64_t tfMs = renderer->view()->getCurrentTimeframe();
     if (instrument::candlesOnly(symbol)) {
         m_dataSource->setCandleHistoryViewport({}, tfMs, 0, 0);

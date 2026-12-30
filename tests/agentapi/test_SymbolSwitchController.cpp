@@ -469,3 +469,38 @@ TEST_F(SymbolSwitchControllerTest, EquityReleasesBookAndDoesNotReconnectIt) {
     controller->subscriptionAcknowledged("ETH-USD");
     EXPECT_EQ(current, "ETH-USD");
 }
+
+TEST_F(SymbolSwitchControllerTest, DelayedAckCannotConfirmADisconnectedOrRefusedLease) {
+    holdInitialSymbol();
+    connection(false);
+    controller->subscriptionAcknowledged("BTC-USD");
+    EXPECT_FALSE(controller->subscribed());
+    connection(true);
+    controller->subscriptionRefused("BTC-USD", 8, "Reacquisition refused");
+    controller->subscriptionAcknowledged("BTC-USD");
+    EXPECT_FALSE(controller->subscribed());
+    EXPECT_FALSE(events.contains("history:BTC-USD"));
+    ASSERT_TRUE(SymbolSwitchControllerPeer::retryTimer(*controller).isActive());
+    SymbolSwitchControllerPeer::fireRetry(*controller);
+    controller->subscriptionAcknowledged("BTC-USD");
+    EXPECT_TRUE(controller->subscribed());
+    EXPECT_EQ(events.count("history:BTC-USD"), 1);
+}
+
+TEST_F(SymbolSwitchControllerTest, RefusalOfTheActiveProductNeedsAFreshAcknowledgement) {
+    holdInitialSymbol();
+    ASSERT_TRUE(controller->confirmedMain("BTC-USD"));
+    controller->subscriptionRefused(" btc-usd ", 8, "Active lease lost");
+    EXPECT_FALSE(controller->subscribed());
+    EXPECT_FALSE(controller->confirmedMain("BTC-USD"));
+    controller->subscriptionAcknowledged("BTC-USD");
+    EXPECT_FALSE(controller->subscribed());
+    ASSERT_TRUE(SymbolSwitchControllerPeer::retryTimer(*controller).isActive());
+    events.clear();
+    SymbolSwitchControllerPeer::fireRetry(*controller);
+    EXPECT_EQ(events.count("subscribe:BTC-USD"), 1);
+    EXPECT_FALSE(controller->confirmedMain("BTC-USD"));
+    controller->subscriptionAcknowledged("BTC-USD");
+    EXPECT_TRUE(controller->confirmedMain("BTC-USD"));
+    EXPECT_EQ(events.count("history:BTC-USD"), 1);
+}

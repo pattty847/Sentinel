@@ -4,7 +4,291 @@ Sentinel — CandleSeriesBuffer
 #include "CandleSeriesBuffer.hpp"
 #include "SentinelLogging.hpp"
 
+#include "../chart/core/LiveTickPolicy.hpp"
 #include <algorithm>
+#include <limits>
+#include <map>
+#include <set>
+
+namespace {
+using TickState = sentinel::marketdata::TickCoverage;
+using Issue = CandleSeriesBuffer::TickIssue;
+using Range = CandleSeriesBuffer::IdRange;
+constexpr auto maxId = chart::live_ticks::lastId;
+constexpr auto unit = instrument::unitsPerTradeId;
+
+struct Dirty {
+    qint64 start = std::numeric_limits<qint64>::max(), end = 0;
+    void include(uint64_t first, uint64_t last, int64_t step) {
+        start = std::min(start, qint64(first * step));
+        end = std::max(end, qint64((last + 1) * step));
+    }
+};
+
+Issue issueFor(TickState state) {
+    switch (state) {
+    case TickState::Complete:
+    case TickState::Forming: return Issue::None;
+    case TickState::Conflict: return Issue::Conflict;
+    case TickState::Incomplete: return Issue::Partial;
+    case TickState::Loading: return Issue::Loading;
+    case TickState::Unavailable: return Issue::Unavailable;
+    }
+    return Issue::Unknown;
+}
+} // namespace
+
+struct CandleSeriesBuffer::TickSeries {
+    uint64_t ticks;
+    int64_t step;
+    TickWindow window;
+    std::map<uint64_t, CandleBar> prices;
+    std::set<uint64_t> conflicts; // slots with only quarantined IDs
+    std::vector<IdRange> evictions;
+    // Problem slots and the first missing key after each run. Visible checks
+    // never have to scan the retained history or enumerate a gap.
+    std::set<uint64_t> breaks;
+
+    explicit TickSeries(int n) : ticks(n), step(n * unit) {}
+    void includeExtent(Dirty& dirty) const {
+        if (window.extent) dirty.include(window.extent->first / ticks, window.extent->last / ticks, step);
+        for (const auto r : evictions) dirty.include(r.first / ticks, r.last / ticks, step);
+    }
+
+    bool valid(const Slot& slot) const {
+        if (slot.expected != ticks || slot.key > maxId / ticks || slot.observed > ticks ||
+            slot.conflicts > ticks - slot.observed || bool(slot.prices) != (slot.observed != 0) ||
+            slot.complete() != (slot.observed == ticks) ||
+            (slot.conflicts != 0) != (slot.coverage == TickState::Conflict)) return false;
+        if (!slot.prices) return slot.conflicts && !slot.firstPresent && !slot.lastPresent && !slot.volume;
+        const auto& p = *slot.prices;
+        return p.firstId <= p.lastId && p.firstId / ticks == slot.key && p.lastId / ticks == slot.key &&
+               slot.observed <= p.lastId - p.firstId + 1 && slot.firstPresent == (p.firstId % ticks == 0) &&
+               slot.lastPresent == (p.lastId % ticks == ticks - 1) && slot.coverage != TickState::Unavailable &&
+               p.firstMs > 0 && p.low > 0 && p.low <= std::min(p.open, p.close) &&
+               p.high >= std::max(p.open, p.close) && slot.volume > 0;
+    }
+
+    // Validate the final cardinality before mutating any published state.
+    // The feed sends sorted, coalesced inclusive removals, then sorted upserts.
+    bool accepts(std::span<const Slot> changes, std::span<const Range> removed) const {
+        if (changes.size() > maxObservedBars) return false;
+        size_t count = prices.size() + conflicts.size();
+        std::optional<uint64_t> prior;
+        for (auto range : removed) {
+            const auto lo = range.first / ticks, hi = range.last / ticks;
+            if (range.first > range.last || range.last > maxId || (prior && lo <= *prior)) return false;
+            prior = hi;
+            count -= std::distance(prices.lower_bound(lo), prices.upper_bound(hi));
+            count -= std::distance(conflicts.lower_bound(lo), conflicts.upper_bound(hi));
+        }
+        prior.reset();
+        auto erase = removed.begin();
+        for (const auto& slot : changes) {
+            if (!valid(slot) || (prior && slot.key <= *prior)) return false;
+            prior = slot.key;
+            while (erase != removed.end() && erase->last / ticks < slot.key) ++erase;
+            const bool erased = erase != removed.end() && erase->first / ticks <= slot.key;
+            if (erased || (!prices.contains(slot.key) && !conflicts.contains(slot.key))) ++count;
+        }
+        return count <= maxObservedBars;
+    }
+
+    void mark(uint64_t key) {
+        const auto found = prices.find(key);
+        const bool interrupted = found != prices.end() ? issueFor(found->second.ticks.state) != Issue::None
+            : conflicts.contains(key) || (key && prices.contains(key - 1));
+        if (interrupted) breaks.insert(key);
+        else breaks.erase(key);
+    }
+
+    void evict(std::span<const Range> removed, Dirty& dirty) {
+        if (removed.empty()) return;
+        for (auto r : removed) {
+            const auto lo = r.first / ticks, hi = r.last / ticks;
+            dirty.include(lo, hi, step);
+            prices.erase(prices.lower_bound(lo), prices.upper_bound(hi));
+            conflicts.erase(conflicts.lower_bound(lo), conflicts.upper_bound(hi));
+            breaks.erase(breaks.lower_bound(lo), breaks.upper_bound(hi));
+            mark(lo);
+            mark(hi + 1);
+        }
+        evictions.insert(evictions.end(), removed.begin(), removed.end());
+        std::sort(evictions.begin(), evictions.end(), [](auto a, auto b) { return a.first < b.first; });
+        size_t n = 0;
+        for (const auto r : evictions) {
+            if (n && r.first <= evictions[n - 1].last + 1)
+                evictions[n - 1].last = std::max(evictions[n - 1].last, r.last);
+            else evictions[n++] = r;
+        }
+        evictions.resize(n);
+        constexpr auto limit = sentinel::marketdata::ExecutionRunStore::MaxRecords / 1000;
+        if (n > limit) {
+            dirty.include(evictions.front().first / ticks, evictions[n - limit - 1].last / ticks, step);
+            evictions.erase(evictions.begin(), evictions.end() - limit);
+        }
+    }
+
+    void replace(const Slot& slot, Dirty& dirty) {
+        const auto key = slot.key;
+        dirty.include(key, key, step);
+        if (const auto& p = slot.prices) {
+            conflicts.erase(key);
+            CandleBar bar;
+            bar.timeStartMs = qint64(key * step);
+            bar.timeEndMs = bar.timeStartMs + step;
+            bar.exchangeMs = p->firstMs;
+            bar.open = double(p->open) / 100;
+            bar.high = double(p->high) / 100;
+            bar.low = double(p->low) / 100;
+            bar.close = double(p->close) / 100;
+            bar.volume = double(slot.volume) / 100'000'000;
+            bar.isClosed = slot.complete();
+            bar.ticks = {uint16_t(slot.observed), uint16_t(ticks), uint16_t(slot.conflicts),
+                         uint16_t(p->firstId % ticks), slot.coverage, slot.firstPresent, slot.lastPresent};
+            prices.insert_or_assign(key, bar);
+        } else {
+            prices.erase(key);
+            conflicts.insert(key);
+        }
+        mark(key);
+        mark(key + 1);
+    }
+
+    Issue issue(uint64_t key) const {
+        if (const auto it = prices.find(key); it != prices.end()) return issueFor(it->second.ticks.state);
+        if (conflicts.contains(key)) return Issue::Conflict;
+        const uint64_t id = key * ticks;
+        if ((window.loadingBefore && id + ticks - 1 < *window.loadingBefore) ||
+            (window.loadingAfter && id > *window.loadingAfter)) return Issue::Loading;
+        if (window.unknownBefore && id < *window.unknownBefore) return Issue::Unknown;
+        for (const auto r : evictions)
+            if (key >= r.first / ticks && key <= r.last / ticks) return Issue::Unavailable;
+        if (!window.extent || key < window.extent->first / ticks) return Issue::Unknown;
+        return key > window.extent->last / ticks ? Issue::Future : Issue::Missing;
+    }
+
+    Issue visible(uint64_t first, uint64_t last) const {
+        if (!window.extent) return Issue::Unknown;
+        const auto begin = std::max(first, window.extent->first / ticks);
+        const auto end = std::min(last, window.extent->last / ticks);
+        if (begin <= end) {
+            if (const auto left = issue(begin); left != Issue::None && left != Issue::Unknown) return left;
+            // A long untracked gap can cross the retained-history boundary.
+            // Its left edge is unknown, but a later part may be provably missing.
+            if (window.unknownBefore) {
+                const auto edge = (*window.unknownBefore + ticks - 1) / ticks;
+                if (begin < edge && edge <= end)
+                    if (const auto problem = issue(edge); problem != Issue::None) return problem;
+            }
+            for (auto it = breaks.lower_bound(begin); it != breaks.end() && *it <= end; ++it)
+                if (const auto problem = issue(*it); problem != Issue::Unknown) return problem;
+        }
+        // Unobserved past and right-side follow padding are not holes.
+        if (first < begin) {
+            for (const auto r : evictions)
+                if (r.first / ticks < begin && r.first / ticks <= last && r.last / ticks >= first)
+                    return issue(std::max(first, r.first / ticks));
+        }
+        return Issue::None;
+    }
+
+    void slice(qint64 start, qint64 end, size_t limit, std::vector<CandleBar>& out,
+               bool& more, qint64& next) const {
+        auto it = prices.lower_bound(start > 0 ? uint64_t((start - 1) / step) + 1 : 0);
+        for (; it != prices.end() && it->second.timeStartMs < end; ++it) {
+            if (out.size() == limit) {
+                more = true;
+                next = it->second.timeStartMs;
+                break;
+            }
+            out.push_back(it->second);
+        }
+    }
+};
+
+CandleSeriesBuffer::~CandleSeriesBuffer() = default;
+
+qlonglong CandleSeriesBuffer::pricedTickStep() const {
+    return m_ticks && !m_ticks->prices.empty() ? m_ticks->step : 0;
+}
+
+bool CandleSeriesBuffer::updateObservedTicks(int ticks, TickWindow window, std::span<const Slot> changed,
+                                             std::span<const IdRange> evicted, bool reset) {
+    if (!ChartInterval::liveSize(ticks) || (window.extent && (window.extent->first > window.extent->last ||
+        window.extent->last > maxId))) return false;
+    if (window.unknownBefore > maxId + 1 || window.loadingBefore > maxId || window.loadingAfter > maxId ||
+        (window.loadingBefore && window.loadingAfter && window.loadingBefore > window.loadingAfter)) return false;
+    if (!reset && (!m_ticks || m_ticks->ticks != uint64_t(ticks) ||
+                   (!window.extent && m_ticks->window.extent))) return false;
+    if (!changed.empty() && (!window.extent || changed.front().key < window.extent->first / ticks ||
+                             changed.back().key > window.extent->last / ticks)) return false;
+    const auto before = pricedTickStep();
+    auto replacement = reset ? std::make_unique<TickSeries>(ticks) : nullptr;
+    auto& series = reset ? *replacement : *m_ticks;
+    if (!series.accepts(changed, evicted)) return false;
+    Dirty dirty;
+    if (reset && m_ticks) m_ticks->includeExtent(dirty);
+    if (series.window.loadingBefore != window.loadingBefore || series.window.loadingAfter != window.loadingAfter ||
+        series.window.unknownBefore != window.unknownBefore) series.includeExtent(dirty);
+    series.window = std::move(window);
+    series.evict(evicted, dirty);
+    for (const auto& slot : changed) series.replace(slot, dirty);
+    if (reset) m_ticks = std::move(replacement);
+    if (!dirty.end) series.includeExtent(dirty);
+    // Even an all-empty status change refreshes the readout under a stationary pointer.
+    emit candlesDirty(instrument::liveBtc, series.step, dirty.end ? dirty.start : 0, dirty.end);
+    if (pricedTickStep() != before) emit pricedTickStepChanged();
+    return true;
+}
+
+void CandleSeriesBuffer::clearObservedTicks() {
+    if (!m_ticks) return;
+    Dirty dirty;
+    m_ticks->includeExtent(dirty);
+    const auto step = m_ticks->step;
+    const auto before = pricedTickStep();
+    m_ticks.reset();
+    emit candlesDirty(instrument::liveBtc, step, dirty.end ? dirty.start : 0, dirty.end);
+    if (before) emit pricedTickStepChanged();
+}
+
+const CandleSeriesBuffer::TickWindow* CandleSeriesBuffer::tickWindow(int64_t step) const {
+    return m_ticks && step == m_ticks->step ? &m_ticks->window : nullptr;
+}
+
+CandleSeriesBuffer::TickIssue CandleSeriesBuffer::tickIssue(int64_t step, int64_t position) const {
+    if (position < 0 || !tickWindow(step)) return TickIssue::Unknown;
+    return m_ticks->issue(uint64_t(position / step));
+}
+
+CandleSeriesBuffer::TickIssue CandleSeriesBuffer::visibleTickIssue(int64_t step, int64_t start, int64_t end) const {
+    if (!tickWindow(step) || end <= start || end <= 0) return TickIssue::None;
+    return m_ticks->visible(uint64_t(std::max<int64_t>(0, start) / step), uint64_t((end - 1) / step));
+}
+
+std::optional<uint64_t> CandleSeriesBuffer::nearestObservedId(int64_t step, IdRange visible) const {
+    if (!tickWindow(step) || visible.last < visible.first) return {};
+    const auto mid = visible.first + (visible.last - visible.first) / 2;
+    const auto& prices = m_ticks->prices;
+    const auto after = prices.lower_bound(mid / m_ticks->ticks);
+    std::optional<uint64_t> best;
+    uint64_t distance = UINT64_MAX;
+    const auto consider = [&](auto it) {
+        const auto id = it->first * m_ticks->ticks + it->second.ticks.firstOffset;
+        const auto d = id > mid ? id - mid : mid - id;
+        if (id >= visible.first && id <= visible.last && d < distance) {
+            best = id;
+            distance = d;
+        }
+    };
+    if (after != prices.begin()) consider(std::prev(after));
+    if (after != prices.end()) {
+        consider(after);
+        if (std::next(after) != prices.end()) consider(std::next(after));
+    }
+    return best;
+}
 
 CandleSeriesBuffer::CandleSeriesBuffer(QObject* parent)
     : QObject(parent) {
@@ -57,7 +341,7 @@ void CandleSeriesBuffer::applyUpdate(const QString& symbol,
                                      const CandleBar& bar,
                                      int64_t seq,
                                      bool isClosed) {
-    if (symbol.isEmpty() || timeframeMs <= 0) {
+    if (symbol.isEmpty() || timeframeMs <= 0 || instrument::liveTicks(symbol)) {
         return;
     }
 
@@ -166,7 +450,7 @@ void CandleSeriesBuffer::applyHistory(const QString& symbol,
                                       const std::vector<CandleBar>& history,
                                       qint64 coverStartMs,
                                       qint64 coverEndMs) {
-    if (symbol.isEmpty() || timeframeMs <= 0) {
+    if (symbol.isEmpty() || timeframeMs <= 0 || instrument::liveTicks(symbol)) {
         return;
     }
     if (history.empty()) {
@@ -253,7 +537,7 @@ void CandleSeriesBuffer::announceSeries(const SeriesKey& key) {
 }
 
 bool CandleSeriesBuffer::extendObserved(const QString& symbol, int64_t ms, const std::vector<CandleBar>& bars) {
-    if (symbol.isEmpty() || ms <= 0 || bars.empty()) return false;
+    if (symbol.isEmpty() || ms <= 0 || bars.empty() || instrument::liveTicks(symbol)) return false;
     auto& series = m_series[SeriesKey{symbol, ms}];
     // Only a linear snapshot grows: a live ring keeps its fixed capacity.
     if (series.head != 0 || series.count != series.ring.size()) return false;
@@ -285,7 +569,7 @@ void CandleSeriesBuffer::endLiveCoverage() {
 }
 
 void CandleSeriesBuffer::openLiveCoverage(const QString& symbol, int64_t timeframeMs, qint64 liveFromMs) {
-    if (symbol.isEmpty() || timeframeMs <= 0) return;
+    if (symbol.isEmpty() || timeframeMs <= 0 || instrument::liveTicks(symbol)) return;
     seriesFor(symbol, timeframeMs).coverage.openLive(liveFromMs);
     emit candlesDirty(symbol, timeframeMs, liveFromMs, liveFromMs + timeframeMs);
 }
@@ -307,11 +591,18 @@ void CandleSeriesBuffer::resetOwnership(Series& series) {
 }
 
 qint64 CandleSeriesBuffer::oldestTimeMs(const QString& symbol, int64_t timeframeMs) const {
+    if (instrument::liveTicks(symbol))
+        return tickWindow(timeframeMs) && !m_ticks->prices.empty() ? m_ticks->prices.begin()->second.timeStartMs : 0;
     const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
     return it == m_series.end() || it->second.count == 0 ? 0 : getAt(it->second, 0).timeStartMs;
 }
 
 bool CandleSeriesBuffer::newestBar(const QString& symbol, int64_t timeframeMs, CandleBar& out) const {
+    if (instrument::liveTicks(symbol)) {
+        if (!tickWindow(timeframeMs) || m_ticks->prices.empty()) return false;
+        out = m_ticks->prices.rbegin()->second;
+        return true;
+    }
     const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
     if (it == m_series.end() || it->second.count == 0) return false;
     out = getAt(it->second, it->second.count - 1);
@@ -333,6 +624,14 @@ bool CandleSeriesBuffer::getVisibleSlice(const QString& symbol,
         return false;
     }
 
+    if (instrument::liveTicks(symbol)) {
+        if (!tickWindow(timeframeMs)) return false;
+        bool more = false;
+        qint64 next = 0;
+        m_ticks->slice(timeStartMs, timeEndMs == INT64_MAX ? timeEndMs : timeEndMs + 1,
+                       maxObservedBars, out, more, next);
+        return !out.empty();
+    }
     SeriesKey key{symbol, timeframeMs};
     auto it = m_series.find(key);
     if (it == m_series.end()) {
@@ -366,6 +665,11 @@ bool CandleSeriesBuffer::getBoundedSlice(const QString& symbol, int64_t timefram
     hasMore = false;
     nextStartMs = 0;
     if (symbol.isEmpty() || timeframeMs <= 0 || startMs >= endMs || limit == 0) return false;
+    if (instrument::liveTicks(symbol)) {
+        if (!tickWindow(timeframeMs)) return false;
+        m_ticks->slice(startMs, endMs, limit, out, hasMore, nextStartMs);
+        return true;
+    }
     const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
     if (it == m_series.end()) return false;
     const Series& series = it->second;

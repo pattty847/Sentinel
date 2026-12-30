@@ -78,6 +78,13 @@ public:
     virtual int64_t oldestTimeMs(const QString& symbol, int64_t tfMs) const = 0;
     // The series' newest bar (the one drawn as forming); false when the series is empty.
     virtual bool newestBar(const QString&, int64_t, CandleBar&) const { return false; }
+    virtual CandleSeriesBuffer::TickIssue tickIssue(int64_t, int64_t) const {
+        return CandleSeriesBuffer::TickIssue::Unknown;
+    }
+    virtual std::optional<uint64_t> nearestObservedId(int64_t, CandleSeriesBuffer::IdRange) const {
+        return std::nullopt;
+    }
+    virtual const CandleSeriesBuffer::TickWindow* tickWindow(int64_t) const { return nullptr; }
     // A finite page (including empty pages) proves a quiet interval. A live
     // run is open-ended and cannot, by itself, prove the future was quiet.
     enum class Coverage { Unknown, History, Live };

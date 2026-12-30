@@ -4,6 +4,7 @@
 // Restore primary mode before its independent switches: the saved switches win
 // even when the selected primary layer was turned off before closing.
 #include "ChartModeController.h"
+#include "models/ChartInstrument.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/shell/LayerVisibility.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
@@ -11,7 +12,7 @@
 
 namespace mainchart {
 inline bool selectTimeframe(heatmap::HeatmapSettingsStore &store, chart::ChartViewController &view, int ms) {
-    if (!store.saveTimeframe("main", ms)) return false;
+    if (instrument::liveTicks(view.session().symbol) || !store.saveTimeframe("main", ms)) return false;
     view.session().timeframeRemembered = true;
     view.setTimeframe(ms);
     return true;

@@ -15,7 +15,7 @@ struct CandleWindow {
 };
 
 namespace candle_readout {
-enum class State { Idle, Bar, Quiet, Future, Unknown };
+enum class State { Idle, Bar, Quiet, Future, Unknown, Missing, Conflict, Loading, Unavailable };
 
 // Called only for an absent bar in an open live run. Beyond the last
 // delivery, only a confirmed, still-forming bar establishes a future.

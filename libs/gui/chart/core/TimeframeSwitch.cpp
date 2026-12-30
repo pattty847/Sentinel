@@ -10,6 +10,19 @@
 
 namespace chart {
 namespace {
+std::optional<live_ticks::Anchor> detachedAnchor(ChartViewController& controller,
+                                                  const TimeframeSwitchInputs& in) {
+    const auto* view = controller.viewPtr();
+    if (!instrument::liveTicks(controller.session().symbol) || !view || view->isAutoScrollEnabled() ||
+        !view->isTimeWindowValid()) return std::nullopt;
+    const auto& drawn = in.drawnBefore;
+    const double start = drawn.valid ? drawn.drawnStartMs : double(view->getVisibleTimeStart());
+    const double end = drawn.valid ? drawn.drawnEndMs : double(view->getVisibleTimeEnd());
+    const auto range = live_ticks::visible(start, end);
+    const auto* source = controller.priceFitter().candleSource();
+    const auto observed = range && source ? source->nearestObservedId(in.previousTfMs, *range) : std::nullopt;
+    return live_ticks::anchor(start, end, observed);
+}
 double nowCentre(int64_t end, int64_t tf) {
     return static_cast<double>(end) - static_cast<double>(tf) * 0.5;
 }
@@ -64,6 +77,9 @@ TimeframeSwitchPlan planTimeframeSwitch(const TimeframeSwitchInputs& in) {
         if (nominal > 0) end = nominal;
         out.followPadding = followPadding(in, nominal, span);
         if (out.followPadding) end = out.followPadding->endMs;
+    } else if (in.tradeAnchor) {
+        end = live_ticks::endAt(*in.tradeAnchor, span);
+        anchorX = in.tradeAnchor->fraction;
     } else if (rightFrac) {
         end = static_cast<int64_t>(std::llround(nowCentre(in.nextLiveEndMs, in.nextTfMs) + *rightFrac * double(span)));
         anchorX = 1.0 - *rightFrac;
@@ -100,6 +116,7 @@ TimeframeSwitchInputs TimeframeSwitch::capture(int64_t next) {
     in.drawnBefore = controller_.camera().rasterCameraNow(false);
     in.previousTfMs = controller_.session().timeframeMs;
     in.nextTfMs = next;
+    in.tradeAnchor = detachedAnchor(controller_, in);
     controller_.session().timeframeMs = next;
     controller_.session().candleEndMs = 0;
     if (instrument::candlesOnly(controller_.session().symbol)) controller_.session().tradePrice = 0;

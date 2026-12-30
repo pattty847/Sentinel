@@ -1002,8 +1002,33 @@ TradeBubbleFeed merges a page into the existing 100,000-row event-time tape in o
 pass (O(page + tape)) and keeps the newest 100,000 rows of both: a full
 100,000-row page keeps only its newest rows (fewer when newer live rows are
 retained) and drops the rest; live and history resends of a
-retained nonempty ID occupy one row. The GUI does not request these pages
-automatically yet.
+retained nonempty ID occupy one row. Trade bubbles do not initiate these requests.
+
+### Live BTC tick coverage
+
+The live BTC-USD tick chart uses the existing individual trade stream and bounded
+`TRD1` history through one `LiveExecutionFeed`. It taps live trades before requesting
+history and verifies an agreeing overlap. A socket connection alone cannot establish
+a live chart. The feed retains one outstanding request, including a superseded request
+until its reply, disconnect or deadline. It limits retry attempts to two per repair
+and caps requests per demand. A failed join can require explicitly selecting the
+interval again. No additional subscription or REST candle request is needed.
+
+For 10T, 100T or 1000T, numeric trade ID i belongs to slot `floor(i/N)`. Each ID
+reserves 1000 chart units, so a hole never shifts a later candle. `ExecutionRunStore`
+orders agreeing observations by ID. The GUI converts cents to USD and satoshis to BTC.
+A disputed identity contributes neither price nor quantity. Published changes remove
+evicted ranges before replacing sorted slots. A conflict can withdraw the last price
+from a slot. The sparse index carries the observed prices, count, endpoints and
+coverage together. Storage scales with retained observations and bounded ranges,
+independently of the distance between IDs.
+
+A candle with 99 of 100 agreeing observations still draws the known body and wick.
+Hover reports the count, status and provisional endpoints. Empty slots have no
+candle or exchange time. A single chart notice reflects a stream problem or affected
+visible coverage. A normal forming prefix, future padding or a repaired hole leaves
+no gap warning. A partial history page alone cannot classify a slot. Only complete
+slots are closed, and the chart keeps studies and trading disabled throughout tick mode.
 
 ## Market profile and footprint data
 

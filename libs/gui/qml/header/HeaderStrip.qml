@@ -10,7 +10,10 @@ Item {
     property string symbol: "BTC-USD"
     readonly property bool executionAxis: symbol.startsWith("TICK:")   // intervals count executions
     property bool candlesOnly: executionAxis || symbol.startsWith("EQ:")
-    property string venue: executionAxis ? "REPLAY" : candlesOnly ? "OHLC" : ""
+    property string liveInterval: ""
+    readonly property bool liveChoices: timeframes.some(choice => typeof choice === "string")
+    readonly property var selectedInterval: liveInterval || timeframeMs
+    property string venue: executionAxis ? "REPLAY" : candlesOnly && !liveInterval ? "OHLC" : ""
     property var timeframes: [100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000]
     property var unavailableTimeframes: ({}) // interval in ms to disabled reason
     property real timeframeMs: 60000
@@ -67,6 +70,7 @@ Item {
     signal searchCancelled()
     signal symbolChosen(string symbol)
     signal timeframeSelected(real timeframeMs)
+    signal liveIntervalSelected(string token)
     signal timeframeMenuRequested(Item anchor)
     signal candlesToggled(bool on)
     signal heatmapToggled(bool on)
@@ -81,6 +85,7 @@ Item {
     signal settingsRequested(Item anchor)
 
     function timeframeLabel(ms) {
+        if (typeof ms === "string") return ms
         if (executionAxis) return ms / 1000 + "T"   // ExecutionAxis::kUnitsPerExecution
         if (ms === 604800000) return "1W"
         if (ms === 2592000000) return "1M"
@@ -106,7 +111,8 @@ Item {
     // A hidden row measures 0 (its children are not visible), so the fit measures the
     // always-shown copies in `rulers`; otherwise the fit flips back and forth at some widths.
     readonly property real needBase: symbolSlot.width + div.width * 2 + pointerSlot.width + layers.width + rulerTfOne.width
-    readonly property var tfFavourites: timeframes.filter(ms => ms === timeframeMs || [60000, 300000, 900000, 3600000].indexOf(ms) >= 0)
+    readonly property var tfFavourites: timeframes.filter(ms => ms === selectedInterval || [60000, 300000, 900000, 3600000].indexOf(ms) >= 0)
+    readonly property bool compactBtc: liveChoices && needBase > avail
     readonly property bool showTfAll: needBase + rulerTfAll.width - rulerTfOne.width <= avail
     readonly property bool showTfSome: !showTfAll && needBase + rulerTfSome.width - rulerTfOne.width <= avail
 
@@ -133,6 +139,7 @@ Item {
         // Tab can land on a control the clip hides: scroll it into view.
         readonly property Item focusedControl: Window.activeFocusItem
         onFocusedControlChanged: reveal(focusedControl)
+        onWidthChanged: if (root.compactBtc) contentX = 0
         function reveal(item) {
             for (let p = item; p; p = p.parent) {
                 if (p !== left) continue
@@ -227,6 +234,17 @@ Item {
                 }
             }
             HDivider {}
+            // Keep the active interval next to the product if it would be
+            // beyond the scroll clip. The same menu still serves every choice.
+            component CompactTimeframe: HButton {
+                objectName: visible ? "headerTimeframeMenu" : ""
+                enabled: root.chartAttached
+                accessibleName: "Chart timeframe"
+                text: root.timeframeLabel(root.selectedInterval); chevron: true; value: true
+                open: root.openMenu === "timeframes"
+                onClicked: root.timeframeMenuRequested(this)
+            }
+            CompactTimeframe { visible: root.compactBtc }
             // The pointer (the chart setting Crosshair): one toggle left of the layers. Its icon
             // is the active mode; each click switches to the other one.
             Item {
@@ -260,8 +278,8 @@ Item {
                 id: layers
                 spacing: HeaderTokens.gap
                 enabled: root.chartAttached
-                HButton { objectName: "headerCandles"; segment: true; layerIcon: root.candlesIcon; tip: "Candles"; accessibleName: "Candles"; enabled: !root.candlesOnly; checked: root.candlesOnly || root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
-                LayerMenu { objectName: "headerCandlesMenu"; which: "candles"; tip: root.candlesMenuTip; accessibleName: "Candle options"; forceState: root.labForce.candlesMenu || "" }
+                HButton { objectName: "headerCandles"; segment: true; layerIcon: root.liveInterval ? "candles" : root.candlesIcon; tip: "Candles"; accessibleName: "Candles"; enabled: !root.candlesOnly; checked: root.candlesOnly || root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
+                LayerMenu { objectName: "headerCandlesMenu"; enabled: !root.liveInterval; which: "candles"; tip: root.candlesMenuTip; accessibleName: "Candle options"; forceState: root.labForce.candlesMenu || "" }
                 HButton { objectName: "headerHeatmap"; enabled: !root.candlesOnly; segment: true; layerIcon: "heatmap"; tip: "Heatmap"; accessibleName: "Heatmap"; checked: !root.candlesOnly && root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
                 LayerMenu { objectName: "headerHeatmapMenu"; enabled: !root.candlesOnly; which: "heatmap"; tip: root.heatmapMenuTip; accessibleName: "Heatmap options"; warnMark: root.tickWarning.length > 0; forceState: root.labForce.heatmapMenu || "" }
                 HButton { objectName: "headerFootprint"; enabled: !root.candlesOnly; segment: true; layerIcon: "footprint"; tip: "Footprint"; accessibleName: "Footprint"; checked: !root.candlesOnly && root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
@@ -285,31 +303,25 @@ Item {
                         enabled: tip.length === 0
                         text: root.timeframeLabel(modelData)
                         tip: root.unavailableTimeframes[modelData] || ""
-                        checked: modelData === root.timeframeMs
+                        checked: modelData === root.selectedInterval
                         forceState: root.labForce["tf" + modelData] || ""
-                        onClicked: root.timeframeSelected(modelData)
+                        onClicked: {
+                            if (typeof modelData === "string") root.liveIntervalSelected(modelData)
+                            else root.timeframeSelected(modelData)
+                        }
                     }
                 }
                 HButton {
-                    objectName: parent.named ? "headerTimeframeMenu" : ""
+                    objectName: visible && parent.named ? "headerTimeframeMenu" : ""
                     visible: parent.more; chevron: true; segment: true
                     open: root.openMenu === "timeframes"
                     accessibleName: "Chart timeframe"
                     onClicked: root.timeframeMenuRequested(this)
                 }
             }
-            TfRow { id: tfAll; visible: root.showTfAll; model: root.timeframes }
+            TfRow { id: tfAll; visible: root.showTfAll; model: root.timeframes; more: root.liveChoices }
             TfRow { id: tfSome; visible: root.showTfSome; model: root.tfFavourites; more: true }
-            HButton {
-                id: tfOne
-                objectName: "headerTimeframeMenu"
-                visible: !root.showTfAll && !root.showTfSome
-                enabled: root.chartAttached
-                accessibleName: "Chart timeframe"
-                text: root.timeframeLabel(root.timeframeMs); chevron: true; value: true
-                open: root.openMenu === "timeframes"
-                onClicked: root.timeframeMenuRequested(this)
-            }
+            CompactTimeframe { visible: !root.showTfAll && !root.showTfSome && !root.compactBtc }
         }
     }
 
@@ -321,7 +333,7 @@ Item {
         spacing: HeaderTokens.gap
         DrawingMenuButton {
             controller: root.drawingController
-            visible: !!controller && !root.executionAxis
+            visible: !!controller && !root.executionAxis && !root.liveInterval
             enabled: root.chartAttached && !!tools.symbol
         }
         HButton { objectName: "headerLayouts"; icon: "layouts"; open: root.openMenu === "layouts"; tip: "Save, restore or reset a workspace layout"; accessibleName: "Layouts"; forceState: root.labForce.layouts || ""; onClicked: root.layoutsRequested(this) }
@@ -335,9 +347,9 @@ Item {
         y: -1000
         opacity: 0
         enabled: false
-        TfRow { id: rulerTfAll; model: root.timeframes; named: false }
+        TfRow { id: rulerTfAll; model: root.timeframes; more: root.liveChoices; named: false }
         TfRow { id: rulerTfSome; model: root.tfFavourites; more: true; named: false }
-        HButton { id: rulerTfOne; text: root.timeframeLabel(root.timeframeMs); chevron: true; value: true }
+        HButton { id: rulerTfOne; text: root.timeframeLabel(root.selectedInterval); chevron: true; value: true }
     }
 
     Rectangle { // search results, over the chart

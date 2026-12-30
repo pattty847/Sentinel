@@ -128,6 +128,13 @@ set_tests_properties(LiveExecutionFeedTests PROPERTIES LABELS "render" TIMEOUT 1
 
 # The replay in the real window, its scene drawn offscreen (skips without a GPU backend).
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
+add_executable(test_live_execution_chart test_live_execution_chart.cpp)
+target_include_directories(test_live_execution_chart PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_live_execution_chart PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::Widgets Qt6::Quick Qt6::Test)
+add_test(NAME LiveExecutionChartTests COMMAND test_live_execution_chart)
+sentinel_test_resources(LiveExecutionChartTests TARGET test_live_execution_chart RESOURCES gpu)
+set_tests_properties(LiveExecutionChartTests PROPERTIES LABELS "render;ui" TIMEOUT 300)
+
 add_executable(test_event_replay_chart test_event_replay_chart.cpp)
 target_include_directories(test_event_replay_chart PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_event_replay_chart PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::Widgets Qt6::Quick)

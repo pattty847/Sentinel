@@ -84,3 +84,52 @@ TEST(TimeframeSwitchPlan, FollowCapsAndInvalidProbes) {
     EXPECT_EQ(p.end - p.start, 1);
 }
 } // namespace
+
+TEST(TimeframeSwitchPlan, DetachedLiveGridKeepsTheObservedTradeAtItsDrawnFraction) {
+    using namespace chart::live_ticks;
+    auto in = inputs();
+    in.previousTfMs = 10'000;
+    in.nextTfMs = 1'000'000;
+    in.oldStart = 4'000'000;
+    in.oldEnd = 6'000'000;
+    in.tradeAnchor = anchor(4'000'000, 6'000'000, 4900);
+    const auto plan = chart::planTimeframeSwitch(in);
+    ASSERT_TRUE(plan.apply);
+    EXPECT_DOUBLE_EQ(plan.anchorFracX, .45);
+    EXPECT_EQ(plan.end - plan.start, 200'000'000);
+    EXPECT_NEAR(plan.start + plan.anchorFracX * double(plan.end - plan.start), 4'900'000, 1);
+    in.maxTimeSpanMs = 1'000'000;
+    in.tradeAnchor = anchor(4'200'000, 6'000'000, {});
+    const auto bounded = chart::planTimeframeSwitch(in);
+    EXPECT_EQ(bounded.start, 4'600'000);
+    EXPECT_EQ(bounded.end, 5'600'000);
+}
+
+TEST(LiveTickPolicy, PinCountsAlignedBlocksAndAlwaysKeepsTheAnchor) {
+    using namespace chart::live_ticks;
+    const Range excess{999, 200000};
+    EXPECT_EQ(pin(excess, 999), (Range{999, 199999}));
+    EXPECT_EQ(pin(excess, 200000), (Range{1000, 200000}));
+    const Range exact{999, 199999};
+    EXPECT_EQ(pin(exact, 999), exact);
+    for (uint64_t id : std::array<uint64_t, 6>{0, 999, 1'000, 123'456'000, lastId - 999, lastId}) {
+        const auto demand = pin({0, lastId}, id);
+        EXPECT_LE(demand.first, id);
+        EXPECT_GE(demand.last, id);
+        EXPECT_LE(demand.last / block - demand.first / block + 1, maxBlocks);
+    }
+}
+
+TEST(LiveTickPolicy, CheckedHalfOpenInverseAtTheLastPermittedPosition) {
+    using namespace chart::live_ticks;
+    static_assert(lastId == 9'007'151'253'999);
+    const double end = double((lastId + 1) * unit);
+    EXPECT_EQ(visible(end - 1000, end), (Range{lastId, lastId}));
+    EXPECT_EQ(visible(end - 1, end + 30'000), (Range{lastId, lastId}));
+    EXPECT_EQ(visible(-9'200, 1'000), (Range{0, 0}));
+    EXPECT_EQ(visible(50, 1'000.1), (Range{0, 1}));
+    EXPECT_FALSE(visible(end, end + 1));
+    EXPECT_FALSE(visible(-1'000, 0));
+    EXPECT_FALSE(visible(0, std::numeric_limits<double>::infinity()));
+    EXPECT_FALSE(visible(std::numeric_limits<double>::quiet_NaN(), end));
+}

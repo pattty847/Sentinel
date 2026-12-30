@@ -12,7 +12,8 @@ Rectangle {
     readonly property real usable: Math.max(0, plotWidth - 2 * HeaderTokens.sidePad)
     readonly property int maxPx: 12
     readonly property int minPx: 9
-    readonly property bool narrow: plotWidth < 580
+    readonly property bool coverage: !!readout && readout.hasBar && readout.note.length > 0
+    readonly property bool narrow: plotWidth < (coverage ? 850 : 580)
     readonly property bool twoRows: narrow && !!readout && readout.hasBar
     readonly property int rowH: 18
     readonly property string sep: " · "
@@ -50,21 +51,24 @@ Rectangle {
         font.pixelSize: Math.max(root.minPx, Math.min(root.maxPx,
             Math.floor(100 * width / (Math.max(1, chars) * cell.advanceWidth))))
     }
+    readonly property bool splitDetails: twoRows && coverage
     Row1 {
         id: first
         objectName: "candleReadoutFirst"
         y: 2
         readonly property var r: root.readout
-        chars: !r ? 0 : root.twoRows ? r.line.length - (r.hasBar ? r.prices.length + 3 : 0) : r.line.length
+        chars: !r ? 0 : !root.twoRows ? r.line.length
+             : r.line.length - r.prices.length - 3 - (root.splitDetails ? r.volume.length + 3 : 0)
         text: !r ? "" : root.esc(r.title) + (root.twoRows ? "" : root.tail(r.prices))
-                        + root.changeText() + root.tail(r.volume) + root.tail(r.note)
+                        + root.changeText() + root.tail(r.note) + (root.splitDetails ? "" : root.tail(r.volume))
     }
     Row1 {
         id: second
         objectName: "candleReadoutSecond"
         y: 2 + root.rowH
         visible: root.twoRows
-        chars: root.readout ? root.readout.prices.length : 0
-        text: root.readout ? root.esc(root.readout.prices) : ""
+        readonly property var r: root.readout
+        chars: r ? r.prices.length + (root.splitDetails ? r.volume.length + 3 : 0) : 0
+        text: r ? root.esc(r.prices) + (root.splitDetails ? root.tail(r.volume) : "") : ""
     }
 }

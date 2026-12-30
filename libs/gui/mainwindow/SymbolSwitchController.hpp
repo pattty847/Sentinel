@@ -17,7 +17,7 @@
 // Non-user startup + nonempty default list + no refused symbol + allowed normalized first default
 //   -> set input even if current == default; only if different: online -> AutomaticAttempted,
 //   request default; offline -> set current, preserving startup state.
-// Ack with no main Activate + Unconfirmed + normalized ack == normalized current + held == current
+// Connected ack for a requested symbol + no main Activate + Unconfirmed + normalized ack == normalized current + held == current
 //   -> Active; clear outcome, reset retry, clear message only with no pending switch, history then TPO.
 // Nonempty Pending/WaitingToConnect + abandon -> Idle (or inherited retry); abandon manager request
 //   (send actions only online), restore input, fail, scheduleRetry or message, publish.
@@ -78,6 +78,8 @@ public:
     void subscriptionAcknowledged(const QString& symbol);
     void subscriptionRefused(const QString& symbol, int cap, const QString& message);
     bool subscribed() const { return std::holds_alternative<Active>(m_lease); }
+    // A connecting, refused or superseded lease cannot start a local feed.
+    bool confirmedMain(const QString& product) const;
     const QString& pendingSymbol() const;
     const QString& failureSymbol() const { return m_outcome.failure.symbol; }
     const QString& failureReason() const { return m_outcome.failure.reason; }

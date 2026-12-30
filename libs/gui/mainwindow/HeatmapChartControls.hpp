@@ -135,6 +135,7 @@ private:
     void refreshOrderFlowMenu(QMenu *flow);
     void openSettings(const QString &section);
     bool orderFlowAvailable() const;
+    bool liveTicks() const;
 
     heatmap::HeatmapSettingsModel *m_model = nullptr;
     QPointer<UnifiedGridRenderer> m_renderer;

@@ -40,6 +40,8 @@ public:
     void applyTpoLook(const QJsonObject& patch) const;
     QJsonObject tpoLook() const;
     AgentApi::ViewportSnapshot snapshot(AgentApi::Metadata meta = {}) const;
+    std::optional<AgentApi::CandleSnapshot> liveCandles(const AgentApi::ValidationResult& query,
+                                                        AgentApi::Metadata meta) const;
     AgentApi::ControlApply applyViewport(const AgentApi::ControlBody& body) const;
     QString applyViewportRequest(const chart::ViewportRequest& request) const;
     std::pair<quint64, quint64> rendered() const;

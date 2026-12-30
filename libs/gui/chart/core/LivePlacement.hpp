@@ -58,6 +58,10 @@ public:
     // positions) places nothing on the pair's axis, and the pair's own live edge may not be
     // known yet. The clock places it, as it does a first seed; span and follow-live stay.
     void placeAtClock();
+    // A local live grid has no clock or book seed. Only its first
+    // agreeing observation may establish a price.
+    void enterLiveTicks(int64_t step);
+    void leaveLiveTicks();
     void bootstrapGpuTimeView();
     qint64 gpuInitialSpanMs(double widthPx) const;
     void enableAutoScroll(bool enabled);
@@ -80,6 +84,14 @@ signals:
     // switch): the shell asks the price-line layer whether its DRAWN price differs.
     void lineMayMove();
 private:
+    void seedPrice(double bestBid, double bestAsk);
+    void observedTicksChanged(const ICandleSource* source);
+    struct ClockView {
+        int64_t start, end;
+        double low, high;
+        bool follow, autoScale, lock;
+    };
+    std::optional<ClockView> clockView_;
     int64_t initialLiveEndMs() const;
     int64_t clockViewEndMs(int64_t span) const;
     bool acceptTradeTime(int64_t timeMs);

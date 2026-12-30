@@ -5,6 +5,7 @@
 #include "LogString.hpp"
 #include "UnifiedGridRenderer.h"
 #include "models/PriceUnits.hpp"
+#include "models/ChartInstrument.hpp"
 #include "chart/core/ProfileTimeframes.hpp"
 #include "models/DisplayTime.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
@@ -61,6 +62,7 @@ HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model,
     m_model->setContextProvider([this] {
         heatmap::HeatmapSettingsModel::Context context;
         if (const auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr) {
+            if (instrument::liveTicks(layer->symbol())) return context;
             context.symbol = layer->symbol();
             context.tfMs = layer->tfMs();
         }
@@ -124,9 +126,10 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
                                         appearance.rsiStripPx ? appearance.rsiStripPx : hidden.rsi);
     renderer->layers()->setPaneModel(m_model);
     connect(renderer->layers(), &chart::LayerVisibility::paneSettingsRequested, this, [this](const QString& section) {
-        if (m_hooks.openSettings) m_hooks.openSettings(section);
+        if (!liveTicks() && m_hooks.openSettings) m_hooks.openSettings(section);
     });
     connect(renderer->layers(), &chart::LayerVisibility::indicatorSettingsRequested, this, [this](const QJsonObject& patch) {
+        if (liveTicks()) return;
         if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Indicator settings rejected: " << error);
     });
     connect(renderer->layers(), &chart::LayerVisibility::layerVisibilityChanged, this, &HeatmapChartControls::scheduleSync);
@@ -168,6 +171,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
 void HeatmapChartControls::fitVisibleLiquidity(double lo, double hi) {
     if (!m_renderer || !m_renderer->gpuHeatmapLayer()) return;
     const auto *layer = m_renderer->gpuHeatmapLayer();
+    if (instrument::liveTicks(layer->symbol())) return;
     const bool wasUpdating = m_sensitivityContextUpdating;
     m_sensitivityContextUpdating = true;
     m_model->noteVisibleLiquidity(layer->symbol(), lo, hi);
@@ -177,6 +181,7 @@ void HeatmapChartControls::fitVisibleLiquidity(double lo, double hi) {
 void HeatmapChartControls::updateSensitivityContext() {
     if (!m_renderer || !m_renderer->gpuHeatmapLayer()) return;
     const auto &symbol = m_renderer->gpuHeatmapLayer()->symbol();
+    if (instrument::liveTicks(symbol)) return;
     // A range drag belongs to the symbol it started on: end it before the context moves, so
     // its values never land on the new symbol (restored, nothing persisted).
     if (m_header && symbol != m_model->activeSymbol()) m_header->liquidityAbort();
@@ -237,12 +242,14 @@ void HeatmapChartControls::applyProfileSettings() {
 }
 
 void HeatmapChartControls::requestLadder(bool on) {
+    if (liveTicks()) return;
     if (m_renderer) m_renderer->layers()->setLayerEnabled("ladder", on); // also when the setting already says so
     if (const auto error = m_model->apply({{"showLadder", on}}); !error.isEmpty())
         sLog_Warning("Ladder toggle rejected: " << error);
 }
 
 void HeatmapChartControls::requestWallRadar(bool on) {
+    if (liveTicks()) return;
     if (m_renderer) { // also when the settings already say so
         m_renderer->layers()->setLayerEnabled("wallRadar", on);
         if (on) m_renderer->layers()->setLayerEnabled("ladder", true);
@@ -253,11 +260,13 @@ void HeatmapChartControls::requestWallRadar(bool on) {
 }
 
 void HeatmapChartControls::requestWallMultiple(double multiple) {
+    if (liveTicks()) return;
     if (const auto error = m_model->apply({{"wallMultiple", multiple}}); !error.isEmpty())
         sLog_Warning("Wall threshold rejected: " << error);
 }
 
 void HeatmapChartControls::requestLadderWidth(int px) {
+    if (liveTicks()) return;
     if (const auto error = m_model->apply({{"ladderWidthPx", px}}); !error.isEmpty())
         sLog_Warning("Ladder width rejected: " << error);
 }
@@ -328,7 +337,7 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     if (!header) return;
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
     connect(header, &HeaderStripModel::volumeSettingsRequested, this, [this](QQuickItem *anchor) {
-        if (!m_hooks.openSettings) return;
+        if (liveTicks() || !m_hooks.openSettings) return;
         m_hooks.openSettings("Volume");
         if (m_dialog) m_dialog->focusVolume(anchor);
     });
@@ -341,21 +350,26 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
             sLog_Warning("Pointer mode rejected: " << error);
     });
     connect(header, &HeaderStripModel::heatmapExtendToggled, this, [this](bool on) {
+        if (liveTicks()) return;
         if (const auto error = m_model->apply({{"extendHeatmap", on}}); !error.isEmpty())
             sLog_Warning("Heatmap extend toggle rejected: " << error);
     });
     connect(header, &HeaderStripModel::profilesToggled, this, [this](bool enabled) {
+        if (liveTicks()) return;
         if (m_renderer) m_renderer->layers()->setProfilesEnabled(enabled);
     });
     connect(header, &HeaderStripModel::profileMeasureSelected, this, [this](const QString& measure) {
+        if (liveTicks()) return;
         if (m_renderer) m_renderer->candles()->profiles.setMeasure(measure);
     });
     // Squares and session are saved chart settings; the model change applies them.
     connect(header, &HeaderStripModel::profileSquaresSelected, this, [this](const QString& squares) {
+        if (liveTicks()) return;
         if (const auto error = m_model->apply({{"profileSquares", squares}}); !error.isEmpty())
             sLog_Warning("Profile squares rejected: " << error);
     });
     connect(header, &HeaderStripModel::profileSessionSelected, this, [this](const QString& session) {
+        if (liveTicks()) return;
         if (const auto error = m_model->apply({{"profileSession", session}}); !error.isEmpty()) {
             sLog_Warning("Profile session rejected: " << error);
             return;
@@ -365,15 +379,18 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
             m_header->selectTimeframe(ms);
     });
     connect(header, &HeaderStripModel::profileNakedSelected, this, [this](const QString& naked) {
+        if (liveTicks()) return;
         if (const auto error = m_model->apply({{"profileNaked", naked}}); !error.isEmpty())
             sLog_Warning("Profile naked levels rejected: " << error);
     });
     connect(header, &HeaderStripModel::candleStyleSelected, this, &HeatmapChartControls::requestCandleStyle);
     connect(header, &HeaderStripModel::palettePresetSelected, this, [this](const QString &preset) {
+        if (liveTicks()) return;
         if (const auto error = m_model->apply({{"palettePreset", preset}}); !error.isEmpty())
             sLog_Warning("Palette preset rejected: " << error);
     });
     connect(header, &HeaderStripModel::footprintOptionSelected, this, [this](const QString &key, const QVariant &value) {
+        if (liveTicks()) return;
         if (const auto error = m_model->apply({{key, QJsonValue::fromVariant(value)}}); !error.isEmpty())
             sLog_Warning("Footprint option rejected: " << error);
     });
@@ -382,7 +399,7 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     m_rowsAfterMenu = connect(header->footprintMenu(), &QMenu::aboutToHide, this,
                               [this] { syncFootprintRows(); }, Qt::QueuedConnection);
     connect(header, &HeaderStripModel::footprintStepRequested, this, [this](qint64 units, qint64 scale) {
-        if (m_renderer && m_menuRows) {
+        if (m_renderer && m_menuRows && !liveTicks()) {
             const auto error = m_renderer->agentPort().selectFootprintStep(*m_model, *m_menuRows, {units, scale});
             if (!error.isEmpty()) sLog_Warning("Footprint row change rejected: " << error);
         }
@@ -409,6 +426,7 @@ chartheader::ModeState HeatmapChartControls::modeState() const {
 }
 
 void HeatmapChartControls::requestLiquidityRange(double low, double high, bool persist) {
+    if (liveTicks()) return;
     // Process-only while dragging, persisted on release (one write per edit).
     if (const auto error = m_model->apply({{"sensitivityMin", low},
                                            {"sensitivityMax", high}}, persist); !error.isEmpty())
@@ -416,24 +434,28 @@ void HeatmapChartControls::requestLiquidityRange(double low, double high, bool p
 }
 
 void HeatmapChartControls::requestLabels(bool show) {
+    if (liveTicks()) return;
     if (const auto error = m_model->apply({{"showLabels", show}}); !error.isEmpty())
         sLog_Warning("Labels toggle rejected: " << error);
     syncNow();
 }
 
 void HeatmapChartControls::requestLabelCurrency(bool usd) {
+    if (liveTicks()) return;
     if (const auto error = m_model->apply({{"labelCurrency", usd ? "usd" : "asset"}}); !error.isEmpty())
         sLog_Warning("Label currency rejected: " << error);
     syncNow();
 }
 
 void HeatmapChartControls::requestLabelSize(double minPx, double maxPx) {
+    if (liveTicks()) return;
     if (const auto error = m_model->apply({{"textMinPx", minPx}, {"textMaxPx", maxPx}}); !error.isEmpty())
         sLog_Warning("Label size rejected: " << error);
     syncNow();
 }
 
 void HeatmapChartControls::requestCandleStyle(int style) {
+    if (liveTicks()) return;
     // Saved; the model change reaches the chart (onModelChanged).
     if (const auto error = m_model->apply({{"candleStyle", kCandleStyleKeys[std::clamp(style, 0, 2)]}}); !error.isEmpty())
         sLog_Warning("Candle style rejected: " << error);
@@ -441,7 +463,7 @@ void HeatmapChartControls::requestCandleStyle(int style) {
 }
 
 void HeatmapChartControls::openSettings(const QString &section) {
-    if (m_hooks.openSettings) m_hooks.openSettings(section);
+    if (!liveTicks() && m_hooks.openSettings) m_hooks.openSettings(section);
 }
 
 // The chart text size presets the menu offers (textMinPx/textMaxPx; Chart settings takes any
@@ -529,6 +551,10 @@ QAction *HeatmapChartControls::addSettingsEntry(QMenu *menu, const QString &text
                                                                : std::function<void()>());
 }
 
+bool HeatmapChartControls::liveTicks() const {
+    return m_renderer && instrument::liveTicks(m_renderer->view()->controller().session().symbol);
+}
+
 bool HeatmapChartControls::orderFlowAvailable() const {
     return m_renderer && m_renderer->layers()->supportsFlowPanes() && m_header && m_header->chartAttached() &&
            !m_header->equity() && !m_header->symbol().startsWith("TICK:");
@@ -595,12 +621,14 @@ void HeatmapChartControls::addOverlayGroups(QMenu *menu) {
     };
     toggle("Trade bubbles", "chartMenuTrades",
            "Live trades of this session at their price; buys use the bid colour, sells the ask colour. No history.", [this] {
+        if (liveTicks()) return;
         const auto error = m_model->apply({{"showTrades", !m_model->settings().showTrades}});
         if (!error.isEmpty()) sLog_Warning("Trades toggle rejected: " << error);
     });
     const auto tradeText = [this](double value) { return tradeMinimumText(value, m_header->quoteAsset()); };
     presets("Minimum trade value", "chartMenuTradeSize", {}, "chartMenuTradeSizePreset", kTradeMinimums, tradeText,
             [this](double value) {
+        if (liveTicks()) return;
         const auto error = m_model->apply({{"tradeMinNotional", value}});
         if (!error.isEmpty()) sLog_Warning("Trade size rejected: " << error);
     });
@@ -730,9 +758,9 @@ void HeatmapChartControls::refreshChartMenu() {
 
     const auto *layers = m_renderer ? m_renderer->layers() : nullptr;
     const bool ladder = layers && layers->ladderEnabled(), radar = layers && layers->wallRadarEnabled();
-    show("chartMenuLadder", ladder)->setEnabled(layers != nullptr);
+    show("chartMenuLadder", ladder)->setEnabled(layers && !liveTicks());
     showPreset(submenu("chartMenuLadderWidth"), s.ladderWidthPx, widthText(s.ladderWidthPx));
-    show("chartMenuWallRadar", radar, radar && !ladder ? QStringLiteral("Ladder off") : QString())->setEnabled(layers != nullptr);
+    show("chartMenuWallRadar", radar, radar && !ladder ? QStringLiteral("Ladder off") : QString())->setEnabled(layers && !liveTicks());
     showPreset(submenu("chartMenuWallMultiple"), s.wallMultiple, wallText(s.wallMultiple));
 
     show("chartMenuLabels", s.showLabels, layers && !layers->heatmapEnabled() ? QStringLiteral("Heatmap off") : QString());
@@ -744,6 +772,13 @@ void HeatmapChartControls::refreshChartMenu() {
     showPreset(submenu("chartMenuLabelSize"), size == std::end(kLabelSizes) ? -1 : double(size - std::begin(kLabelSizes)),
                sizeText(s.textMinPx, s.textMaxPx));
 
+    const bool supported = !liveTicks();
+    for (const char* name : {"chartMenuTradeSize", "chartMenuLadderWidth", "chartMenuWallMultiple",
+                             "chartMenuCurrency", "chartMenuLabelSize", "chartMenuSettingsSections"})
+        submenu(name)->menuAction()->setEnabled(supported);
+    for (const char* name : {"chartMenuTrades", "chartMenuLabels"})
+        menu->findChild<QAction*>(name)->setEnabled(supported);
+    menu->findChild<QAction*>("chartMenuSettings")->setEnabled(supported && bool(m_hooks.openSettings));
     show("chartMenuTelemetry", s.showTelemetry)->setEnabled(bool(m_dock));
     menu->findChild<QAction *>("chartMenuTelemetry")->setToolTip(
         m_dock ? "Show detailed heatmap diagnostics" : "Heatmap telemetry is unavailable without its dock");
@@ -845,6 +880,10 @@ void HeatmapChartControls::scheduleIndicator() {
 chartheader::TickSelectorState HeatmapChartControls::tickSelectorState() const {
     chartheader::TickSelectorState st;
     const auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr;
+    if (liveTicks()) {
+        st.disabledReason = QStringLiteral("Heatmap unavailable for tick candles");
+        return st;
+    }
     st.enabled = layer != nullptr;
     st.manualUnits = layer ? layer->manualTickUnits() : m_model->settings().manualTick;
     if (!layer) {
@@ -903,8 +942,10 @@ void HeatmapChartControls::syncNow() {
         m_header->setLiquidityRange(range.valid ? range.lo : 0, range.valid ? range.hi : 0, drawn.min, drawn.max);
         m_header->setDepthScale(depthScale(layer, *m_model));
         m_header->setChartAttached(bool(m_renderer));
-        m_header->setProfileState(m_renderer && m_renderer->layers()->profilesEnabled(),
-                                  m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));
+        // Clock choices must fit the profile session that will return with them.
+        const bool profiles = m_renderer && (liveTicks() ? m_renderer->layers()->profilesRequested()
+                                                         : m_renderer->layers()->profilesEnabled());
+        m_header->setProfileState(profiles, m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));
         m_header->setProfileLook(QString::fromStdString(s.profileSquares), QString::fromStdString(s.profileSession));
         m_header->setHeatmapExtend(s.extendHeatmap);
         m_header->setCrosshair(s.crosshair);
@@ -925,6 +966,7 @@ void HeatmapChartControls::syncNow() {
 }
 
 void HeatmapChartControls::requestTickPreset(int64_t units) {
+    if (liveTicks()) return;
     if (const auto error = m_model->apply({{"manualTick", qint64(units)}}); !error.isEmpty())
         sLog_Warning("Tick preset rejected: " << error);
     syncNow();
