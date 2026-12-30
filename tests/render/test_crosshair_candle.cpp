@@ -92,6 +92,10 @@ struct Scene {
         window.screenChanged(window.screen());
         ASSERT_DOUBLE_EQ(window.effectiveDevicePixelRatio(), dpr);
     }
+    void resize(QSizeF size) {
+        chart.setSize(size);
+        candles.setSize(size);
+    }
     void select(const QString& name, int64_t interval, std::vector<CandleBar> next) {
         symbol = name;
         tf = interval;
@@ -177,7 +181,7 @@ struct Scene {
         if (candle_pixels::axisSnap(camera).x) {
             EXPECT_EQ(guide.xDev, int(std::lround(drawn->first)) + candles.wickWidth() / 2);
         } else {
-            EXPECT_NEAR(guide.xDev + 0.5, (drawn->first + drawn->second) / 2, 0.53);
+            EXPECT_EQ(guide.xDev, int(std::floor((drawn->first + drawn->second) / 2)));
         }
         EXPECT_DOUBLE_EQ(guide.x, (guide.xDev + 0.5) / camera.dpr) << "the time badge is centred on the guide";
         EXPECT_EQ(guide.timeframeMs, tf);
@@ -379,6 +383,72 @@ TEST(CrosshairCandle, AWickOutsideThePlotLeavesTheGuideFree) {
     EXPECT_TRUE(s.readout().hasBar()) << "the legend still reads the visible part";
     s.hover(15);
     s.expectOnWick("the next one is whole");
+}
+
+// Zoomed out past one column per logical pixel, columns rest at a fraction of a pixel: 15 m at
+// 1.6 device px here. A centre a hundredth of a pixel left of a column belongs left of it. The
+// first view and candle time come from a review of the AAPL Dec 28, 2026 chart.
+TEST(CrosshairCandle, AFractionalWickCentreIsNeverRoundedIntoTheNextColumn) {
+    constexpr int64_t quarter = 900'000, open = 1'798'468'200'000, span = 1'381'500'000; // 09:30 ET
+    Scene s;
+    ASSERT_NO_FATAL_FAILURE(s.setDpr(2));
+    s.resize({1228, 573});
+    s.select("EQ:AAPL", quarter, run(open, quarter, 1700));
+    const auto view = [&](int64_t start) {
+        s.chart.view()->setViewport(start, start + span, 50, 150);
+        s.draw();
+        ASSERT_NEAR(s.cam().colPxF, 1.6, 1e-9);
+        ASSERT_FALSE(candle_pixels::axisSnap(s.cam()).x);
+    };
+    const auto centre = [&](const CandleBar& b) { return s.cam().xDev(double(b.timeStartMs) + double(quarter) / 2); };
+    ASSERT_NO_FATAL_FAILURE(view(1'798'468'656'000));
+    ASSERT_NEAR(centre(s.bars[0]), -0.01067, 1e-4);
+    s.hover(0);
+    s.expectFree("the centre is left of the plot"); // 09:37:36, not 09:30
+    // Five candles are eight columns, so the same fraction recurs inside the plot.
+    ASSERT_NEAR(centre(s.bars[500]), 799.98933, 1e-4);
+    s.hover(centre(s.bars[500]) / 2);
+    s.expectOnWick("inside");
+    EXPECT_EQ(s.layer().drawn().xDev, 799);
+    // The mirror image: a hundredth of a pixel inside the right edge is still the last column.
+    const auto& last = s.bars[1560];
+    ASSERT_NO_FATAL_FAILURE(view(last.timeStartMs + quarter / 2 - 1'381'494'375));
+    ASSERT_NEAR(centre(last), 2455.99, 1e-4);
+    s.hover(1227.9);
+    s.expectOnWick("the last column");
+    EXPECT_EQ(s.layer().drawn().xDev, 2455);
+    // And a hundredth beyond it is outside.
+    ASSERT_NO_FATAL_FAILURE(view(last.timeStartMs + quarter / 2 - 1'381'505'625));
+    ASSERT_NEAR(centre(last), 2456.01, 1e-4);
+    s.hover(1227.9);
+    s.expectFree("the centre is right of the plot");
+}
+
+TEST(CrosshairCandle, TheGuidesColumnIsTheDrawnWicksOwn) {
+    using candle_pixels::Span;
+    using candle_pixels::wickColumn;
+    // Whole pixels: body edges in device px, and the column for wicks of 1, 2 and 3 px.
+    struct Case { double lo, hi; int columns[3]; };
+    for (const double dpr : {1., 1.5, 2.}) for (const auto& c : {Case{10, 16, {13, 13, 13}}, Case{10, 17, {13, 14, 13}},
+             Case{2000, 2006, {2003, 2003, 2003}}, Case{-1, 1, {0, 0, 0}}, Case{-4, 2, {-1, -1, -1}}, Case{-1, 0, {-1, 0, -1}}}) {
+        const Span body{float(c.lo / dpr), float(c.hi / dpr)};
+        for (const int width : {1, 2, 3}) {
+            SCOPED_TRACE(testing::Message() << "dpr " << dpr << " body " << c.lo << ".." << c.hi << " wick " << width);
+            const auto drawn = candle_pixels::wick(body, width, dpr, true);
+            const int column = wickColumn(body, width, dpr, true);
+            EXPECT_GE(column + 1e-3, drawn.lo * dpr);
+            EXPECT_LE(column + 1 - 1e-3, drawn.hi * dpr) << "wholly on the wick";
+            if (dpr == 1) EXPECT_EQ(column, c.columns[width - 1]); // elsewhere a float edge may round to either side
+        }
+    }
+    // Fractions: the centre alone decides, whatever the width.
+    for (const double dpr : {1., 1.5, 2.}) for (const int width : {1, 2, 3})
+        for (const auto& [centre, column] : {std::pair{-0.01, -1}, {0.01, 0}, {0.99, 0}, {99.99, 99}, {100.01, 100},
+                                             {2455.99, 2455}, {2456.01, 2456}}) {
+            SCOPED_TRACE(testing::Message() << "dpr " << dpr << " centre " << centre << " wick " << width);
+            const Span body{float((centre - 2) / dpr), float((centre + 2) / dpr)};
+            EXPECT_EQ(wickColumn(body, width, dpr, false), column);
+        }
 }
 
 TEST(CrosshairCandle, AShortStockCandleBelowOnePixelIsAmbiguous) {

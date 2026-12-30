@@ -2102,6 +2102,31 @@ TEST(FootprintCells, WindowNormalisationAccountsForEachBarsScale) {
     EXPECT_NEAR(share(v[18]), askShare / 2, .01);
     EXPECT_EQ(v[0].a, 255);
 }
+// Bars are collected newest first, then outward from the view. Coverage must still ascend: a
+// candle finds its spine by binary search.
+TEST(FootprintCells, PublishedCoverageAscendsHoweverTheBarsWereCollected) {
+    auto series = footprintSeries();
+    const auto bar = series.bars[0];
+    for (int i : {-2, -1, 1, 2, 3}) {
+        series.bars[i * 1000] = bar;
+        series.bars[i * 1000].bar.startMs = i * 1000;
+    }
+    series.bars[1000].bar = withdrawnFlowBar(1000); // no rows: no coverage
+    chart::FootprintPresentation look;
+    look.enabled = true;
+    chart::FlowMailbox mailbox(&look.coverage);
+    const auto frame = footprintFrame();
+    ASSERT_TRUE(chart::FlowFeed::bin(mailbox.back(), series, frame));
+    ASSERT_TRUE(mailbox.post());
+    ASSERT_GE(look.coverage.barCount, 3) << "the view and overscan on both sides";
+    EXPECT_LT(look.coverage.bars[0].from, 0);
+    for (int i = 0; i < look.coverage.barCount; ++i) {
+        const double from = look.coverage.bars[size_t(i)].from;
+        if (i) EXPECT_LT(look.coverage.bars[size_t(i - 1)].from, from);
+        EXPECT_TRUE(look.spineBar(frame.raster, from)) << from;
+    }
+    EXPECT_FALSE(look.spineBar(frame.raster, 1000));
+}
 TEST(FootprintCells, InvalidBarDoesNotWithdrawCompatibleBars) {
     auto out = std::make_unique<chart::FlowSnapshot>();
     auto series = footprintSeries(0.3);

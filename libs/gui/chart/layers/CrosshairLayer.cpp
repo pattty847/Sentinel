@@ -79,7 +79,7 @@ std::optional<int> CrosshairLayer::wickColumn(const ChartFrame& frame) const {
     const double right = m.timeToScreenX(format_.equity ? double(bar_.endMs) : start + m.appendMs);
     if ((right - left) * dpr < 1.0 - 1e-6) return {}; // a shortened session candle
     const bool snap = candle_pixels::axisSnap(f.raster).x;
-    const auto body = spines && footprint->spineBar(f.raster, start)
+    const auto body = spines && footprint->coverage.covers(f.raster, start)
         ? candle_pixels::footprintSpine(left, dpr, snap)
         : candle_pixels::body(left, right, 0, 0, dpr, snap, true, candles_.bodyFraction, candles_.maxBodyPx).x;
     return candle_pixels::wickColumn(body, candles_.wickWidth, dpr, snap);

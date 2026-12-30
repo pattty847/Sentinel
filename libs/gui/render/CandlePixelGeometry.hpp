@@ -84,11 +84,14 @@ inline Span wick(Span body, int widthDevicePx, double dpr, bool snap) {
     return {float(middle - half), float(middle + half)};
 }
 // The one device column a guide on the wick is drawn in: the one that holds the wick's centre.
-// An even wick is centred on a pixel edge and takes the column right of it, where a one-pixel
-// wick on that edge is drawn. The slack absorbs the spans' float rounding on that edge.
+// A snapped wick covers whole pixels, so its left edge rounds back to its integer. An even one
+// is centred on a pixel edge and takes the column right of it, where a one-pixel wick on that
+// edge is drawn. On a continuous camera, moving or at rest, the centre is a real fraction and is
+// never rounded up: just left of a pixel, or of the plot, it stays there.
 inline int wickColumn(Span body, int widthDevicePx, double dpr, bool snap) {
     const auto span = wick(body, widthDevicePx, dpr, snap);
-    return int(std::floor((double(span.lo) + span.hi) / 2 * dpr + 1.0 / 64));
+    if (snap) return int(std::lround(double(span.lo) * dpr)) + std::clamp(widthDevicePx, 1, 3) / 2;
+    return int(std::floor((double(span.lo) + span.hi) / 2 * dpr));
 }
 inline Span doji(double yLogical, double dpr) {
     const double scale = std::isfinite(dpr) && dpr > 0 ? dpr : 1.0;
