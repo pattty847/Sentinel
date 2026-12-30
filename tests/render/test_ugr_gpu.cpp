@@ -6368,7 +6368,26 @@ struct VolumeCpuScene {
         return static_cast<QSGGeometryNode*>(content->lastChild());
     }
     QSGGeometry* geometry() { return barNode()->geometry(); }
+    QSGGeometry* edges() { return static_cast<QSGGeometryNode*>(barNode()->firstChild())->geometry(); }
+    void join(std::vector<CandleSeriesBuffer::CandleBar> bars) {
+        ASSERT_TRUE(volume.setProperty("volumeConnected", true));
+        buffer.replaceObserved(volume.symbol(), 1000, std::move(bars));
+        update();
+    }
 };
+// The device columns whose pixel centres carry a dark edge on one device row.
+// A column appears once per edge over it, so ink that blends twice shows up.
+std::vector<int> inkedColumns(const QSGGeometry* edges, double dpr, int columns, int row) {
+    std::vector<int> result;
+    const auto* v = edges->vertexDataAsColoredPoint2D();
+    const double y = (row + .5) / dpr;
+    for (int column = 0; column < columns; ++column) {
+        const double x = (column + .5) / dpr;
+        for (int i = 0; i < edges->vertexCount(); i += 6)
+            if (v[i].x <= x && x < v[i + 2].x && v[i].y <= y && y < v[i + 1].y) result.push_back(column);
+    }
+    return result;
+}
 }
 TEST(UgrCandleCpu, ConnectedVolumeSharesTimeEdgesButPreservesMissingAndShortSessions) {
     for (const double dpr : {1., 1.5, 2.}) {
@@ -6420,6 +6439,74 @@ TEST(UgrCandleCpu, JoinedVolumeKeepsTheSharedBoundaryExactForAPartiallyVisibleBa
     ASSERT_LT(v[0].x, 0.f);
     EXPECT_FLOAT_EQ(v[6].x, 2.f / 1.5f);
     EXPECT_EQ(v[2].x, v[6].x);
+    scene.join({{1000, 2000, 1, 2, 1, 2, 2}, {2000, 3000, 1, 2, 1, 2, 4}});
+    const std::vector<int> seams{2, 32};
+    EXPECT_EQ(inkedColumns(scene.edges(), 1.5, 93, 290), seams) << "the cut bar leaves the seam to its taller neighbour";
+}
+
+TEST(UgrCandleCpu, JoinedVolumeDrawsOneStraightSeamInsideTheTallerBar) {
+    struct Case {
+        std::array<double, 3> volume;
+        std::vector<int> shared, above; // dark columns below and above the shorter bars' tops
+    };
+    const auto check = [](double dpr, int c, const Case& expected) {
+        const auto& [volume, shared, above] = expected;
+        SCOPED_TRACE(::testing::Message() << "dpr=" << dpr << " column=" << c << " volumes=" << volume[0] << ","
+                                          << volume[1] << "," << volume[2]);
+        VolumeCpuScene scene(1000, dpr, c);
+        scene.join({{1000, 2000, 1, 2, 1, 2, volume[0]}, {2000, 3000, 2, 2, 1, 1, volume[1]},
+                    {3000, 4000, 1, 2, 1, 2, volume[2]}});
+        // The band is 44 logical pixels: volume 4 fills it and volume 2 fills half.
+        const int bottom = qRound(200 * dpr), step = qRound(178 * dpr), top = qRound(156 * dpr);
+        const auto inked = [&](int row) { return inkedColumns(scene.edges(), dpr, 3 * c, row); };
+        for (int row = top + 1; row < bottom - 1; ++row)
+            if (row != step) ASSERT_EQ(inked(row), row < step ? above : shared) << "device row " << row;
+        // The horizontal rims must continue each tall side without a hole or a second coat.
+        for (int row : {top, step, bottom - 1}) {
+            const auto columns = inked(row);
+            for (int side : above)
+                ASSERT_EQ(std::count(columns.begin(), columns.end(), side), 1) << "row " << row << " side " << side;
+        }
+    };
+    // Four device pixels is the narrowest bar with an edge. At 1.5x its logical width rounds just below 4 / 1.5.
+    for (double dpr : {1., 1.5, 2.}) for (int c : {4, 40}) {
+        check(dpr, c, {{2, 4, 2}, {0, c, 2*c - 1, 3*c - 1}, {c, 2*c - 1}});
+        check(dpr, c, {{4, 2, 4}, {0, c - 1, 2*c, 3*c - 1}, {0, c - 1, 2*c, 3*c - 1}});
+        check(dpr, c, {{2, 2, 4}, {0, c - 1, 2*c, 3*c - 1}, {2*c, 3*c - 1}});
+        check(dpr, c, {{4, 4, 2}, {0, c - 1, 2*c - 1, 3*c - 1}, {0, c - 1, 2*c - 1}});
+    }
+}
+
+TEST(UgrCandleCpu, JoinedVolumeKeepsItsOwnEdgeBesideThinBarsGapsAndTheGutter) {
+    for (double dpr : {1., 1.5, 2.}) {
+        SCOPED_TRACE(dpr);
+        VolumeCpuScene scene(1000, dpr, 40); // 25 ms per device pixel
+        scene.volume.setSymbol("EQ:AAPL");
+        // Device columns 0-24, a three-pixel bar 24-27, 27-51, a gap, 60-84 and a four-pixel bar 84-88.
+        scene.join({{1000, 1600, 1, 2, 1, 2, 2}, {1600, 1675, 1, 2, 1, 2, 4}, {1675, 2275, 1, 2, 1, 2, 4},
+                    {2500, 3100, 1, 2, 1, 2, 2}, {3100, 3200, 1, 2, 1, 2, 4}});
+        ASSERT_EQ(scene.geometry()->vertexCount(), 5 * 6);
+        const std::vector<int> shared{0, 23, 27, 50, 60, 84, 87}, above{27, 50, 84, 87};
+        EXPECT_EQ(inkedColumns(scene.edges(), dpr, 120, qRound(190 * dpr)), shared);
+        EXPECT_EQ(inkedColumns(scene.edges(), dpr, 120, qRound(167 * dpr)), above);
+    }
+    for (double dpr : {1., 2.}) {
+        SCOPED_TRACE(dpr);
+        VolumeCpuScene scene(1000, dpr, 40);
+        VolumePaneGeometry pane;
+        pane.attach(scene.volume);
+        pane.setGutterWidth(68);
+        const auto cropped = [&](int plot) {
+            pane.setWidth(plot / dpr + 68);
+            pane.submit();
+            scene.join({{1000, 2000, 1, 2, 1, 2, 2}, {2000, 3000, 1, 2, 1, 2, 2}, {3000, 4000, 1, 2, 1, 2, 4}});
+            const auto* edges = static_cast<QSGGeometryNode*>(pane.root->firstChild()->firstChild())->geometry();
+            return inkedColumns(edges, dpr, 120, qRound(54 * dpr));
+        };
+        const std::vector<int> partial{0, 39, 80}, hidden{0, 39, 79};
+        EXPECT_EQ(cropped(100), partial) << "a cut bar owns its seam but gets no edge at the gutter";
+        EXPECT_EQ(cropped(80), hidden) << "a bar wholly under the gutter cannot take the seam";
+    }
 }
 
 TEST(UgrCandleCpu, InsetVolumeEdgesLeaveTheBarBoundsAndSmallMarksIntact) {
@@ -7257,6 +7344,27 @@ TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialB
         EXPECT_EQ(image.pixel(join, bottom - 3), qRgb(237, 24, 202))
             << "exactly one dark pixel, with a fill on either side of the boundary";
         if (separate) {
+            // Both sides of the peak are one uninterrupted dark column inside it, from its top to the baseline.
+            const auto peakFill = qRgb(24, 226, 189), peakRim = qRgb(3, 32, 27), sideFill = qRgb(237, 24, 202);
+            const int rise = qRound(frame.mapping.timeToScreenX(peak) * dpr);
+            ASSERT_GT(rise, 1);
+            const int step = bottom - qRound(band * dpr * .5);
+            for (int y = bottom - height; y < bottom; ++y) {
+                SCOPED_TRACE(y);
+                ASSERT_EQ(image.pixel(rise, y), peakRim);
+                ASSERT_EQ(image.pixel(join - 1, y), peakRim);
+                if (y > bottom - height && y < bottom - 1) {
+                    ASSERT_EQ(image.pixel(rise + 1, y), peakFill);
+                    ASSERT_EQ(image.pixel(join - 2, y), peakFill);
+                }
+                if (y > step + 1 && y < bottom - 1) {
+                    ASSERT_EQ(image.pixel(rise - 1, y), sideFill);
+                    ASSERT_EQ(image.pixel(join, y), sideFill);
+                } else if (y < step - 1) {
+                    ASSERT_FALSE(ink(image.pixel(rise - 1, y)));
+                    ASSERT_NE(image.pixel(rise - 1, y), qRgb(33, 3, 29));
+                }
+            }
             EXPECT_EQ(rect.width() - surface->property("gutterWidth").toDouble(), chart->width());
             EXPECT_EQ(rect.height(), look.volumePanePx);
             EXPECT_EQ(rect.top(), chart->height() + (chart->layers()->footerCells() ? 74 : 57));
