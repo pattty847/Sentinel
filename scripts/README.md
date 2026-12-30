@@ -55,13 +55,14 @@ the regular open. Candles use only the 15m bars Yahoo returned. Quiet slots are
 not filled, and four hours without a bar have no candle. The candle's open is its
 first returned bar's open, which can be later than the candle's start time.
 
-The 15m and 4h charts shade the hours outside regular trading. Premarket and
-after-hours are the hours Yahoo announces for each day, so a quiet slot is shaded
-too. Overnight runs from an announced after-hours close to the announced premarket
-open of the very next date. Weekends, holidays and dates with missing, malformed
-or overlapping hours stay unshaded, and so do the nights beside them. A gap in the
-bars never marks a session. The hours come from the stored page the bars come from,
-and unusable hours never remove a bar.
+The 15m and 4h stock charts shade the premarket and after-hours periods Yahoo
+reports, even when no trades occurred. Overnight shading needs an after-hours
+close and a premarket open on the very next New York date. A Friday close and
+a Monday open cannot form a band. If Yahoo supplies only premarket and regular
+hours, the premarket keeps its shading and the following night stays plain.
+Malformed or overlapping hours suppress shading for that date and both adjacent
+nights. The schedule comes from the same stored page as the bars. A gap in the
+bars never marks a session, and unusable hours never remove a bar.
 
 Yahoo intraday volume may differ from daily totals. Extended volume can be missing
 or zero. Quotes can be delayed and do not supply candle opens or volume.
