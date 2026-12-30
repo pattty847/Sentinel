@@ -317,6 +317,8 @@ add_library(sentinel_chart_core STATIC
     chart/core/LivePlacement.cpp
     chart/core/MidLock.hpp
     chart/core/MidLock.cpp
+    chart/core/KeyboardPan.hpp
+    chart/core/KeyboardPan.cpp
     chart/core/PriceLine.hpp
     chart/core/PriceLine.cpp
     chart/core/Crosshair.hpp

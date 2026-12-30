@@ -28,6 +28,10 @@ public:
     void mouseRelease(QMouseEvent* event);
     void wheel(QWheelEvent* event);
     bool nativeGesture(QEvent* event);
+    // The plot's view keys on a time axis: F frames the recent candles, arrows and Shift+WASD
+    // pan. True when the key was taken. An execution axis, and any other owner of the
+    // keyboard, take none of them.
+    bool viewKey(int key, Qt::KeyboardModifiers modifiers, bool autoRepeat);
     // The pointer mode (the crosshair setting): on, the item takes hover moves, shows the
     // cross cursor and feeds the crosshair layer; off, the regular arrow and no guides.
     void setCrosshair(bool on);
@@ -39,6 +43,7 @@ public:
 private:
     bool itemHover(QEvent*);
     bool keyPress(QKeyEvent&);
+    bool ownsKeys() const;
     void point(QPointF at, const void* pane = nullptr);
     void repoint();
     std::pair<qint64, qint64> clockWindow(std::pair<qint64, qint64> shown);

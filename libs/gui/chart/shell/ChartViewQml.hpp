@@ -76,6 +76,10 @@ public:
     Q_INVOKABLE void panRight();
     Q_INVOKABLE void panUp();
     Q_INVOKABLE void panDown();
+    // The focused plot's view keys (ChartInputRouter::viewKey). True: the key was taken.
+    Q_INVOKABLE bool pressViewKey(int key, int modifiers, bool autoRepeat);
+    Q_INVOKABLE bool releaseViewKey(int key, bool autoRepeat);
+    Q_INVOKABLE void stopKeyboardPan();
     Q_INVOKABLE void enableAutoScroll(bool enabled);
 signals:
     void autoScrollEnabledChanged();

@@ -11,6 +11,7 @@
 #include "models/ChartInstrument.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "models/TimeAxisModel.hpp"
+#include "render/PaperTradeOverlayModel.hpp"
 #include "themes/FontManager.hpp"
 #include "themes/HeaderMenuStyle.hpp"
 #include "themes/ThemeManager.hpp"
@@ -32,6 +33,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <gtest/gtest.h>
+#include <memory>
+#include <vector>
 
 struct MainWindowSymbolLifecyclePeer {
     static void prepareCapture(MainWindowGPU& window) {
@@ -79,6 +82,456 @@ protected:
     QQuickItem* entry() const { return root->findChild<QQuickItem*>("intervalField"); }
     bool editing() const { return entry() && entry()->hasActiveFocus(); }
 };
+
+// A focused plot with held candles and an injected frame clock. Keys go through the window.
+class ChartNavigation : public ChartKeys {
+protected:
+    static constexpr qint64 minute = 60'000, origin = 1'700'000'040'000;
+    CandleSeriesBuffer buffer;
+    UnifiedGridRenderer* canvas = nullptr;
+    chart::ChartViewQml* camera = nullptr;
+    qint64 now = 1000;
+
+    void SetUp() override {
+        ChartKeys::SetUp();
+        if (HasFatalFailure()) return;
+        canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+        ASSERT_TRUE(canvas);
+        camera = canvas->view();
+        canvas->setZoomClockForTest([this] { return now; });
+        // The older candles trade ten times higher than the newest 130.
+        std::vector<CandleSeriesBuffer::CandleBar> bars;
+        for (int i = 0; i < 300; ++i) {
+            const auto t = origin + i * minute;
+            const double base = i < 170 ? 1000 : 100;
+            bars.push_back({t, t + minute, base, base + 5, base - 5, base + 1, 1.0});
+        }
+        buffer.applyHistory("BTC-USD", minute, bars);
+        canvas->setActiveSymbol("BTC-USD");
+        camera->setTimeframe(minute);
+        canvas->setCandleBuffer(&buffer);
+        place();
+        ASSERT_TRUE(QTest::qWaitFor([&] { return canvas->currentTimeAxisMapping().valid; }));
+    }
+    void TearDown() override {
+        if (!canvas) return;
+        canvas->setCandleBuffer(nullptr);
+        canvas->setZoomClockForTest({});
+    }
+    // A detached view of old candles with a manual price.
+    void place() {
+        camera->setAutoPriceScale(false);
+        camera->enableAutoScroll(false);
+        camera->setViewport(origin + 20 * minute, origin + 120 * minute, 900, 1100);
+    }
+    qint64 moved() const { return camera->getVisibleTimeStart() - (origin + 20 * minute); }
+    void frame(qint64 ms) {
+        now += ms;
+        canvas->ensurePolished();
+    }
+    void frames(qint64 ms) {
+        frame(0);
+        for (qint64 t = 0; t < ms; t += 10) frame(10);
+    }
+    void send(QEvent::Type type, int code, Qt::KeyboardModifiers mods = {}, bool repeat = false) {
+        QKeyEvent event(type, code, mods, QString(), repeat);
+        QCoreApplication::sendEvent(view, &event);
+    }
+    // The view keys do nothing, whatever owns the keyboard now.
+    void expectNoViewKeys(const char* owner) {
+        SCOPED_TRACE(owner);
+        const bool follow = camera->autoScrollEnabled(), automatic = camera->autoPriceScale();
+        const auto start = camera->getVisibleTimeStart(), end = camera->getVisibleTimeEnd();
+        for (int code : {Qt::Key_F, Qt::Key_Left, Qt::Key_Right}) {
+            QTest::keyPress(view, Qt::Key(code));
+            frames(400);
+            QTest::keyRelease(view, Qt::Key(code));
+        }
+        QTest::keyPress(view, Qt::Key_A, Qt::ShiftModifier);
+        frames(400);
+        QTest::keyRelease(view, Qt::Key_A, Qt::ShiftModifier);
+        EXPECT_EQ(camera->getVisibleTimeStart(), start);
+        EXPECT_EQ(camera->getVisibleTimeEnd(), end);
+        EXPECT_EQ(camera->autoScrollEnabled(), follow);
+        EXPECT_EQ(camera->autoPriceScale(), automatic);
+    }
+};
+
+TEST_F(ChartNavigation, FFramesTheRecentCandlesOnBothAxes) {
+    key(Qt::Key_F, Qt::ShiftModifier);
+    key(Qt::Key_F, Qt::ControlModifier);
+    EXPECT_EQ(moved(), 0);
+    key(Qt::Key_F);
+    const auto start = camera->getVisibleTimeStart(), end = camera->getVisibleTimeEnd(), newest = origin + 300 * minute;
+    EXPECT_NEAR(double(start), double(origin + 200 * minute), double(minute));
+    EXPECT_GE(end, newest + minute) << "the usual right padding";
+    EXPECT_LE(end, newest + 10 * minute);
+    EXPECT_LT(camera->getMinPrice(), 95);
+    EXPECT_GT(camera->getMaxPrice(), 105);
+    EXPECT_LT(camera->getMaxPrice(), 200);
+    EXPECT_TRUE(camera->autoPriceScale());
+    EXPECT_FALSE(camera->autoScrollEnabled());
+}
+
+TEST_F(ChartNavigation, FWithoutCandlesLeavesTheViewAlone) {
+    canvas->setCandleBuffer(nullptr);
+    const auto version = canvas->getViewState()->getViewportVersion();
+    key(Qt::Key_F);
+    EXPECT_EQ(canvas->getViewState()->getViewportVersion(), version);
+    EXPECT_FALSE(camera->autoPriceScale());
+}
+
+TEST_F(ChartNavigation, FCountsStockCandlesAcrossAWeekend) {
+    constexpr qint64 quarter = 900'000, day = 86'400'000;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (int date = 0; date < 58; ++date) // Monday to Friday, ending on a Tuesday
+        for (int i = 0; date % 7 < 5 && i < 26; ++i) {
+            const qint64 t = 20'000 * day + date * day + (58 + i) * quarter;
+            bars.push_back({t, t + quarter, 100, 105, 95, 101, 1.0});
+        }
+    const qint64 newest = bars.back().timeEndMs, first = bars[bars.size() - 100].timeStartMs;
+    buffer.replaceObserved("EQ:ABC", quarter, bars);
+    root->setProperty("symbol", "EQ:ABC");
+    canvas->setActiveSymbol("EQ:ABC");
+    camera->setTimeframe(quarter);
+    camera->setViewport(newest - 2000 * quarter, newest - 1900 * quarter, 50, 150);
+    key(Qt::Key_F);
+    EXPECT_NEAR(double(camera->getVisibleTimeStart()), double(first), double(quarter));
+    EXPECT_GT(camera->getVisibleTimeEnd(), newest);
+    EXPECT_GT(newest - first, 400 * quarter) << "the fixture spans a weekend";
+    const auto start = camera->getVisibleTimeStart();
+    key(Qt::Key_Left);
+    EXPECT_LT(camera->getVisibleTimeStart(), start) << "stock charts pan too";
+}
+
+TEST_F(ChartNavigation, ArrowsAndShiftWasdTapOneStep) {
+    struct { Qt::Key code; Qt::KeyboardModifiers mods; int bars; int rise; } taps[] = {
+        {Qt::Key_Left, {}, -1, 0},                {Qt::Key_Right, {}, 1, 0},
+        {Qt::Key_Up, {}, 0, 1},                   {Qt::Key_Down, {}, 0, -1},
+        {Qt::Key_Left, Qt::KeypadModifier, -1, 0}, {Qt::Key_A, Qt::ShiftModifier, -1, 0},
+        {Qt::Key_D, Qt::ShiftModifier, 1, 0},     {Qt::Key_W, Qt::ShiftModifier, 0, 1},
+        {Qt::Key_S, Qt::ShiftModifier, 0, -1}};
+    for (const auto& tap : taps) {
+        SCOPED_TRACE(tap.code);
+        place();
+        camera->enableAutoScroll(true); // no live anchor: the view stays
+        ASSERT_EQ(moved(), 0);
+        key(tap.code, tap.mods);
+        frames(500);
+        EXPECT_EQ(moved(), tap.bars * minute);
+        EXPECT_NEAR(camera->getMinPrice(), 900 + tap.rise * 10, 1) << "about 5% of the height";
+        EXPECT_EQ(camera->autoScrollEnabled(), tap.bars == 0) << "a time move sticks";
+    }
+}
+
+TEST_F(ChartNavigation, AVerticalTapTakesPriceFromTheAutoScaleAndTheMidLock) {
+    camera->setAutoPriceScale(true);
+    key(Qt::Key_Up);
+    EXPECT_FALSE(camera->autoPriceScale());
+    camera->setLockToMid(true);
+    key(Qt::Key_S, Qt::ShiftModifier);
+    EXPECT_FALSE(camera->lockToMid());
+}
+
+TEST_F(ChartNavigation, AHoldFlowsAndStopsOnRelease) {
+    QTest::keyPress(view, Qt::Key_Right);
+    frames(150);
+    EXPECT_EQ(moved(), minute) << "still the tap";
+    frames(300);
+    const auto early = moved();
+    EXPECT_GT(early, minute);
+    for (int i = 0; i < 20; ++i) send(QEvent::KeyPress, Qt::Key_Right, {}, true);
+    EXPECT_EQ(moved(), early) << "key repeat adds nothing";
+    frames(300);
+    EXPECT_GT(moved(), early);
+    QTest::keyRelease(view, Qt::Key_Right);
+    const auto stopped = moved();
+    frames(500);
+    EXPECT_EQ(moved(), stopped);
+}
+
+TEST_F(ChartNavigation, ShiftAPansWhilePlainAAndLStillToggleFollow) {
+    for (auto code : {Qt::Key_A, Qt::Key_L}) {
+        key(code);
+        EXPECT_TRUE(camera->autoScrollEnabled());
+        key(code);
+        EXPECT_FALSE(camera->autoScrollEnabled());
+    }
+    EXPECT_EQ(moved(), 0);
+    // Shift comes up first, so the held A repeats without it.
+    send(QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier);
+    send(QEvent::KeyPress, Qt::Key_A, Qt::ShiftModifier);
+    send(QEvent::KeyRelease, Qt::Key_Shift);
+    for (int i = 0; i < 3; ++i) send(QEvent::KeyPress, Qt::Key_A, {}, true);
+    frames(500);
+    send(QEvent::KeyRelease, Qt::Key_A);
+    EXPECT_FALSE(camera->autoScrollEnabled());
+    EXPECT_EQ(moved(), -minute);
+}
+
+TEST_F(ChartNavigation, AFocusChangeStopsAHoldAndItsRepeatsDoNotResumeIt) {
+    auto* axis = root->findChild<QQuickItem*>("priceAxisControl");
+    ASSERT_TRUE(axis);
+    QTest::keyPress(view, Qt::Key_Right);
+    frames(400);
+    const auto stopped = moved();
+    axis->forceActiveFocus();
+    root->forceActiveFocus(); // back before any frame ran
+    send(QEvent::KeyPress, Qt::Key_Right, {}, true);
+    frames(400);
+    EXPECT_EQ(moved(), stopped);
+    QTest::keyRelease(view, Qt::Key_Right);
+
+    // Another window takes the keyboard, and the release with it.
+    QTest::keyPress(view, Qt::Key_D, Qt::ShiftModifier);
+    frames(400);
+    const auto left = moved();
+    EXPECT_GT(left, stopped);
+    QDialog dialog(&host);
+    QLineEdit text(&dialog);
+    dialog.open();
+    text.setFocus();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return text.hasFocus(); }));
+    frames(400);
+    EXPECT_EQ(moved(), left);
+    dialog.reject();
+    host.activateWindow();
+    view->requestActivate();
+    root->forceActiveFocus();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return view->isActive() && root->hasActiveFocus(); }));
+    send(QEvent::KeyPress, Qt::Key_D, Qt::ShiftModifier, true);
+    frames(400);
+    EXPECT_EQ(moved(), left);
+}
+
+TEST_F(ChartNavigation, OtherOwnersKeepTheirKeys) {
+    for (const char* name : {"priceAxisControl", "followLiveButton"}) {
+        auto* item = root->findChild<QQuickItem*>(name);
+        ASSERT_TRUE(item);
+        item->forceActiveFocus();
+        expectNoViewKeys(name);
+    }
+    auto* time = root->findChild<QQuickItem*>("timeAxisControl");
+    ASSERT_TRUE(time);
+    time->forceActiveFocus();
+    const auto price = camera->getMinPrice();
+    key(Qt::Key_Up);
+    EXPECT_EQ(camera->getMinPrice(), price) << "the time axis has no vertical key";
+    const auto span = camera->getVisibleTimeEnd() - camera->getVisibleTimeStart();
+    key(Qt::Key_Right);
+    EXPECT_LT(camera->getVisibleTimeEnd() - camera->getVisibleTimeStart(), span) << "its arrows still zoom";
+
+    root->forceActiveFocus();
+    auto* editor = qobject_cast<chart::DrawingEditor*>(camera->drawings());
+    ASSERT_TRUE(editor);
+    editor->pointer(true);
+    expectNoViewKeys("a press or a stroke in progress");
+    editor->pointer(false);
+
+    key(Qt::Key_1);
+    ASSERT_TRUE(editing());
+    expectNoViewKeys("interval entry");
+    key(Qt::Key_Escape);
+    key(Qt::Key_Slash);
+    ASSERT_TRUE(model->searchOpen());
+    key(Qt::Key_F);
+    key(Qt::Key_A, Qt::ShiftModifier);
+    EXPECT_EQ(model->control("headerSymbolField")->property("text").toString().toLower(), "fa");
+    expectNoViewKeys("search");
+    key(Qt::Key_Escape);
+
+    auto* menu = model->chartMenu();
+    model->openMenu("chart", model->control("headerSettings"));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return QApplication::activePopupWidget() == menu; }));
+    expectNoViewKeys("a menu");
+    menu->close();
+}
+
+TEST_F(ChartNavigation, APressOnThePlotOrALowerPaneReturnsTheKeys) {
+    canvas->layers()->writeFlowFooter(true);
+    auto* pane = root->findChild<QQuickItem*>("flowFooterPane");
+    auto* axis = root->findChild<QQuickItem*>("priceAxisControl");
+    ASSERT_TRUE(pane && axis);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return pane->isVisible(); }));
+    const auto inPane = pane->mapToScene({200, pane->height() / 2}).toPoint();
+    for (const auto at : {canvas->mapToScene({200, 200}).toPoint(), inPane}) {
+        axis->forceActiveFocus();
+        QTest::mouseClick(view, Qt::LeftButton, {}, at);
+        EXPECT_TRUE(root->hasActiveFocus());
+        const auto before = moved();
+        key(Qt::Key_Left);
+        EXPECT_EQ(moved(), before - minute);
+    }
+}
+
+// The production paper overlay with a simulated long position at $100. Nothing here can place
+// an order: the model has no trading client, and a request would show in `requests`.
+class RiskDrag : public ChartNavigation {
+protected:
+    PaperTradeOverlayModel* paper = nullptr;
+    std::unique_ptr<QSignalSpy> requests;
+
+    void SetUp() override {
+        ChartNavigation::SetUp();
+        if (HasFatalFailure()) return;
+        paper = root->findChild<PaperTradeOverlayModel*>("paperTradeOverlayModel");
+        ASSERT_TRUE(paper);
+        requests = std::make_unique<QSignalSpy>(paper, &PaperTradeOverlayModel::applyAttachedRiskRequested);
+        paper->onPositionUpdated({"BTC-USD", 0.3, 100.0, 0.0, 0.0});
+    }
+    // A resting chart. The overlay re-reads the scale when the view changes, which is before the
+    // changed view is drawn, and on each live tick after that. This fixture has no feed, so it
+    // sends the one tick that brings the overlay to rest on the drawn frame.
+    void reset() {
+        paper->discardStagedRisk();
+        camera->setAutoPriceScale(false);
+        camera->enableAutoScroll(false);
+        camera->setViewport(origin + 20 * minute, origin + 120 * minute, 90, 110);
+        root->forceActiveFocus();
+        ASSERT_TRUE(drawn());
+        emit canvas->liveRenderTick();
+    }
+    // Lets the window draw until its published frame shows the stored view.
+    bool drawn() {
+        return QTest::qWaitFor([&] {
+            const auto frame = canvas->currentFrameContext();
+            return frame.viewportTimeStart == camera->getVisibleTimeStart() &&
+                   frame.viewportTimeEnd == camera->getVisibleTimeEnd() &&
+                   frame.viewportMinPrice == camera->getMinPrice() && frame.viewportMaxPrice == camera->getMaxPrice();
+        });
+    }
+    // A held key as the app sees it: each step of the pan is drawn before the next one.
+    void drawnFrames(qint64 ms) {
+        frame(0);
+        for (qint64 t = 0; t < ms; t += 20) {
+            frame(20);
+            ASSERT_TRUE(drawn());
+        }
+    }
+    static QQuickItem* visual(QQuickItem* parent, const QString& name) {
+        if (parent->objectName() == name) return parent;
+        for (auto* child : parent->childItems())
+            if (auto* found = visual(child, name)) return found;
+        return nullptr;
+    }
+    QString leg() const { return paper->riskState()["draggingLeg"].toString(); }
+    double staged(const QString& wanted) const {
+        return paper->riskState()[wanted == "tp" ? "takeProfitPrice" : "stopLossPrice"].toDouble();
+    }
+    // Presses the TP or SL launcher where it is on screen now.
+    void grab(const QString& wanted, QPoint& at) {
+        auto* row = visual(root, "positionActionRow");
+        ASSERT_TRUE(row && row->isVisible());
+        at = row->mapToScene({wanted == "tp" ? 8 : row->width() - 8, row->height() / 2}).toPoint();
+        QTest::mousePress(view, Qt::LeftButton, {}, at);
+        ASSERT_EQ(leg(), wanted);
+        ASSERT_TRUE(root->hasActiveFocus()) << "the drag leaves the plot focused";
+    }
+    // Moves the grabbed leg to its own side of the entry price.
+    void pull(const QString& wanted, QPoint& at, double& price) {
+        at += QPoint(0, wanted == "tp" ? -60 : 60);
+        QTest::mouseMove(view, at);
+        price = staged(wanted);
+        ASSERT_TRUE(wanted == "tp" ? price > 100 : price > 0 && price < 100) << price;
+    }
+    std::vector<double> bounds() const {
+        return {double(camera->getVisibleTimeStart()), double(camera->getVisibleTimeEnd()), camera->getMinPrice(),
+                camera->getMaxPrice()};
+    }
+};
+
+TEST_F(RiskDrag, ADragThatIsUnderWayWithholdsTheViewKeys) {
+    for (const QString& wanted : {QString("tp"), QString("sl")}) {
+        SCOPED_TRACE(wanted.toStdString());
+        ASSERT_NO_FATAL_FAILURE(reset());
+        QPoint at;
+        double price = 0;
+        ASSERT_NO_FATAL_FAILURE(grab(wanted, at));
+        ASSERT_NO_FATAL_FAILURE(pull(wanted, at, price));
+        const auto before = bounds();
+        expectNoViewKeys("a risk drag");
+        for (auto code : {Qt::Key_W, Qt::Key_S, Qt::Key_D}) key(code, Qt::ShiftModifier);
+        key(Qt::Key_Up);
+        // A held Shift+A that loses Shift: no pan, and no follow from its plain repeats.
+        send(QEvent::KeyPress, Qt::Key_A, Qt::ShiftModifier);
+        send(QEvent::KeyRelease, Qt::Key_Shift);
+        for (int i = 0; i < 3; ++i) send(QEvent::KeyPress, Qt::Key_A, {}, true);
+        EXPECT_FALSE(camera->autoScrollEnabled());
+        send(QEvent::KeyRelease, Qt::Key_A);
+        // This one stays down past the end of the drag.
+        send(QEvent::KeyPress, Qt::Key_Up);
+        frames(400);
+        EXPECT_EQ(bounds(), before);
+        ASSERT_TRUE(drawn()); // the price is read from the drawn scale
+        QTest::mouseMove(view, at + QPoint(5, 0));
+        EXPECT_DOUBLE_EQ(staged(wanted), price) << "the same height is still the same price";
+
+        QTest::mouseRelease(view, Qt::LeftButton, {}, at + QPoint(5, 0));
+        EXPECT_TRUE(leg().isEmpty());
+        EXPECT_TRUE(paper->riskConfirmVisible()) << "still waits for Confirm";
+        EXPECT_EQ(requests->count(), 0);
+        send(QEvent::KeyPress, Qt::Key_Up, {}, true);
+        frames(400);
+        EXPECT_EQ(bounds(), before) << "a repeat is not a new press";
+        send(QEvent::KeyRelease, Qt::Key_Up);
+        key(Qt::Key_Left);
+        EXPECT_EQ(moved(), -minute);
+        key(Qt::Key_F);
+        EXPECT_TRUE(camera->autoPriceScale());
+    }
+}
+
+TEST_F(RiskDrag, ADragThatBeginsStopsAHeldPan) {
+    struct { Qt::Key code; Qt::KeyboardModifiers mods; const char* leg; } holds[] = {
+        {Qt::Key_Right, {}, "tp"}, {Qt::Key_W, Qt::ShiftModifier, "tp"},
+        {Qt::Key_Right, {}, "sl"}, {Qt::Key_W, Qt::ShiftModifier, "sl"}};
+    for (const auto& hold : holds) {
+        SCOPED_TRACE(testing::Message() << hold.leg << " key=" << int(hold.code));
+        ASSERT_NO_FATAL_FAILURE(reset());
+        QTest::keyPress(view, hold.code, hold.mods);
+        const auto tapped = bounds();
+        ASSERT_NO_FATAL_FAILURE(drawnFrames(400));
+        ASSERT_NE(bounds(), tapped) << "the pan flows";
+        QPoint at;
+        double price = 0;
+        ASSERT_NO_FATAL_FAILURE(grab(hold.leg, at));
+        const auto stopped = bounds();
+        ASSERT_NO_FATAL_FAILURE(pull(hold.leg, at, price));
+        frames(400);
+        send(QEvent::KeyPress, hold.code, hold.mods, true);
+        frames(400);
+        EXPECT_EQ(bounds(), stopped);
+        ASSERT_TRUE(drawn());
+        at += QPoint(5, 0);
+        QTest::mouseMove(view, at);
+        EXPECT_DOUBLE_EQ(staged(hold.leg), price) << "the same height is still the same price";
+        QTest::mouseRelease(view, Qt::LeftButton, {}, at);
+        EXPECT_TRUE(leg().isEmpty());
+        send(QEvent::KeyPress, hold.code, hold.mods, true);
+        frames(400);
+        EXPECT_EQ(bounds(), stopped) << "ending the drag does not resume the hold";
+        QTest::keyRelease(view, hold.code, hold.mods);
+        QTest::keyPress(view, hold.code, hold.mods);
+        frames(400);
+        EXPECT_NE(bounds(), stopped) << "a new press pans again";
+        QTest::keyRelease(view, hold.code, hold.mods);
+        EXPECT_EQ(requests->count(), 0);
+    }
+}
+
+TEST_F(ChartNavigation, AnExecutionAxisKeepsItsArrowStepsAndHasNoFit) {
+    root->setProperty("symbol", "TICK:BTC-USD");
+    canvas->setActiveSymbol("TICK:BTC-USD");
+    camera->setAutoPriceScale(false);
+    camera->setViewport(0, 100'000, 50, 150);
+    key(Qt::Key_F);
+    key(Qt::Key_D, Qt::ShiftModifier);
+    EXPECT_EQ(camera->getVisibleTimeStart(), 0);
+    key(Qt::Key_Right);
+    EXPECT_EQ(camera->getVisibleTimeStart(), 10'000);
+    key(Qt::Key_Up);
+    EXPECT_NEAR(camera->getMinPrice(), 60, 1e-9);
+}
 
 TEST_F(ChartKeys, SlashReusesSearchWithSelectionAndDoesNotReopenWhileTyping) {
     key(Qt::Key_Slash);
@@ -590,6 +1043,8 @@ TEST_F(ChartKeys, ShortcutReferenceOpensByKeyboardAndBothMenus) {
     EXPECT_TRUE(labels.contains("Quick Search"));
     EXPECT_TRUE(labels.contains("Timeframe"));
     EXPECT_TRUE(labels.contains("F12"));
+    EXPECT_TRUE(labels.contains("Fit recent candles"));
+    EXPECT_TRUE(labels.contains("Arrows or Shift+WASD"));
     EXPECT_FALSE(labels.contains("F2"));
     EXPECT_FALSE(labels.join(' ').contains("Buy"));
     capture("shortcuts", help->grab().toImage());

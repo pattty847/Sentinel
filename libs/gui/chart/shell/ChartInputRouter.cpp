@@ -5,6 +5,7 @@
 #include "models/DisplayTime.hpp"
 #include "models/PriceUnits.hpp"
 #include "render/GridViewState.hpp"
+#include <QApplication>
 #include <QHoverEvent>
 #include <QTimeZone>
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <QWheelEvent>
 
 static_assert(int(Qt::NoScrollPhase) == chart::WheelInterpreter::kNoScrollPhase);
@@ -79,6 +81,8 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
             repoint();
         }
     });
+    view.keyboardPan().setOwnsKeys([this] { return ownsKeys(); });
+    QObject::connect(&view.keyboardPan(), &KeyboardPan::polishRequested, &item, [this] { item_.polish(); });
     hold_.setSingleShot(true);
     hold_.setTimerType(Qt::PreciseTimer);
     // The timer may run before queued mouse events. Show the cue without
@@ -92,6 +96,7 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
 }
 
 void ChartInputRouter::select(const QString& symbol) {
+    view_.keyboardPan().stop();
     cancel();
     editor.disarm();
     clockWindow_ = {};
@@ -251,6 +256,7 @@ bool ChartInputRouter::route(QEvent* e) {
         editor.disarm();
         break;
     case QEvent::WindowDeactivate: case QEvent::Hide:
+        view_.keyboardPan().stop();
         editor.disarm();
         editor.interrupted(true);
         cancel();
@@ -263,6 +269,25 @@ bool ChartInputRouter::route(QEvent* e) {
     default: break;
     }
     return nativeGesture(e);
+}
+
+// The plot has the keyboard while this item or the chart body around it has active focus.
+// An axis, a button, a text field or another window has it otherwise; a menu can be open
+// without taking the scene's focus.
+bool ChartInputRouter::ownsKeys() const {
+    const auto* window = item_.window();
+    const auto* focus = window ? window->activeFocusItem() : nullptr;
+    return focus && focus != window->contentItem() && (focus == &item_ || focus->isAncestorOf(&item_)) &&
+           !editor.ownsInput() && !QApplication::activePopupWidget() && !QApplication::activeModalWidget();
+}
+
+bool ChartInputRouter::viewKey(int key, Qt::KeyboardModifiers modifiers, bool autoRepeat) {
+    if (view_.keyboardPan().press(key, modifiers, autoRepeat)) return true;
+    if (key != Qt::Key_F || (modifiers & ~Qt::KeyboardModifiers(Qt::KeypadModifier)) || !ownsKeys() ||
+        instrument::executionAxis(view_.session().symbol))
+        return false;
+    if (!autoRepeat) view_.commands().fitRecentCandles();
+    return true;
 }
 
 bool ChartInputRouter::keyPress(QKeyEvent& key) {

@@ -110,4 +110,12 @@ void ChartViewQml::panRight() { controller_->commands().panRight(); }
 void ChartViewQml::panUp() { controller_->commands().panUp(); }
 
 void ChartViewQml::panDown() { controller_->commands().panDown(); }
+
+bool ChartViewQml::pressViewKey(int key, int modifiers, bool autoRepeat) {
+  return input_ && input_->viewKey(key, Qt::KeyboardModifiers::fromInt(modifiers), autoRepeat);
+}
+
+bool ChartViewQml::releaseViewKey(int key, bool autoRepeat) { return controller_->keyboardPan().release(key, autoRepeat); }
+
+void ChartViewQml::stopKeyboardPan() { controller_->keyboardPan().stop(); }
 } // namespace chart

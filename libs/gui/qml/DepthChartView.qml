@@ -420,7 +420,11 @@ Rectangle {
                     cursorShape: root.headerModel && root.headerModel.crosshair ? Qt.CrossCursor : Qt.ArrowCursor
                     onEntered: modelData.hoverAt(mouseX, mouseY)
                     onExited: modelData.hoverEnd()
-                    onPressed: function(mouse) { unifiedGridRenderer.view.beginPanAt(mouse.x, 0) }
+                    onPressed: function(mouse) {
+                        // As on the price plot, a press takes the keyboard back from an axis or a button.
+                        if (!root.plotFocused) root.forceActiveFocus(Qt.MouseFocusReason)
+                        unifiedGridRenderer.view.beginPanAt(mouse.x, 0)
+                    }
                     onPositionChanged: function(mouse) {
                         modelData.hoverAt(mouse.x, mouse.y)
                         if (pressed) unifiedGridRenderer.view.updatePanAt(mouse.x, 0)
@@ -1688,6 +1692,16 @@ Rectangle {
     }
 
     focus: true
+    readonly property bool plotFocused: activeFocus || unifiedGridRenderer.activeFocus
+    // The release of a held key goes to whatever has the keyboard next.
+    onPlotFocusedChanged: if (!plotFocused) unifiedGridRenderer.view.stopKeyboardPan()
+    // A take-profit or stop-loss drag reads its price from the plot's scale and leaves focus
+    // here, so the view keys must not move the plot under it.
+    readonly property bool riskDragActive: paperTradeOverlayModel.riskState.draggingLeg !== ""
+    onRiskDragActiveChanged: if (riskDragActive) unifiedGridRenderer.view.stopKeyboardPan()
+    Keys.onReleased: event => {
+        event.accepted = unifiedGridRenderer.view.releaseViewKey(event.key, event.isAutoRepeat)
+    }
     Keys.onPressed: function(event) {
         if (chartHeader.intervalOpen || (headerModel && headerModel.searchOpen)) return
 
@@ -1724,20 +1738,29 @@ Rectangle {
             return
         }
 
+        if (!riskDragActive && unifiedGridRenderer.view.pressViewKey(event.key, event.modifiers, event.isAutoRepeat)) {
+            event.accepted = true
+            return
+        }
+
         switch(event.key) {
             case Qt.Key_R: unifiedGridRenderer.view.resetZoom(); event.accepted = true; break;
             case root.followLiveShortcutKey:
-            case root.followLiveAliasKey: unifiedGridRenderer.view.enableAutoScroll(!unifiedGridRenderer.view.autoScrollEnabled); event.accepted = true; break;
+            case root.followLiveAliasKey:
+                // Shift+A pans. Releasing Shift first leaves a repeating plain A, which is no new press.
+                if (event.key === root.followLiveAliasKey && (event.isAutoRepeat || (event.modifiers & Qt.ShiftModifier))) break;
+                unifiedGridRenderer.view.enableAutoScroll(!unifiedGridRenderer.view.autoScrollEnabled); event.accepted = true; break;
             case Qt.Key_P: unifiedGridRenderer.view.autoPriceScale = !unifiedGridRenderer.view.autoPriceScale; event.accepted = true; break;
             case Qt.Key_M: if (!root.liveTicks) unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid; event.accepted = true; break;
             case Qt.Key_Plus:
             case Qt.Key_Equal: unifiedGridRenderer.view.zoomIn(); event.accepted = true; break;
             case Qt.Key_Minus:
             case Qt.Key_Underscore: unifiedGridRenderer.view.zoomOut(); event.accepted = true; break;
-            case Qt.Key_Left: unifiedGridRenderer.view.panLeft(); event.accepted = true; break;
-            case Qt.Key_Right: unifiedGridRenderer.view.panRight(); event.accepted = true; break;
-            case Qt.Key_Up: unifiedGridRenderer.view.panUp(); event.accepted = true; break;
-            case Qt.Key_Down: unifiedGridRenderer.view.panDown(); event.accepted = true; break;
+            // An axis that counts executions keeps its fixed 10% steps.
+            case Qt.Key_Left: if (root.executionAxis) { unifiedGridRenderer.view.panLeft(); event.accepted = true; } break;
+            case Qt.Key_Right: if (root.executionAxis) { unifiedGridRenderer.view.panRight(); event.accepted = true; } break;
+            case Qt.Key_Up: if (root.executionAxis) { unifiedGridRenderer.view.panUp(); event.accepted = true; } break;
+            case Qt.Key_Down: if (root.executionAxis) { unifiedGridRenderer.view.panDown(); event.accepted = true; } break;
             case Qt.Key_G: 
                 if (event.modifiers & Qt.ControlModifier) {
                     root.showTimeGrid = !root.showTimeGrid;

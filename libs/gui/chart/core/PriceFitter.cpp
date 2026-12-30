@@ -20,10 +20,26 @@ int64_t firstAvailable(const QString& symbol, int64_t tf, const IChartEnvironmen
     return oldest > 0 ? recording::floorDiv(oldest, tf) * tf : 0;
 }
 
+qint64 barEnd(const CandleBar& bar, int64_t tf) {
+    return bar.timeEndMs > bar.timeStartMs ? bar.timeEndMs : bar.timeStartMs + tf;
+}
+
+bool undrawn(const CandleBar& bar, int64_t tf) {
+    return !std::isfinite(bar.high) || !std::isfinite(bar.low) || !(bar.low > 0) || bar.high < bar.low ||
+        !drawsCandle(tf, bar.volume);
+}
+
 bool skipBar(const CandleBar& bar, int64_t tf, double drawnStart, double drawnEnd) {
-    const qint64 barEnd = bar.timeEndMs > bar.timeStartMs ? bar.timeEndMs : bar.timeStartMs + tf;
-    return double(bar.timeStartMs) >= drawnEnd || double(barEnd) <= drawnStart || !std::isfinite(bar.high) ||
-        !std::isfinite(bar.low) || !(bar.low > 0) || bar.high < bar.low || !drawsCandle(tf, bar.volume);
+    return double(bar.timeStartMs) >= drawnEnd || double(barEnd(bar, tf)) <= drawnStart || undrawn(bar, tf);
+}
+
+// The span that shows dataSpan plus the follow-live padding (max(tf, span * pad)) after it.
+int64_t paddedSpan(int64_t data, int64_t tf) {
+    const double pad = PriceFitter::kAutoScrollPaddingFrac;
+    const double dataSpan = static_cast<double>(data);
+    const double padded = pad > 0 && pad < 1 && dataSpan / (1 - pad) * pad >= double(tf) ? dataSpan / (1 - pad)
+                                                                                          : dataSpan + double(tf);
+    return static_cast<int64_t>(std::ceil(padded));
 }
 } // namespace
 
@@ -37,28 +53,27 @@ qint64 PriceFitter::gpuLiveEndMs(qint64 spanMs) const {
   return liveEnd + std::max<int64_t>(tf, static_cast<int64_t>(static_cast<double>(spanMs) * kAutoScrollPaddingFrac));
 }
 
+PriceFitter::SpanBounds PriceFitter::timeSpanBounds(int64_t tf) const {
+  const double maxTime = controller_.viewPtr()->maxTimeSpanMs();
+  const int64_t most = maxTime > 0 ? std::max<int64_t>(1, static_cast<int64_t>(std::floor(maxTime))) : INT64_MAX / 4;
+  const int64_t least = std::max<int64_t>(tf, static_cast<int64_t>(std::ceil(controller_.viewPtr()->minTimeSpanMs())));
+  return {std::min(least, most), most};
+}
+
 std::optional<std::pair<qint64, qint64>> PriceFitter::gpuFitTimeWindow() const {
   const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
   const int64_t dataEnd = LiveEdge::endMs(controller_.session(), environment_, tf);
   if (dataEnd <= 0) return std::nullopt;
   const int64_t dataStart = firstAvailable(controller_.session().symbol, tf, environment_, candles_);
-  const double maxTime = controller_.viewPtr()->maxTimeSpanMs();
-  const int64_t maxSpan = maxTime > 0 ? std::max<int64_t>(1, static_cast<int64_t>(std::floor(maxTime))) : INT64_MAX / 4;
-  const int64_t minSpan = std::max<int64_t>(tf, static_cast<int64_t>(std::ceil(controller_.viewPtr()->minTimeSpanMs())));
-  const double pad = kAutoScrollPaddingFrac;
-  // The span that shows [dataStart, dataEnd] plus the follow-live padding
-  // (max(tf, span * pad)) after it.
+  const auto [minSpan, maxSpan] = timeSpanBounds(tf);
   int64_t span = maxSpan;
   bool fits = false;
   if (dataStart > 0 && dataEnd > dataStart) {
-    const double dataSpan = static_cast<double>(dataEnd - dataStart);
-    const double padded = pad > 0 && pad < 1 && dataSpan / (1 - pad) * pad >= double(tf) ? dataSpan / (1 - pad)
-                                                                                          : dataSpan + double(tf);
-    const int64_t wanted = static_cast<int64_t>(std::ceil(padded));
+    const int64_t wanted = paddedSpan(dataEnd - dataStart, tf);
     fits = wanted <= maxSpan;
     span = std::min(wanted, maxSpan);
   }
-  span = std::max(span, std::min(minSpan, maxSpan));
+  span = std::max(span, minSpan);
   const bool following = controller_.viewPtr()->isAutoScrollEnabled();
   if (fits || following || dataStart <= 0) {
     const int64_t end = gpuLiveEndMs(span);
@@ -71,6 +86,42 @@ std::optional<std::pair<qint64, qint64>> PriceFitter::gpuFitTimeWindow() const {
   const int64_t lastStart = gpuLiveEndMs(span) - span;
   const int64_t start = std::clamp<int64_t>(centre - span / 2, dataStart, std::max(dataStart, lastStart));
   return std::make_pair<qint64, qint64>(qint64(start), start + span);
+}
+
+// The drawn candles up to `newest` in bars_, oldest first: at least kRecentCandles, or all that are
+// held within the widest view. The lookup doubles, so a dense series copies little.
+void PriceFitter::collectRecentBars(const CandleBar& newest, int64_t tf) {
+  const auto& symbol = controller_.session().symbol;
+  const qint64 end = barEnd(newest, tf);
+  const qint64 limit = std::max<qint64>(candles_->oldestTimeMs(symbol, tf), end - timeSpanBounds(tf).most);
+  bars_.clear();
+  qint64 start = end;
+  for (int64_t back = kRecentCandles * tf; start > limit && bars_.size() < size_t(kRecentCandles); back *= 2) {
+    start = std::max<qint64>(limit, end - back);
+    bars_.clear();
+    candles_->visibleBars(symbol, tf, start, end, bars_);
+    std::erase_if(bars_, [tf](const CandleBar& bar) { return undrawn(bar, tf); });
+  }
+}
+
+std::optional<std::pair<qint64, qint64>> PriceFitter::recentCandleWindow() {
+  const auto& session = controller_.session();
+  const int64_t tf = std::max<int64_t>(1, session.timeframeMs);
+  CandleBar newest;
+  if (!candles_ || instrument::executionAxis(session.symbol) || !candles_->newestBar(session.symbol, tf, newest))
+    return std::nullopt;
+  collectRecentBars(newest, tf);
+  if (bars_.empty()) return std::nullopt;
+  const qint64 first = bars_[bars_.size() - std::min(bars_.size(), size_t(kRecentCandles))].timeStartMs;
+  qint64 dataEnd = barEnd(bars_.back(), tf);
+  // Following: end where the next live step would put the view, so that it does not move again.
+  if (controller_.viewPtr()->isAutoScrollEnabled())
+    dataEnd = std::max<qint64>(dataEnd, LiveEdge::endMs(session, environment_, tf));
+  const auto [least, most] = timeSpanBounds(tf);
+  const int64_t span = std::clamp(paddedSpan(dataEnd - first, tf), least, most);
+  const qint64 end = dataEnd + std::max<int64_t>(tf, static_cast<int64_t>(static_cast<double>(span) *
+                                                                         kAutoScrollPaddingFrac));
+  return std::make_pair(end - span, end);
 }
 
 // Auto price scale fits the candles in the drawn time window and follows time zoom.
