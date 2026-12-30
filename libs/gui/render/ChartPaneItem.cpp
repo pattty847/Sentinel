@@ -156,8 +156,9 @@ private:
             if (rsi_) rsi_->submitLabels(frame, context);
             if (footer_) footer_->submitLabels(frame, context);
         } else {
-            source.timeText->submit(text_, source.atlas, bounds_);
-            drawCrosshairTime(frame, source);
+            drawCrosshairTime(frame, source); // first: the labels make room for a candle's badge
+            source.timeText->submit(text_, source.atlas, bounds_,
+                                    source.crosshairTime.onBar ? time_.pill() : QRectF());
         }
         text_.endFrame();
     }

@@ -26,5 +26,7 @@ struct TimeAxisText {
     int priceColumnPx = 0;
     void setPriceColumn(int px) { std::lock_guard lock(mutex); priceColumnPx = px; }
     std::vector<ChartGlyphInstance> glyphs;
-    void submit(ChartTextRenderer&, const ChartTextAtlas&, const QRectF& bounds);
+    // `covered` is a badge drawn over this row (empty: none). A label whose measured text reaches
+    // it is left out whole, so no cut-off digits show at the badge's edges.
+    void submit(ChartTextRenderer&, const ChartTextAtlas&, const QRectF& bounds, const QRectF& covered = {});
 };
