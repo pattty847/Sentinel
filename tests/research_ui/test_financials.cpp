@@ -1,5 +1,6 @@
 #include "ResearchFixture.hpp"
 #include "widgets/SecFilingDock.hpp"
+#include "widgets/SecFinancialOverview.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QDialog>
@@ -8,9 +9,13 @@
 #include <QJsonDocument>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
+#include <QScrollBar>
+#include <QSignalSpy>
 #include <QTableWidget>
 #include <QTest>
+#include <functional>
 #include <gtest/gtest.h>
+#include <utility>
 
 namespace {
 QJsonObject financialFixture() {
@@ -71,6 +76,114 @@ QJsonObject financialFixture() {
 QByteArray payload(const QJsonObject& body) {
     return "FINANCIALS_DATA:" + QJsonDocument(body).toJson(QJsonDocument::Compact) + "\n";
 }
+
+using Points = std::function<QJsonArray(const QString& metric, const QJsonArray& points)>;
+QJsonObject withPoints(QJsonObject body, const QString& cadence, const Points& change) {
+    QJsonArray edited;
+    for (const auto& entry : body["statements"].toArray()) {
+        auto line = entry.toObject();
+        line[cadence] = change(line["metric"].toString(), line[cadence].toArray());
+        edited.append(line);
+    }
+    body["statements"] = edited;
+    return body;
+}
+
+// Replaces the annual value of a metric at a date. A null value removes the observation.
+QJsonObject withValue(const QJsonObject& body, const QString& metric, const QString& end, const QJsonValue& value) {
+    return withPoints(body, "annual", [&](const QString& id, const QJsonArray& points) {
+        QJsonArray result;
+        for (const auto& entry : points) {
+            auto point = entry.toObject();
+            if (id == metric && point["periodEnd"].toString() == end) {
+                if (value.isNull()) continue;
+                point["value"] = value;
+            }
+            result.append(point);
+        }
+        return result;
+    });
+}
+
+QJsonObject edgeFixture() {
+    auto body = withValue(financialFixture(), "revenue", "2025-09-27", QJsonValue::Null);
+    body = withValue(body, "net_income", "2026-09-26", QJsonValue::Null);
+    body = withValue(body, "gross_profit", "2025-09-27", 0);
+    body = withValue(body, "operating_income", "2026-09-26", -12600000);
+    body = withValue(body, "capex", "2025-09-27", 0);
+    return withValue(body, "capex", "2026-09-26", 0);
+}
+
+QJsonObject onePeriodFixture() {
+    const auto last = [](const QString&, const QJsonArray& points) { return QJsonArray{points.last()}; };
+    const auto none = [](const QString&, const QJsonArray&) { return QJsonArray{}; };
+    return withPoints(withPoints(financialFixture(), "annual", last), "quarterly", none);
+}
+
+QJsonObject quarterlyFixture() {
+    return withPoints(financialFixture(), "annual", [](const QString&, const QJsonArray&) { return QJsonArray{}; });
+}
+
+enum Column { Metric, Prior, Latest, Change };
+
+struct Summary {
+    explicit Summary(const QJsonObject& body, QSize size = {620, 660}) : dock(nullptr, &provider) {
+        dock.resize(size);
+        dock.show();
+        dock.findChild<QPushButton*>("secFetchFinancials")->click();
+        provider.reply(0, payload(body));
+        QCoreApplication::processEvents();
+        table = dock.findChild<QTableWidget*>("secHighlights");
+    }
+    int row(const QString& metric) const {
+        for (int row = 0; row < table->rowCount(); ++row)
+            if (table->item(row, Metric)->data(Qt::UserRole).toString() == metric) return row;
+        return -1;
+    }
+    QString text(const QString& metric, int column) const {
+        const auto* item = table->item(row(metric), column);
+        return item ? item->text() : QStringLiteral("no cell");
+    }
+    QString tip(const QString& metric, int column) const {
+        const auto* item = table->item(row(metric), column);
+        return item ? item->toolTip() : QStringLiteral("no cell");
+    }
+    void resize(int width, int height) {
+        dock.resize(width, height);
+        QCoreApplication::processEvents();
+    }
+
+    FixtureProvider provider;
+    SecFilingDock dock;
+    QTableWidget* table = nullptr;
+};
+
+// The owner's 924 px dock, tall enough to show every row. A real macOS window cannot be taller
+// than the screen, so Cocoa uses a height that a 1080p display can give exactly.
+QSize ownerDock() {
+    return {924, QGuiApplication::platformName() == "cocoa" ? 900 : 1020};
+}
+
+// Every shown word and number must fit its column, and the columns must fit beside the scrollbar.
+void expectNothingClipped(const QTableWidget& table) {
+    int total = 0;
+    for (int column = 0; column < table.columnCount(); ++column) {
+        if (table.isColumnHidden(column)) continue;
+        const int width = table.columnWidth(column);
+        total += width;
+        const QFontMetrics headerMetrics(table.horizontalHeader()->font());
+        for (const auto& line : table.horizontalHeaderItem(column)->text().split('\n'))
+            EXPECT_LE(headerMetrics.horizontalAdvance(line) + 8, width) << line.toStdString();
+        for (int row = 0; row < table.rowCount(); ++row) {
+            const auto* item = table.item(row, column);
+            ASSERT_TRUE(item);
+            const QFontMetrics metrics(item->font().resolve(table.font()));
+            EXPECT_LE(metrics.horizontalAdvance(item->text()) + 10, width) << item->text().toStdString();
+        }
+    }
+    EXPECT_LE(total, table.viewport()->width());
+    EXPECT_EQ(table.horizontalScrollBar()->maximum(), 0);
+}
 }
 
 TEST(Financials, ComparePeriodsUsesDatesAndDistinguishesMissingZeroAndLoss) {
@@ -108,6 +221,328 @@ TEST(Financials, ComparePeriodsUsesDatesAndDistinguishesMissingZeroAndLoss) {
     EXPECT_EQ(provider.requests.size(), 1);
 }
 
+TEST(Financials, SummaryShowsSignedChangeBetweenTheTwoNamedDates) {
+    Summary summary(financialFixture());
+    auto* table = summary.table;
+    ASSERT_TRUE(table);
+    ASSERT_EQ(table->columnCount(), 4);
+    EXPECT_EQ(table->horizontalHeaderItem(Metric)->text(), "Metric");
+    ASSERT_EQ(table->horizontalHeaderItem(Prior)->text(), "Prior\n2025-09-27");
+    EXPECT_EQ(table->horizontalHeaderItem(Latest)->text(), "Latest\n2026-09-26");
+    EXPECT_TRUE(table->horizontalHeaderItem(Change)->text().startsWith("Change"));
+    EXPECT_FALSE(table->horizontalHeader()->isHidden());
+    for (int column = 0; column < 4; ++column) EXPECT_FALSE(table->isColumnHidden(column)) << column;
+
+    EXPECT_EQ(summary.text("revenue", Prior), "126.5M");
+    EXPECT_EQ(summary.text("revenue", Latest), "151.25M");
+    EXPECT_EQ(summary.text("revenue", Change), "+24.75M");
+    EXPECT_EQ(summary.text("operating_income", Change), "-800K");
+    EXPECT_EQ(summary.text("diluted_shares", Change), "-60K");
+    // Both free cash flow amounts are derived, so their difference is marked too.
+    EXPECT_EQ(summary.text("fcf", Latest), "13.4M*");
+    EXPECT_EQ(summary.text("fcf", Change), "+5.3M*");
+    // 4.02 - 3.12 is 0.8999999999999999 in binary. The exact readout must not show that.
+    EXPECT_EQ(summary.text("diluted_eps", Change), "+0.9");
+    EXPECT_TRUE(summary.tip("diluted_eps", Change).contains("+0.9 USD/share"));
+    EXPECT_TRUE(summary.tip("revenue", Change).contains("+24,750,000 USD"));
+    EXPECT_TRUE(summary.tip("revenue", Prior).contains("2025-09-27 · 126,500,000 USD · Reported"));
+    EXPECT_TRUE(summary.tip("fcf", Latest).contains("2026-09-26 · 13,400,000 USD · Derived"));
+    EXPECT_TRUE(summary.tip("diluted_shares", Change).contains("-60,000 shares"));
+    EXPECT_FALSE(summary.tip("diluted_shares", Change).contains("USD"));
+
+    const auto weight = [&](int column) { return table->item(0, column)->font().weight(); };
+    EXPECT_GT(weight(Latest), weight(Prior));
+    EXPECT_GT(weight(Latest), weight(Change));
+    // A rise in liabilities and a fall in income are not coloured as good or bad.
+    EXPECT_EQ(table->item(summary.row("operating_income"), Change)->foreground(),
+              table->item(summary.row("revenue"), Change)->foreground());
+    EXPECT_EQ(summary.text("cash_equivalents", Metric), "Cash & equivalents");
+    EXPECT_TRUE(summary.text("diluted_eps", Metric).contains("USD/share"));
+
+    QStringList order;
+    for (int row = 0; row < table->rowCount(); ++row) {
+        order << table->item(row, Metric)->data(Qt::UserRole).toString();
+        for (int column = 0; column < 4; ++column) {
+            ASSERT_TRUE(table->item(row, column));
+            EXPECT_FALSE(table->item(row, column)->data(Qt::AccessibleTextRole).toString().isEmpty());
+            EXPECT_FALSE(table->item(row, column)->text().contains('%'));
+        }
+    }
+    EXPECT_EQ(order, QStringList({"revenue", "cost_of_revenue", "gross_profit", "operating_income", "net_income",
+        "diluted_eps", "basic_eps", "diluted_shares", "operating_cash_flow", "capex", "fcf", "dep_amort", "sbc",
+        "cash_equivalents", "current_assets", "total_assets", "current_liabilities", "total_liabilities",
+        "stockholders_equity"}));
+}
+
+TEST(Financials, SummaryNeverClipsValuesThroughAResizeRoundTrip) {
+    Summary summary(financialFixture(), {340, 480});
+    auto* table = summary.table;
+    ASSERT_TRUE(table);
+    ASSERT_TRUE(table->horizontalHeaderItem(Prior)->text().startsWith("Prior"));
+    table->setCurrentCell(summary.row("fcf"), Latest);
+    const QList<QSize> sizes{{340, 480}, {620, 660}, ownerDock(), {620, 660}, {340, 480}};
+    for (const auto& size : sizes) {
+        SCOPED_TRACE(size.width());
+        summary.resize(size.width(), size.height());
+        EXPECT_EQ(summary.dock.size(), size);
+        if (size == ownerDock()) {
+            EXPECT_EQ(table->verticalScrollBar()->maximum(), 0) << "every row fits";
+        }
+        EXPECT_FALSE(table->isColumnHidden(Latest));
+        EXPECT_FALSE(table->isColumnHidden(Change));
+        EXPECT_FALSE(table->horizontalHeader()->isHidden());
+        if (size.width() == 340) {
+            EXPECT_GT(table->verticalScrollBar()->maximum(), 0);
+        } else {
+            EXPECT_FALSE(table->isColumnHidden(Prior));
+        }
+        // With no Prior column, the Change header has to name the date it compares with.
+        EXPECT_EQ(table->horizontalHeaderItem(Change)->text().contains("2025-09-27"), table->isColumnHidden(Prior));
+        expectNothingClipped(*table);
+        EXPECT_EQ(table->currentRow(), summary.row("fcf"));
+    }
+    // The prior amount stays available from the cells that remain in the narrow dock.
+    for (int column : {int(Metric), int(Latest), int(Change)}) {
+        EXPECT_TRUE(summary.tip("revenue", column).contains("2025-09-27 · 126,500,000 USD")) << column;
+        EXPECT_TRUE(table->item(0, column)->data(Qt::AccessibleTextRole).toString().contains("126,500,000 USD")) << column;
+    }
+
+    // Change is given up before a number is clipped, and returns with the room.
+    table->setCurrentCell(summary.row("fcf"), Change);
+    table->setFixedWidth(240);
+    QCoreApplication::processEvents();
+    EXPECT_TRUE(table->isColumnHidden(Prior));
+    EXPECT_TRUE(table->isColumnHidden(Change));
+    EXPECT_FALSE(table->isColumnHidden(Latest));
+    expectNothingClipped(*table);
+    EXPECT_EQ(table->currentRow(), summary.row("fcf"));
+    EXPECT_FALSE(table->isColumnHidden(table->currentColumn()));
+    table->setMinimumWidth(0);
+    table->setMaximumWidth(QWIDGETSIZE_MAX);
+    summary.resize(620, 660);
+    for (int column = 0; column < 4; ++column) EXPECT_FALSE(table->isColumnHidden(column)) << column;
+    expectNothingClipped(*table);
+}
+
+// No row may be cut by the top or bottom edge of the table's visible area.
+void expectWholeRows(const QTableWidget& table) {
+    const int height = table.viewport()->height();
+    const int top = table.rowAt(0), bottom = table.rowAt(height - 1);
+    ASSERT_GE(top, 0);
+    EXPECT_EQ(table.rowViewportPosition(top), 0);
+    if (bottom >= 0) {
+        EXPECT_EQ(table.rowViewportPosition(bottom) + table.rowHeight(bottom), height);
+    }
+}
+
+TEST(Financials, SummaryShowsWholeRowsThroughResizesAndScrolling) {
+    for (const auto& body : {financialFixture(), quarterlyFixture()}) {
+        Summary summary(body, {340, 480});
+        auto* table = summary.table;
+        ASSERT_TRUE(table);
+        const auto* legend = [&]() -> const QLabel* {
+            for (const auto* label : summary.dock.findChildren<QLabel*>())
+                if (label->text().contains("* derived")) return label;
+            return nullptr;
+        }();
+        ASSERT_TRUE(legend);
+        const int last = table->rowCount() - 1;
+        const int row = table->rowHeight(0);
+        EXPECT_EQ(row, 27);
+        table->setCurrentCell(2, Latest);
+        // The first state is the dock as it opens. The odd heights leave different spare pixels.
+        const QList<QSize> sizes{{340, 480}, {620, 660}, ownerDock(), {340, 480}, {340, 487}, {340, 495}, {340, 480}};
+        for (const auto& size : sizes) {
+            SCOPED_TRACE(testing::Message() << size.width() << "x" << size.height());
+            if (summary.dock.size() != size) summary.resize(size.width(), size.height());
+            EXPECT_EQ(summary.dock.size(), size);
+            if (size == ownerDock()) {
+                EXPECT_EQ(table->verticalScrollBar()->maximum(), 0) << "every row fits";
+            }
+            expectWholeRows(*table);
+            // Less than one row is given up, so another row would not have fitted.
+            const int gap = legend->mapTo(&summary.dock, QPoint()).y()
+                - table->mapTo(&summary.dock, QPoint(0, table->height())).y();
+            EXPECT_GE(gap, 0);
+            EXPECT_LT(gap, row + 6);
+
+            table->scrollToBottom();
+            QCoreApplication::processEvents();
+            expectWholeRows(*table);
+            EXPECT_GE(table->rowViewportPosition(last), 0);
+            EXPECT_LE(table->rowViewportPosition(last) + row, table->viewport()->height());
+            table->scrollToTop();
+            QCoreApplication::processEvents();
+            EXPECT_EQ(table->rowViewportPosition(0), 0);
+            expectWholeRows(*table);
+            EXPECT_EQ(table->currentRow(), 2);
+        }
+        ASSERT_GT(table->verticalScrollBar()->maximum(), 0);
+        EXPECT_FALSE(table->verticalScrollBar()->isHidden());
+
+        // The keyboard reaches the last row, which stays whole when the dock grows and shrinks.
+        table->setFocus();
+        while (table->currentRow() < last) {
+            const int before = table->currentRow();
+            QTest::keyClick(table, Qt::Key_Down);
+            ASSERT_EQ(table->currentRow(), before + 1);
+            expectWholeRows(*table);
+        }
+        EXPECT_EQ(table->rowViewportPosition(last) + row, table->viewport()->height());
+        summary.resize(620, 660);
+        expectWholeRows(*table);
+        summary.resize(340, 480);
+        expectWholeRows(*table);
+        EXPECT_EQ(table->currentRow(), last);
+    }
+}
+
+TEST(Financials, SummaryKeepsMissingZeroAndLossDistinct) {
+    Summary summary(edgeFixture());
+    ASSERT_TRUE(summary.table);
+    ASSERT_TRUE(summary.table->horizontalHeaderItem(Prior)->text().startsWith("Prior"));
+    // Revenue has a 2024 value, but no older value may stand in for the missing 2025 one.
+    EXPECT_EQ(summary.text("revenue", Prior), "—");
+    EXPECT_EQ(summary.text("revenue", Latest), "151.25M");
+    EXPECT_EQ(summary.text("revenue", Change), "—");
+    EXPECT_TRUE(summary.tip("revenue", Prior).contains("2025-09-27 · Unavailable"));
+    EXPECT_TRUE(summary.tip("revenue", Change).contains("unavailable", Qt::CaseInsensitive));
+    EXPECT_FALSE(summary.tip("revenue", Change).contains("2024"));
+    EXPECT_EQ(summary.text("net_income", Prior), "8.4M");
+    EXPECT_EQ(summary.text("net_income", Latest), "—");
+    EXPECT_EQ(summary.text("net_income", Change), "—");
+    EXPECT_EQ(summary.text("gross_profit", Prior), "0");
+    EXPECT_EQ(summary.text("gross_profit", Change), "+63.15M");
+    EXPECT_EQ(summary.text("capex", Latest), "0");
+    EXPECT_EQ(summary.text("capex", Change), "0");
+    EXPECT_EQ(summary.text("operating_income", Latest), "-12.6M");
+    EXPECT_EQ(summary.text("operating_income", Change), "-26M");
+    EXPECT_NE(summary.table->item(summary.row("operating_income"), Latest)->foreground(),
+              summary.table->item(summary.row("cost_of_revenue"), Latest)->foreground());
+    expectNothingClipped(*summary.table);
+}
+
+TEST(Financials, SummaryChangeIsNeverInfinite) {
+    auto body = withValue(financialFixture(), "revenue", "2025-09-27", -1.7e308);
+    body = withValue(body, "revenue", "2026-09-26", 1.7e308);
+    QString error;
+    const auto report = secFinancials::decode(body, error);
+    ASSERT_TRUE(report) << error.toStdString();
+    secFinancials::Overview view(*report);
+    auto* table = view.findChild<QTableWidget*>("secHighlights");
+    ASSERT_TRUE(table && table->item(0, Change));
+    EXPECT_EQ(table->item(0, Change)->text(), "—");
+    EXPECT_FALSE(table->item(0, Change)->toolTip().contains("inf "));
+}
+
+TEST(Financials, SummaryWithOnePeriodOrOnlyQuartersReadsSensibly) {
+    {
+        Summary single(onePeriodFixture(), {924, 700});
+        ASSERT_TRUE(single.table);
+        EXPECT_EQ(single.table->horizontalHeaderItem(Latest)->text(), "Latest\n2026-09-26");
+        EXPECT_TRUE(single.table->isColumnHidden(Prior));
+        EXPECT_TRUE(single.table->isColumnHidden(Change));
+        EXPECT_FALSE(single.table->isColumnHidden(Latest));
+        EXPECT_EQ(single.text("revenue", Latest), "151.25M");
+        for (int column : {int(Metric), int(Latest)})
+            EXPECT_FALSE(single.tip("revenue", column).contains("Prior")) << column;
+        single.resize(340, 480);
+        expectNothingClipped(*single.table);
+    }
+    Summary quarters(quarterlyFixture());
+    ASSERT_TRUE(quarters.table);
+    EXPECT_TRUE(quarters.table->accessibleName().contains("Quarterly · 2026-09-26"));
+    ASSERT_EQ(quarters.table->horizontalHeaderItem(Prior)->text(), "Prior\n2026-06-27");
+    EXPECT_EQ(quarters.table->horizontalHeaderItem(Latest)->text(), "Latest\n2026-09-26");
+    EXPECT_EQ(quarters.text("revenue", Change), "+12M");
+    EXPECT_EQ(quarters.text("net_income", Latest), "0");
+    EXPECT_EQ(quarters.text("net_income", Change), "-1.7M");
+}
+
+TEST(Financials, SummaryOpensTheComparisonForTheSelectedMetric) {
+    Summary summary(financialFixture(), {340, 480});
+    auto* table = summary.table;
+    ASSERT_TRUE(table);
+    EXPECT_EQ(table->currentRow(), 0);
+    table->setFocus();
+    QTest::keyClick(table, Qt::Key_Down);
+    EXPECT_EQ(table->currentRow(), 1);
+    const auto metric = table->item(1, Metric)->data(Qt::UserRole).toString();
+    EXPECT_EQ(metric, "cost_of_revenue");
+    summary.dock.findChild<QPushButton*>("secComparePeriods")->click();
+    auto* window = summary.dock.findChild<QDialog*>("secStatements");
+    ASSERT_TRUE(window && window->isVisible());
+    auto* title = window->findChild<QLabel*>("statementMetric");
+    ASSERT_TRUE(title);
+    EXPECT_TRUE(title->text().contains("Cost of revenue"));
+
+    auto* equity = table->item(summary.row("stockholders_equity"), Latest);
+    ASSERT_TRUE(equity);
+    table->scrollToItem(equity);
+    // For a widget, QTest::mouseDClick sends only the double-click event. An item view treats
+    // that as a first press unless the same item was already pressed, so send the whole sequence.
+    const auto target = table->visualItemRect(equity).center();
+    QTest::mouseClick(table->viewport(), Qt::LeftButton, {}, target);
+    EXPECT_EQ(table->currentRow(), equity->row());
+    EXPECT_TRUE(title->text().contains("Cost of revenue")) << "one click only selects";
+    QTest::mouseDClick(table->viewport(), Qt::LeftButton, {}, target);
+    QTest::mouseRelease(table->viewport(), Qt::LeftButton, {}, target);
+    EXPECT_EQ(table->currentRow(), equity->row());
+    EXPECT_TRUE(title->text().contains("Equity"));
+    EXPECT_EQ(summary.provider.requests.size(), 1);
+}
+
+TEST(Financials, SummaryReturnAndEnterOpenTheSelectedMetricOnce) {
+    Summary summary(financialFixture(), {340, 480});
+    auto* table = summary.table;
+    ASSERT_TRUE(table);
+    QSignalSpy activations(table, &QTableWidget::cellActivated);
+    table->setFocus();
+    QTest::keyClick(table, Qt::Key_Down);
+    EXPECT_EQ(table->currentRow(), 1);
+    EXPECT_FALSE(summary.dock.findChild<QDialog*>("secStatements")) << "arrows only select";
+
+    QTest::keyClick(table, Qt::Key_Return);
+    auto* window = summary.dock.findChild<QDialog*>("secStatements");
+    ASSERT_TRUE(window && window->isVisible());
+    auto* title = window->findChild<QLabel*>("statementMetric");
+    ASSERT_TRUE(title);
+    EXPECT_TRUE(title->text().contains("Cost of revenue"));
+    EXPECT_EQ(activations.count(), 1);
+
+    // The summary keeps working after the comparison is closed, here with the keypad.
+    window->close();
+    ASSERT_FALSE(window->isVisible());
+    table->setFocus();
+    QTest::keyClick(table, Qt::Key_Down);
+    EXPECT_EQ(table->currentRow(), 2);
+    EXPECT_FALSE(window->isVisible());
+    QTest::keyClick(table, Qt::Key_Enter, Qt::KeypadModifier);
+    EXPECT_TRUE(window->isVisible());
+    EXPECT_TRUE(title->text().contains("Gross profit"));
+    EXPECT_EQ(activations.count(), 2);
+
+    // The same row opens again, and an open comparison follows a new choice.
+    window->close();
+    table->setFocus();
+    QTest::keyClick(table, Qt::Key_Return);
+    EXPECT_TRUE(window->isVisible());
+    EXPECT_TRUE(title->text().contains("Gross profit"));
+    EXPECT_EQ(activations.count(), 3);
+    QTest::keyClick(table, Qt::Key_Down);
+    EXPECT_TRUE(title->text().contains("Gross profit"));
+    QTest::keyClick(table, Qt::Key_Return);
+    EXPECT_TRUE(title->text().contains("Operating income"));
+    EXPECT_EQ(activations.count(), 4);
+#ifdef Q_OS_MACOS
+    // Return with a command modifier is left to other shortcuts. Elsewhere Qt itself activates it.
+    QTest::keyClick(table, Qt::Key_Return, Qt::ControlModifier);
+    EXPECT_EQ(activations.count(), 4);
+#endif
+    EXPECT_EQ(summary.dock.findChildren<QDialog*>("secStatements").size(), 1);
+    EXPECT_EQ(summary.provider.requests.size(), 1);
+}
+
 TEST(Financials, RejectsWrongUnitsBeforeRendering) {
     FixtureProvider provider;
     SecFilingDock dock(nullptr, &provider);
@@ -136,6 +571,16 @@ TEST(Financials, OffscreenComparisons) {
     ASSERT_TRUE(capture(dock, "overview-narrow"));
     dock.resize(620, 660);
     ASSERT_TRUE(capture(dock, "overview-wide"));
+    dock.resize(924, 1020);
+    ASSERT_TRUE(capture(dock, "overview-owner-width"));
+    const QList<std::pair<QString, QJsonObject>> states{
+        {"edges", edgeFixture()}, {"one-period", onePeriodFixture()}, {"quarterly", quarterlyFixture()}};
+    for (const auto& [name, body] : states) {
+        Summary summary(body, {340, 480});
+        ASSERT_TRUE(capture(summary.dock, "overview-" + name + "-narrow"));
+        summary.resize(620, 660);
+        ASSERT_TRUE(capture(summary.dock, "overview-" + name + "-wide"));
+    }
     dock.findChild<QPushButton*>("secComparePeriods")->click();
     auto* window = dock.findChild<QDialog*>("secStatements");
     ASSERT_TRUE(window);
@@ -169,16 +614,6 @@ TEST(Financials, PeriodMetricAndSourceNavigationRemainLocalAndCopyExactNumbers) 
     provider.reply(0, payload(financialFixture()));
     QCoreApplication::processEvents();
     ASSERT_EQ(dock.size(), QSize(340, 480));
-    auto* highlights = dock.findChild<QTableWidget*>("secHighlights");
-    ASSERT_TRUE(highlights);
-    EXPECT_TRUE(highlights->isColumnHidden(2));
-    dock.resize(620, 660);
-    QCoreApplication::processEvents();
-    EXPECT_FALSE(highlights->isColumnHidden(2));
-    EXPECT_EQ(highlights->horizontalHeaderItem(2)->text(), "2025-09-27");
-    EXPECT_EQ(highlights->horizontalHeaderItem(3)->text(), "2026-09-26");
-    EXPECT_EQ(highlights->item(0, 2)->text(), "126.5M");
-    EXPECT_EQ(highlights->item(0, 3)->text(), "151.25M");
     auto* open = dock.findChild<QPushButton*>("secComparePeriods");
     ASSERT_TRUE(open);
     open->click();
