@@ -26,7 +26,7 @@ Sentinel is rigidly divided into three main operational theaters: **Core**, **GU
 - **`roller`:** Offline RAWL2 v1/v2 reading, shared journal feed parsing, daily product grids and deterministic BookRecorder driving/checkpoints. Capture owns the exchange connections; both live serving and batch conversion consume its journal. See [ROLLER.md](ROLLER.md).
 - **`heatmap`:** GUI-independent sparse heatmap model (`SparseColumns`, `TimeComposer`, `binCell`/`binColumn` CPU reference, `ChunkCodec`, `HeatmapResolution`); see "Sparse heatmap core model" below.
 - **`protocol`:** Owns the client-server websocket communication (`SentinelStreamClient`, `SentinelStreamServer`). See `docs/SENTINEL_STREAM_CLIENT.md` for the stream client’s DTO decoding and delivery.
-- **`trading`:** Owns simulated order execution, local order storage, position tracking, and the shared replay/paper-trading backtest core.
+- **`trading`:** Owns simulated order execution, local order storage, position tracking, and the shared replay/paper-trading backtest core. `SimulationBroker` keeps full event history and summary statistics for replays; `LiveTradingSession` creates it with `HistoryRetention::None`, so the server publishes events without keeping them.
 
 ### 2. GUI (`libs/gui`)
 **Responsibility:** GPU-accelerated rendering, declarative UI, and data sourcing for the visualizer.

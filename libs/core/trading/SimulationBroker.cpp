@@ -8,15 +8,19 @@ namespace trading {
 
 SimulationBroker::SimulationBroker(TradingEngine::PriceResolver resolver,
                                    std::unique_ptr<IExecutionModel> executionModel,
-                                   double slippageBps)
+                                   double slippageBps,
+                                   HistoryRetention retention)
     : m_engine(
         resolver ? std::move(resolver) : [this](const std::string& symbol) { return resolvePrice(symbol); },
         slippageBps)
-    , m_executionModel(std::move(executionModel)) {}
+    , m_executionModel(std::move(executionModel))
+    , m_retention(retention) {}
 
 std::vector<ExecutionEvent> SimulationBroker::onMarketEvent(const MarketEvent& event) {
-    m_result.marketEvents.push_back(event);
-    m_result.summary.eventCount++;
+    if (m_retention == HistoryRetention::Full) {
+        m_result.marketEvents.push_back(event);
+        m_result.summary.eventCount++;
+    }
 
     if (event.type == MarketEventType::Trade && event.trade.has_value()) {
         m_lastTradePriceBySymbol[event.trade->symbol] = event.trade->price;
@@ -113,7 +117,6 @@ std::vector<ExecutionEvent> SimulationBroker::recordTradingResult(const TradingR
         event.symbol = rejection.symbol;
         event.algoId = rejection.algoId;
         event.rejection = rejection;
-        m_result.executionEvents.push_back(event);
         events.push_back(std::move(event));
     }
 
@@ -124,15 +127,6 @@ std::vector<ExecutionEvent> SimulationBroker::recordTradingResult(const TradingR
         event.symbol = update.symbol;
         event.algoId = update.algoId;
         event.orderUpdate = update;
-        m_result.executionEvents.push_back(event);
-        m_result.orderLifecycleLog.push_back(update);
-        if (update.status == OrderStatus::Filled || update.status == OrderStatus::Partial) {
-            m_result.fillLog.push_back(update);
-            if (update.status == OrderStatus::Filled) {
-                m_result.summary.fillCount++;
-            }
-        }
-        m_result.summary.orderEventCount++;
         events.push_back(event);
     }
 
@@ -142,8 +136,6 @@ std::vector<ExecutionEvent> SimulationBroker::recordTradingResult(const TradingR
         event.timestampMs = timestampMs;
         event.symbol = update.symbol;
         event.positionUpdate = update;
-        m_result.executionEvents.push_back(event);
-        m_result.positionTimeline.push_back(update);
         events.push_back(event);
     }
 
@@ -154,9 +146,6 @@ std::vector<ExecutionEvent> SimulationBroker::recordTradingResult(const TradingR
         event.symbol = snapshot.symbol;
         event.algoId = snapshot.algoId;
         event.pnlSnapshot = snapshot;
-        m_result.executionEvents.push_back(event);
-        m_result.pnlCurve.push_back(snapshot);
-        updateSummaryFromPnl(snapshot);
         events.push_back(event);
     }
 
@@ -166,12 +155,40 @@ std::vector<ExecutionEvent> SimulationBroker::recordTradingResult(const TradingR
         event.timestampMs = timestampMs;
         event.symbol = update.symbol;
         event.riskOrderUpdate = update;
-        m_result.executionEvents.push_back(event);
-        m_result.riskOrderLog.push_back(update);
         events.push_back(event);
     }
 
+    if (m_retention == HistoryRetention::Full) {
+        appendHistory(events);
+    }
     return events;
+}
+
+void SimulationBroker::appendHistory(const std::vector<ExecutionEvent>& events) {
+    for (const auto& event : events) {
+        m_result.executionEvents.push_back(event);
+        if (event.orderUpdate.has_value()) {
+            const auto& update = *event.orderUpdate;
+            m_result.orderLifecycleLog.push_back(update);
+            if (update.status == OrderStatus::Filled || update.status == OrderStatus::Partial) {
+                m_result.fillLog.push_back(update);
+                if (update.status == OrderStatus::Filled) {
+                    m_result.summary.fillCount++;
+                }
+            }
+            m_result.summary.orderEventCount++;
+        }
+        if (event.positionUpdate.has_value()) {
+            m_result.positionTimeline.push_back(*event.positionUpdate);
+        }
+        if (event.pnlSnapshot.has_value()) {
+            m_result.pnlCurve.push_back(*event.pnlSnapshot);
+            updateSummaryFromPnl(*event.pnlSnapshot);
+        }
+        if (event.riskOrderUpdate.has_value()) {
+            m_result.riskOrderLog.push_back(*event.riskOrderUpdate);
+        }
+    }
 }
 
 ExecutionEventType SimulationBroker::classifyOrderEvent(const OrderUpdate& update) {

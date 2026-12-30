@@ -21,7 +21,8 @@ std::string newEpoch() {
 
 LiveTradingSession::LiveTradingSession(TradingEngine::PriceResolver resolver, double slippageBps)
     : m_epoch(newEpoch()),
-      m_broker(std::move(resolver), std::make_unique<TradeDrivenExecutionModel>(), slippageBps) {}
+      m_broker(std::move(resolver), std::make_unique<TradeDrivenExecutionModel>(), slippageBps,
+               HistoryRetention::None) {}
 
 void LiveTradingSession::registerAlgo(std::unique_ptr<IAlgo> algo) {
     const std::string algoId = algo->id();

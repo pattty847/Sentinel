@@ -478,6 +478,25 @@ double sessionNetQty(const trading::LiveTradingSession& session, const std::stri
     return snap.position.has_value() ? snap.position->netQty : 0.0;
 }
 
+trading::TradeCommand marketBuyCommand(const std::string& symbol) {
+    trading::TradeCommand cmd;
+    cmd.commandId = "buy-" + symbol;
+    cmd.action = trading::TradeAction::PlaceOrder;
+    cmd.symbol = symbol;
+    cmd.side = trading::OrderSide::Buy;
+    cmd.orderType = trading::OrderType::Market;
+    cmd.qty = 1.0;
+    cmd.timestamp = 1000;
+    return cmd;
+}
+
+// Every record the session's broker still holds from past ticks and commands.
+std::size_t retainedRecords(const trading::LiveTradingSession& session) {
+    const auto r = session.broker().buildResult({});
+    return r.marketEvents.size() + r.executionEvents.size() + r.orderLifecycleLog.size() + r.fillLog.size() +
+           r.positionTimeline.size() + r.pnlCurve.size() + r.riskOrderLog.size();
+}
+
 }  // namespace
 
 TEST(LiveTradingSessionClose, StopAlgoCancelsItsRestingQuotes) {
@@ -684,8 +703,97 @@ TEST(LiveTradingSessionClose, RiskTickRejectionSurvivesBrokerAndSession) {
     EXPECT_EQ(rejected[0].timestampMs, 1234);
     EXPECT_TRUE(rejected[0].commandId.empty());
     EXPECT_DOUBLE_EQ(sessionNetQty(session, "BTC-USD"), 1);
-    const auto history = session.broker().buildResult({});
-    EXPECT_EQ(std::count_if(history.executionEvents.begin(), history.executionEvents.end(), [](const auto& event) {
-        return event.type == trading::ExecutionEventType::TradeRejected && event.rejection.has_value();
-    }), 1);
+    EXPECT_EQ(retainedRecords(session), 0u) << "the live path publishes the refusal, it does not log it";
+}
+
+// ============================================================
+// LiveTradingSession — a server runs for weeks: past ticks must not accumulate
+// ============================================================
+
+TEST(LiveTradingSessionRetention, LongStreamWithoutClientKeepsOnlyCurrentPrices) {
+    constexpr int kMarkets = 100;
+    constexpr int kTicksPerMarket = 1000;
+    trading::LiveTradingSession session({}, 0.0);  // no resolver: market orders fill at the broker's own last price
+    std::vector<std::string> symbols;
+    for (int m = 0; m < kMarkets; ++m) symbols.push_back("MKT" + std::to_string(m) + "-USD");
+
+    for (int t = 0; t < kTicksPerMarket; ++t)
+        for (int m = 0; m < kMarkets; ++m) session.onTradeTick(symbols[m], 100.0 + m + t, 1000 + t);
+
+    EXPECT_EQ(retainedRecords(session), 0u);
+    for (int m = 0; m < kMarkets; ++m)
+        ASSERT_DOUBLE_EQ(session.broker().snapshotFor(symbols[m], 0).lastTradePrice, 100.0 + m + kTicksPerMarket - 1)
+            << symbols[m];
+
+    session.processTradeCommand(marketBuyCommand(symbols[7]));
+    const auto snap = session.snapshot();
+    const auto* position = snap.positionFor(symbols[7]);
+    ASSERT_NE(position, nullptr);
+    EXPECT_DOUBLE_EQ(position->positionQty, 1.0);
+    EXPECT_DOUBLE_EQ(position->avgPrice, 100.0 + 7 + kTicksPerMarket - 1);
+}
+
+TEST(LiveTradingSessionRetention, OpenPositionEmitsEveryTickWithoutGrowingHistory) {
+    constexpr int kTicks = 5000;
+    trading::LiveTradingSession session([](const std::string&) { return 100.0; }, 0.0);
+    session.processTradeCommand(marketBuyCommand("BTC-USD"));
+
+    int callbacks = 0;
+    trading::TradingResult last;
+    session.setResultCallback([&](trading::TradingResult result, std::vector<trading::AlgoOrderEvent>) {
+        ++callbacks;
+        last = std::move(result);
+    });
+    for (int t = 0; t < kTicks; ++t) {
+        const double price = 90.0 + (t % 21);  // swings both sides of the entry
+        session.onTradeTick("BTC-USD", price, 2000 + t);
+        ASSERT_EQ(callbacks, t + 1);
+        ASSERT_EQ(last.positionUpdates.size(), 1u);
+        ASSERT_DOUBLE_EQ(last.positionUpdates[0].positionQty, 1.0);
+        ASSERT_EQ(last.pnlSnapshots.size(), 1u);
+        ASSERT_DOUBLE_EQ(last.pnlSnapshots[0].totalPnl, price - 100.0);
+        ASSERT_EQ(last.pnlSnapshots[0].timestampMs, 2000 + t);
+        const auto snap = session.snapshot();
+        ASSERT_NE(snap.positionFor("BTC-USD"), nullptr);
+        ASSERT_DOUBLE_EQ(snap.positionFor("BTC-USD")->unrealizedPnl, price - 100.0);
+    }
+    EXPECT_EQ(retainedRecords(session), 0u);
+
+    trading::TradeCommand risk;
+    risk.action = trading::TradeAction::SetAttachedRisk;
+    risk.symbol = "BTC-USD";
+    risk.hasTakeProfit = true;
+    risk.takeProfitPrice = 120.0;
+    session.processTradeCommand(risk);
+    session.onTradeTick("BTC-USD", 121.0, 10000);
+    EXPECT_DOUBLE_EQ(sessionNetQty(session, "BTC-USD"), 0.0) << "take profit still closes after a long stream";
+    ASSERT_EQ(last.riskOrderUpdates.size(), 1u);
+    EXPECT_FALSE(last.riskOrderUpdates[0].hasTakeProfit);
+    ASSERT_FALSE(last.pnlSnapshots.empty());
+    EXPECT_DOUBLE_EQ(last.pnlSnapshots.back().realizedPnl, 20.0);
+    EXPECT_EQ(retainedRecords(session), 0u);
+}
+
+TEST(LiveTradingSessionRetention, AlgoRequotesEveryTickWithoutGrowingHistory) {
+    trading::LiveTradingSession session({}, 0.0);
+    session.registerAlgo(std::make_unique<trading::AvendellaMM>());
+    ASSERT_TRUE(session.startAlgo("AvendellaMM", "BTC-USD", liveAlgoParams()));
+    std::vector<trading::AlgoOrderEvent> last;
+    session.setResultCallback([&](trading::TradingResult, std::vector<trading::AlgoOrderEvent> events) {
+        last = std::move(events);
+    });
+
+    double price = 100.0;
+    for (int t = 0; t < 1000; ++t, price *= 1.001) {
+        last.clear();
+        session.onTradeTick("BTC-USD", price, 1000 + t);
+        if (t < 3) continue;  // the first rises fill the ask until the short limit; then only the bid requotes
+        ASSERT_EQ(last.size(), 2u) << "tick " << t;
+        ASSERT_EQ(last[0].status, trading::OrderStatus::Canceled);
+        ASSERT_EQ(last[1].status, trading::OrderStatus::Open);
+        ASSERT_EQ(last[1].timestampMs, 1000 + t);
+    }
+    EXPECT_DOUBLE_EQ(sessionNetQty(session, "BTC-USD"), -2.0);
+    EXPECT_EQ(session.snapshot().openOrders.size(), 1u);
+    EXPECT_EQ(retainedRecords(session), 0u);
 }
