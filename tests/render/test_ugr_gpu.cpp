@@ -6496,7 +6496,7 @@ TEST(UgrCandleCpu, JoinedVolumeKeepsItsOwnEdgeBesideThinBarsGapsAndTheGutter) {
         VolumePaneGeometry pane;
         pane.attach(scene.volume);
         pane.setGutterWidth(68);
-        const auto cropped = [&](int plot) {
+        const auto cropped = [&](double plot) {
             pane.setWidth(plot / dpr + 68);
             pane.submit();
             scene.join({{1000, 2000, 1, 2, 1, 2, 2}, {2000, 3000, 1, 2, 1, 2, 2}, {3000, 4000, 1, 2, 1, 2, 4}});
@@ -6506,6 +6506,35 @@ TEST(UgrCandleCpu, JoinedVolumeKeepsItsOwnEdgeBesideThinBarsGapsAndTheGutter) {
         const std::vector<int> partial{0, 39, 80}, hidden{0, 39, 79};
         EXPECT_EQ(cropped(100), partial) << "a cut bar owns its seam but gets no edge at the gutter";
         EXPECT_EQ(cropped(80), hidden) << "a bar wholly under the gutter cannot take the seam";
+        for (double plot : {83.6, 83.995})
+            EXPECT_EQ(cropped(plot), hidden) << "under four pixels remain left of the gutter at " << plot;
+    }
+}
+
+TEST(UgrCandleCpu, VolumeEdgesNeedFourWholeDevicePixelsUnlessTheColumnIsSnapped) {
+    for (double dpr : {1., 1.5, 2.}) {
+        SCOPED_TRACE(dpr);
+        // Heights are continuous, so a bar a hair under four device pixels stays a plain mark.
+        VolumeCpuScene scene(1000, dpr, 40);
+        const auto rim = [&](double devicePx) {
+            const double volume = 4 * devicePx / dpr / 44; // volume 4 is 44 logical pixels tall
+            scene.join({{1000, 2000, 1, 2, 1, 2, 4}, {2000, 3000, 1, 2, 1, 2, volume}, {3000, 4000, 1, 2, 1, 2, 4}});
+            const auto columns = inkedColumns(scene.edges(), dpr, 120, qRound(200 * dpr) - 1);
+            return std::count_if(columns.begin(), columns.end(), [](int c) { return c >= 40 && c < 80; });
+        };
+        EXPECT_EQ(rim(3.995), 0);
+        EXPECT_EQ(rim(4.01), 40);
+        // 99 ms is 3.96 device pixels: four whole columns at rest, but too narrow while the camera moves.
+        scene.volume.setSymbol("EQ:AAPL");
+        scene.join({{2000, 2099, 1, 2, 1, 2, 4}});
+        EXPECT_EQ(scene.edges()->vertexCount(), 4 * 6);
+        auto& f = scene.provider.frame;
+        f.raster.free = true;
+        f.raster.leftF += .25;
+        f.mapping = chart_raster::toMapping(f.raster);
+        scene.update();
+        ASSERT_EQ(scene.geometry()->vertexCount(), 6);
+        EXPECT_EQ(scene.edges()->vertexCount(), 0);
     }
 }
 
