@@ -4,6 +4,7 @@
 #include "chart/core/ChartFrame.hpp"
 #include "chart/core/ViewCommands.hpp"
 #include "chart/core/LivePlacement.hpp"
+#include "chart/core/KeyboardPan.hpp"
 #include "chart/core/MidLock.hpp"
 #include "chart/core/PriceCameraLimits.hpp"
 #include "chart/core/PriceFitter.hpp"
@@ -92,10 +93,13 @@ public:
     ZoomGlide& zoomGlide() { return zoomGlide_; }
     MidLock& midLock() { return midLock_; }
     const MidLock& midLock() const { return midLock_; }
-    // One frame of the view policies (a zoom glide, the lock's spring) and whether
-    // another frame is needed (the shell's polish loop).
-    void advanceFrame(qint64 now) { zoomGlide_.advanceZoomGlide(now); midLock_.advance(now); }
-    bool framePending() const { return glide_.time.active || glide_.price.active || midLock_.moving(); }
+    KeyboardPan& keyboardPan() { return keyboardPan_; }
+    // One frame of the view policies (a held pan key, a zoom glide, the lock's spring) and
+    // whether another frame is needed (the shell's polish loop).
+    void advanceFrame(qint64 now) { keyboardPan_.advance(now); zoomGlide_.advanceZoomGlide(now); midLock_.advance(now); }
+    bool framePending() const {
+        return glide_.time.active || glide_.price.active || midLock_.moving() || keyboardPan_.moving();
+    }
 
     FrameInputs frameInputs(const QRectF& bounds, double dpr, int64_t activeTimeframeMs,
                             const std::function<int64_t()>& clock, FrameContext::OverlayActivationSet overlays) const;
@@ -134,6 +138,7 @@ private:
     TimeframeSwitch timeframeSwitch_;
     ViewCommands commands_;
     MidLock midLock_;
+    KeyboardPan keyboardPan_;
     std::vector<CandleBar> clockBars_; // reused by captureExecutionClock
 };
 

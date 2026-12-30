@@ -10,6 +10,7 @@ class PriceFitter {
 public:
     static constexpr double kAutoScrollPaddingFrac = 0.08;
     static constexpr double kFitPriceMargin = 0.06;
+    static constexpr int kRecentCandles = 100;
     struct PriceCarry { double spanRatio = 0.0, heightFrac = 0.0; };
 
     PriceFitter(ChartViewController& controller, IChartEnvironment& environment, ITickOracle& ticks);
@@ -21,6 +22,10 @@ public:
 
     qint64 gpuLiveEndMs(qint64 spanMs) const;
     std::optional<std::pair<qint64, qint64>> gpuFitTimeWindow() const;
+    // The window of the newest kRecentCandles held candles that the chart draws, with the
+    // follow-live padding after them. Candles are counted, not intervals: closed hours and
+    // weekends take width but hold none. It reads what is held and never asks for history.
+    std::optional<std::pair<qint64, qint64>> recentCandleWindow();
     std::optional<std::pair<double, double>> gpuFitPriceWindow(qint64 start, qint64 end, bool candlesOnly,
                                                             std::optional<double> anchorFracX = std::nullopt);
     bool autoPriceFit(qint64 start, qint64 end, double& priceMin, double& priceMax);
@@ -39,6 +44,9 @@ private:
     struct FitContext {
         double drawnStart, drawnEnd;
     };
+    struct SpanBounds { int64_t least, most; };
+    SpanBounds timeSpanBounds(int64_t tf) const;
+    void collectRecentBars(const CandleBar& newest, int64_t tf);
     VisibleBars collectVisibleBars(int64_t tf, double drawnStart, double drawnEnd, double& lo, double& hi);
     bool centreAndSpan(PriceRange& range, size_t used, double current, bool candlesOnly) const;
     void applySpanLimits(PriceRange& range) const;

@@ -45,7 +45,7 @@ ChartViewController::ChartViewController(IChartEnvironment& environment, IHeatma
       camera_(*view_, session_, environment, ticks, published, glide_), zoomGlide_(glide_, camera_), zoom_(*this, environment),
       priceFitter_(*this, environment, ticks), livePlacement_(*this, environment),
       priceCarry_(*this, environment), timeframeSwitch_(*this, environment, published), commands_(*this, environment),
-      midLock_(*this, environment) {
+      midLock_(*this, environment), keyboardPan_(*this, environment) {
     livePlacement_.setApplyPriceCarry([this](double mid) { return priceCarry_.apply(mid); });
     view_->setPanFloor([this] { return camera_.panFloor(); });
 }

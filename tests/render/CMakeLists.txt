@@ -552,6 +552,12 @@ target_link_libraries(test_MidLock PRIVATE GTest::gtest_main sentinel_chart_core
 add_test(NAME MidLockTests COMMAND test_MidLock)
 set_tests_properties(MidLockTests PROPERTIES LABELS "render;fast")
 
+add_executable(test_KeyboardPan test_keyboard_pan.cpp)
+target_include_directories(test_KeyboardPan PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_KeyboardPan PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
+add_test(NAME KeyboardPanTests COMMAND test_KeyboardPan)
+set_tests_properties(KeyboardPanTests PROPERTIES LABELS "render;fast")
+
 add_executable(test_ViewCommands test_view_commands.cpp)
 target_include_directories(test_ViewCommands PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_ViewCommands PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)

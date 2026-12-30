@@ -104,12 +104,13 @@ void ShortcutBinder::showReference(QWidget* parent) {
     command("Timeframe", "0–9  ·  15 = 15m");
     command("Confirm / cancel entry", "Enter / Esc");
     command("Keyboard Shortcuts", "F12");
+    command("Fit recent candles", "F");
     command("Reset zoom", "R");
     command("Toggle follow live", "L or A");
     command("Toggle auto price scale", "P");
     command("Toggle lock to mid", "M");
     command("Zoom in / out", "+ or =  /  − or _");
-    command("Pan", "Arrow keys");
+    command("Pan (hold to keep moving)", "Arrows or Shift+WASD");
     command("Toggle time grid", native(Qt::CTRL | Qt::Key_G));
     section("Chart controls");
     command("All chart controls", native(Qt::SHIFT | Qt::Key_F10));

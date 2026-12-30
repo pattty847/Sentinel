@@ -21,6 +21,9 @@ public:
     // lock to mid let go of price; the window stays where it is.
     void releasePrice(const char* reason);
     bool fitView(bool time, bool price);
+    // The newest candles (PriceFitter::recentCandleWindow) and their prices, one viewport change.
+    // False, with the view as it was, when no candle is held. Follow-live is kept.
+    bool fitRecentCandles();
     QString applyViewportRequest(const ViewportRequest& request);
     bool resetView();
     void setViewport(qint64 timeStart, qint64 timeEnd, double priceMin, double priceMax);
@@ -32,6 +35,10 @@ public:
     void panRight();
     void panUp();
     void panDown();
+    // Moves the picture by whole device pixels (right and down positive) and commits it as a
+    // released drag does. Time lets go of follow-live and price of its policies, so the next
+    // live update leaves the move in place. False when nothing moved.
+    bool panDevicePixels(double dx, double dy);
     void onViewChanged(qint64 startTimeMs, qint64 endTimeMs, double minPrice, double maxPrice);
     void onViewportChanged();
     void onHeatmapSnapshot();
@@ -50,7 +57,9 @@ signals:
 private:
     struct FitWindow { qint64 start, end; double lo, hi; };
     bool fitUnavailable(bool time, bool price) const;
-    bool fitAxes(bool time, bool price, FitWindow& bounds);
+    enum class TimeFit { Keep, AllData, RecentCandles };
+    bool fit(TimeFit timeFit, bool price);
+    bool fitAxes(TimeFit timeFit, bool price, FitWindow& bounds);
     void anchorExplicitViewport(qint64 timeStart, qint64 timeEnd, double priceMin, double priceMax);
     struct RequestWindow {
         qint64 start0, end0, start, end;

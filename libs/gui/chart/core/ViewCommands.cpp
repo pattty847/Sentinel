@@ -26,6 +26,13 @@ void ViewCommands::releasePrice(const char* reason) {
 }
 
 bool ViewCommands::fitView(bool time, bool price) {
+  return fit(time ? TimeFit::AllData : TimeFit::Keep, price);
+}
+
+bool ViewCommands::fitRecentCandles() { return fit(TimeFit::RecentCandles, true); }
+
+bool ViewCommands::fit(TimeFit timeFit, bool price) {
+  const bool time = timeFit != TimeFit::Keep;
   controller_.zoomGlide().land();
   if (fitUnavailable(time, price)) {
     sLog_Render("view fit skipped: time=" << time << " price=" << price);
@@ -34,7 +41,7 @@ bool ViewCommands::fitView(bool time, bool price) {
   FitWindow bounds{controller_.viewPtr()->getVisibleTimeStart(), controller_.viewPtr()->getVisibleTimeEnd(),
                    controller_.viewPtr()->getMinPrice(), controller_.viewPtr()->getMaxPrice()};
   auto& [start, end, lo, hi] = bounds;
-  const bool ok = fitAxes(time, price, bounds);
+  const bool ok = fitAxes(timeFit, price, bounds);
   sLog_Render("view fit time=" << time << " price=" << price << " applied=" << ok << " time=[" << start << ".."
               << end << "] price=[" << lo << ".." << hi << "]");
   if (!ok) return false;
@@ -56,19 +63,22 @@ bool ViewCommands::fitUnavailable(bool time, bool price) const {
       controller_.viewPtr()->isDragging();
 }
 
-bool ViewCommands::fitAxes(bool time, bool price, FitWindow& bounds) {
+bool ViewCommands::fitAxes(TimeFit timeFit, bool price, FitWindow& bounds) {
   auto& [start, end, lo, hi] = bounds;
+  const bool time = timeFit != TimeFit::Keep, recent = timeFit == TimeFit::RecentCandles;
   // All or nothing: every requested part must fit, else nothing changes (a failed fit
   // leaves the view, follow-live and the auto price scale as they were).
   bool ok = true;
   if (time) {
-    if (const auto window = controller_.priceFitter().gpuFitTimeWindow()) std::tie(start, end) = *window;
+    if (const auto window = recent ? controller_.priceFitter().recentCandleWindow()
+                                   : controller_.priceFitter().gpuFitTimeWindow()) std::tie(start, end) = *window;
     else ok = false;
   }
   if (price && ok) {
     // Candles, else the live price (setViewport's auto fit takes the candles first),
-    // over what the fitted window draws (a time fit anchors the view end).
-    if (const auto window = controller_.priceFitter().gpuFitPriceWindow(start, end, false, time ? std::optional<double>(1.0) : std::nullopt))
+    // over what the fitted window draws (a time fit anchors the view end). A fit to
+    // recent candles has no other price to show.
+    if (const auto window = controller_.priceFitter().gpuFitPriceWindow(start, end, recent, time ? std::optional<double>(1.0) : std::nullopt))
       std::tie(lo, hi) = *window;
     else ok = false;
   }
@@ -285,6 +295,33 @@ void ViewCommands::panDown() {
     controller_.viewPtr()->panDown();
     emit updateRequested();
   }
+}
+
+bool ViewCommands::panDevicePixels(double dx, double dy) {
+  auto* view = controller_.viewPtr();
+  if (!environment_.attached() || !view || !view->isTimeWindowValid() || view->isDragging()) return false;
+  const double dpr = environment_.surface().dpr;
+  // Before a price is known the stored bounds are a placeholder. At the zero floor only up is left.
+  dy = controller_.flags().priceKnown ? std::max(dy, std::round(controller_.camera().panFloor() * dpr)) : 0.0;
+  qint64 timeShift = 0;
+  double priceShift = 0;
+  if ((dx == 0 && dy == 0) || !controller_.camera().panShift(QPointF(dx / dpr, dy / dpr), timeShift, priceShift))
+    return false;
+  if (dx != 0 && view->isAutoScrollEnabled()) {
+    view->enableAutoScroll(false);
+    sLog_Render("auto-scroll enabled=false reason=keyboard pan");
+  }
+  if (dy != 0) {
+    releasePrice("keyboard price pan");
+    controller_.priceCarry().priceInteracted();
+  } else {
+    priceShift = 0;
+  }
+  view->setViewport(view->getVisibleTimeStart() + timeShift, view->getVisibleTimeEnd() + timeShift,
+                    view->getMinPrice() + priceShift, view->getMaxPrice() + priceShift);
+  controller_.zoomGlide().shiftBoth(dx, dy); // a zoom glide in flight moves with the picture
+  emit updateRequested();
+  return true;
 }
 
 void ViewCommands::onViewChanged(qint64 startTimeMs, qint64 endTimeMs,
