@@ -128,7 +128,10 @@ LiveExecutionSession::Store::Result LiveExecutionSession::merge(const Fill& fill
             const auto hour = hourOf(fill.exchangeMs);
             if (!topHour_ || hour > *topHour_) {
                 topHour_ = hour;
-                newHour_ |= live;
+                if (live) {
+                    newHour_ = true;
+                    newHourEnd_ = fill.exchangeMs + 1; // exclusive, as a cold start ends
+                }
             }
         } else withdrawn_.push_back(fill.id);
     } else {
@@ -386,8 +389,8 @@ std::optional<Window> LiveExecutionSession::repairWindow(Range visible) {
         }
         const auto a = store_.find(token_, gap.first - 1);
         const auto b = store_.find(token_, gap.last + 1);
-        if (!a || !b) {
-            status_.uncertain = true;
+        if (!a || !b || (volume() && std::min(a->exchangeMs, b->exchangeMs) < floor_)) {
+            status_.uncertain = true; // unknown brackets, or older than this demand may fetch
             continue;
         }
         // Arrival order and even exchange time can be inverted. Include BOTH
@@ -567,6 +570,10 @@ LiveExecutionSession::Output LiveExecutionSession::apply(const Batch& batch) {
         if (ended_) olderOff_ = true;
         ended_ = newHour_ = false;
         status_.requests = 0;
+        // Its own six hours of exchange time, and its own repair turn. What
+        // each id has already cost stays in the lease's ledgers.
+        floor_ = std::max<int64_t>(0, newHourEnd_ - 6 * Hour);
+        repairs_ = 0;
     }
     planVolume(batch.utcMs);
     if (ended_ && !joined_ && !unverified_.empty()) unavailable(Problem::NoOverlap, status_.history);
@@ -737,7 +744,12 @@ std::optional<LiveExecutionSession::Job> LiveExecutionSession::bridge() {
         using sentinel::marketdata::VolumeHourState;
         if (hour->state == VolumeHourState::Unproved && hour->guardMs && *hour->guardMs < hour->hourMs) {
             if (const auto piece = uncovered({*hour->guardMs, hour->firstMs + 1})) {
-                if (*hour->guardMs >= floor_ && failures(hour->firstId) < Retries)
+                // The guard's side may already be attested. Only what is
+                // still missing has to lie inside this demand's floor.
+                auto lowest = *hour->guardMs;
+                const auto above = cover_.upper_bound(lowest);
+                if (above != cover_.begin() && std::prev(above)->second > lowest) lowest = std::prev(above)->second;
+                if (lowest >= floor_ && failures(hour->firstId) < Retries)
                     return Job{*piece, Purpose::Bridge, 0, hour->firstId};
                 status_.uncertain = true;
             }
@@ -840,6 +852,30 @@ void LiveExecutionSession::show(const sentinel::marketdata::VolumeHour& hour, Sh
     output_.volume.hours.push_back(std::move(change));
 }
 
+// The position, among all groups in order, of the group that holds this id or
+// is the last one starting below it. A few single-group reads, never a scan.
+size_t LiveExecutionSession::ordinal(const std::vector<std::pair<sentinel::marketdata::VolumeHour, Shown>>& plan,
+                                     uint64_t id) const {
+    size_t at = 0, before = 0, base = 0;
+    for (size_t i = 0; i < plan.size(); ++i) {
+        if (plan[i].first.firstId <= id) {
+            at = i;
+            base = before;
+        }
+        before += plan[i].first.groups;
+    }
+    if (plan.empty()) return 0;
+    const auto& hour = plan[at].first;
+    uint32_t low = 0, high = hour.groups; // groups [0, low) start at or below id
+    while (low < high) {
+        const auto middle = low + (high - low) / 2;
+        sentinel::marketdata::VolumeGroup group;
+        if (groups_->groups(token_, hour.hourMs, middle, {&group, 1}) && group.firstId <= id) low = middle + 1;
+        else high = middle;
+    }
+    return base + (low ? low - 1 : 0);
+}
+
 void LiveExecutionSession::projectVolume(const Feed::Status& previous, bool reset) {
     using sentinel::marketdata::VolumeHour;
     auto& change = output_.volume;
@@ -887,21 +923,25 @@ void LiveExecutionSession::projectVolume(const Feed::Status& previous, bool rese
             std::vector<std::pair<VolumeHour, Shown>> plan;
             for (auto hour = next({}); hour; hour = next(hour))
                 plan.push_back({*hour, {over ? hour->groups : 0, hour->groups, hour->groups}});
-            size_t budget = Feed::MaxVolumeGroups;
-            if (over && status_.detached) {
-                size_t anchor = 0;
-                for (size_t i = 0; i < plan.size(); ++i)
-                    if (plan[i].first.firstId <= status_.detached->first) anchor = i;
-                for (size_t i = anchor; i < plan.size(); ++i) {
-                    const auto take = uint32_t(std::min<size_t>(plan[i].first.groups, budget));
-                    plan[i].second = {0, take, plan[i].first.groups};
-                    budget -= take;
+            if (over) {
+                // One run of MaxVolumeGroups consecutive groups across the
+                // hours: the newest, or the run centred on the pinned ids.
+                const size_t cap = Feed::MaxVolumeGroups;
+                size_t start = volume_.groups - cap;
+                if (status_.detached) {
+                    const auto first = ordinal(plan, status_.detached->first);
+                    const auto last = std::max(first, ordinal(plan, status_.detached->last));
+                    const auto spare = (cap - std::min(cap, last - first + 1)) / 2;
+                    start = std::min(start, first > spare ? first - spare : 0);
                 }
-            } else if (over) {
-                for (auto slice = plan.rbegin(); slice != plan.rend() && budget; ++slice) {
-                    const auto take = uint32_t(std::min<size_t>(slice->first.groups, budget));
-                    slice->second.first = slice->first.groups - take;
-                    budget -= take;
+                size_t before = 0;
+                for (auto& [hour, slice] : plan) {
+                    const size_t groups = hour.groups;
+                    const auto clip = [&](size_t at) {
+                        return uint32_t(std::clamp(at, before, before + groups) - before);
+                    };
+                    slice = {clip(start), clip(start + cap), hour.groups};
+                    before += groups;
                 }
             }
             auto hit = touched_.begin();

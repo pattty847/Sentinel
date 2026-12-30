@@ -104,6 +104,7 @@ private:
     Range volumeTarget() const;
     void projectVolume(const Feed::Status& previous, bool reset);
     void show(const sentinel::marketdata::VolumeHour&, Shown, uint32_t changedFrom, bool fresh);
+    size_t ordinal(const std::vector<std::pair<sentinel::marketdata::VolumeHour, Shown>>&, uint64_t id) const;
     void request(Job, int delayMs = 0, bool split = false);
     void refuse(Job, const std::string& reason);
     void retry(Job, History);
@@ -156,5 +157,5 @@ private:
     bool pageProof_ = false, coverChanged_ = false, olderOff_ = false, newHour_ = false;
     // Lease-bound, so that a reselection or a clock jump buys nothing.
     std::vector<std::pair<uint64_t, unsigned>> bridges_; // failed proofs by the hour's first id
-    int64_t clockHour_ = -1;
+    int64_t clockHour_ = -1, newHourEnd_ = 0;
 };
