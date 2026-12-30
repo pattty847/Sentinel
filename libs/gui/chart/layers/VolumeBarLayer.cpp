@@ -43,27 +43,31 @@ void quad(Vertex*& out, const QRectF& rect, const QColor& color, double opacity)
 // of colour, never darken a tiny mark, and don't draw over a cropped edge.
 struct Border {
     double px, opacity;
-    QRectF previous;
+    bool snap; // uncut bars span whole device columns
+    QRectF previous; // when valid, its right edge is the last quad written
     void draw(Vertex*& out, const QRectF& bar, bool cutRight, bool cutTop);
 };
 void Border::draw(Vertex*& out, const QRectF& bar, bool cutRight, bool cutTop) {
-    if (bar.width() < 4 * px || bar.height() < 4 * px) {
+    // Float edges can put a snapped four-column bar a hair under 4 * px, so
+    // count its columns. Heights and moving or cut widths are continuous.
+    const bool narrow = snap && !cutRight ? std::lround(bar.width() / px) < 4 : bar.width() < 4 * px;
+    if (narrow || bar.height() < 4 * px) {
         previous = {};
         return;
     }
+    // Two touching bars share one straight seam. The taller bar draws all of
+    // it, so it never steps sideways; between equals the earlier bar keeps it.
+    const bool touching = previous.isValid() && previous.right() == bar.left();
+    const bool ownsLeft = !touching || bar.top() < previous.top();
+    if (touching && ownsLeft) out -= 6;
     const double top = cutTop ? 0. : px;
     const double ink = std::min(.86, opacity * 1.6);
     if (!cutTop) quad(out, {bar.left(), bar.top(), bar.width(), px}, Qt::black, ink);
     quad(out, {bar.left(), bar.bottom() - px, bar.width(), px}, Qt::black, ink);
     const double h = bar.height() - top - px;
-    // The previous bar already owns the shared edge. Only extend it
-    // above that bar if the next column is taller.
-    const double leftBottom = previous.isValid() && previous.right() == bar.left()
-        ? previous.top() : bar.bottom() - px;
-    const double leftHeight = leftBottom - bar.top() - top;
-    if (leftHeight > 0) quad(out, {bar.left(), bar.top() + top, px, leftHeight}, Qt::black, ink);
+    if (ownsLeft) quad(out, {bar.left(), bar.top() + top, px, h}, Qt::black, ink);
     if (!cutRight) quad(out, {bar.right() - px, bar.top() + top, px, h}, Qt::black, ink);
-    previous = bar;
+    previous = cutRight ? QRectF{} : bar;
 }
 candle_pixels::Span column(const VolumeSnapshot::Bar& bar, const FrameContext& f, const VolumeStyle& style, bool snap) {
     const auto& m = f.mapping;
@@ -130,7 +134,7 @@ void VolumeBarLayer::rebuildGeometry(const ChartFrame& frame, PaneValueAxis* axi
     candle_pixels::setGeometryCount(*edgeGeometry, edgeCapacity_, wide ? count * 24 : 0);
     auto* const first = wide ? edgeGeometry->vertexDataAsColoredPoint2D() : nullptr;
     auto* edge = first;
-    Border border{wide ? 1. / f.surfaceDpr : 0., style.opacity, {}};
+    Border border{wide ? 1. / f.surfaceDpr : 0., style.opacity, key_.snap, {}};
     // A separate volume pane shares its first pixel with the divider. Overlay
     // volume still uses the whole price plot and the same bottom baseline.
     const double height = std::max(0., f.surfaceBounds.height() - (axis ? 1 : 0));
