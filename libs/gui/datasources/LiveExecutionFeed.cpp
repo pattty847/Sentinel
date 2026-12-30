@@ -13,6 +13,7 @@
 namespace {
 using Session = LiveExecutionSession;
 const QString Product = QStringLiteral("BTC-USD");
+constexpr int64_t HourMs = sentinel::marketdata::ExecutionVolumeGroups::HourMs;
 
 quint64 nextRequestId() {
     static std::atomic<quint64> next{1};
@@ -40,9 +41,10 @@ struct LiveExecutionFeed::Impl {
     QThread thread;
     Worker* worker = nullptr;
     QMetaObject::Connection trades;
-    QTimer flush, deadline;
+    QTimer flush, deadline, hour;
     Session::Batch input;
     bool dirty = false, busy = false;
+    int64_t hourSeen = -1; // the UTC hour of the last batch handed to the worker
     quint64 revision = 0;
     std::optional<Request> queued, issued;
 
@@ -58,6 +60,10 @@ struct LiveExecutionFeed::Impl {
         deadline.setTimerType(Qt::PreciseTimer);
         connect(&flush, &QTimer::timeout, &receiver, [this] { dispatch(); });
         connect(&deadline, &QTimer::timeout, &owner, &LiveExecutionFeed::onClock);
+        // A late wake would leave a finished hour's remainder on screen.
+        hour.setSingleShot(true);
+        hour.setTimerType(Qt::PreciseTimer);
+        connect(&hour, &QTimer::timeout, &owner, &LiveExecutionFeed::onHour);
         if (!source) return;
         connect(source, &QObject::destroyed, &receiver, [this] {
             issued.reset();
@@ -95,9 +101,13 @@ struct LiveExecutionFeed::Impl {
             source->connectionState().value_or(source->isConnectionActive());
     }
 
-    bool select(quint64 generation, uint32_t ticks, bool fresh) {
+    bool select(quint64 generation, Selection selection, bool fresh) {
+        const bool valid = selection.mode == Mode::Volume
+            ? selection.ticks == 0 && selection.satoshis == OneBtc
+            : selection.mode == Mode::Ticks && selection.satoshis == 0 &&
+                (selection.ticks == 10 || selection.ticks == 100 || selection.ticks == 1000);
         if (!connected() || generation <= input.generation || (fresh && input.lease) ||
-            (!fresh && !input.lease) || (ticks != 10 && ticks != 100 && ticks != 1000)) return false;
+            (!fresh && !input.lease) || !valid) return false;
         if (fresh) {
             input.lease = generation;
             input.detached.reset();
@@ -114,10 +124,11 @@ struct LiveExecutionFeed::Impl {
             });
         }
         input.generation = generation;
-        input.ticks = ticks;
+        input.selection = selection;
         input.reply.reset();
         queued.reset();
         arm();
+        armHour();
         schedule();
         return true;
     }
@@ -140,8 +151,9 @@ struct LiveExecutionFeed::Impl {
         // One work item, including its return delivery, can be in flight.
         // A stalled peer leaves only one bounded GUI batch and one page.
         busy = true;
-        Session::Batch batch{input.lease, input.generation, input.ticks, clock.utcMs(), input.detached,
+        Session::Batch batch{input.lease, input.generation, input.selection, clock.utcMs(), input.detached,
                              std::exchange(input.trades, {}), std::exchange(input.reply, {})};
+        hourSeen = batch.utcMs >= 0 ? batch.utcMs / HourMs : -1;
         QMetaObject::invokeMethod(worker, [this, batch = std::move(batch)] {
             auto out = worker->session.apply(batch);
             QMetaObject::invokeMethod(&receiver, [this, generation = batch.generation, out = std::move(out)]() mutable {
@@ -155,21 +167,30 @@ struct LiveExecutionFeed::Impl {
         emit owner.changed(std::make_shared<const Change>(std::move(change)));
     }
 
+    void publish(VolumeChange change) {
+        change.revision = ++revision;
+        emit owner.volumeChanged(std::make_shared<const VolumeChange>(std::move(change)));
+    }
+
     void deliver(quint64 generation, Session::Output out) {
         busy = false;
         if (dirty) schedule();
         if (!input.lease || input.generation != generation) return;
-        if (out.change.status.stream == Stream::Unavailable) cancel();
+        if (out.change.status.stream == Stream::Unavailable ||
+            out.volume.status.stream == Stream::Unavailable) cancel();
         else if (out.request) {
             queued = Request{generation, 0, out.request->window, clock.monotonicMs() + out.request->delayMs};
             arm();
         }
+        // The worker fills exactly one of them, by the selection's mode.
         if (out.change.generation) publish(std::move(out.change));
+        if (out.volume.generation) publish(std::move(out.volume));
     }
 
     void cancel() {
         disconnect(trades);
         deadline.stop();
+        hour.stop();
         queued.reset();
         input.lease = 0;
         input.reply.reset();
@@ -181,13 +202,41 @@ struct LiveExecutionFeed::Impl {
 
     void retire(Stream stream, Problem problem = Problem::None) {
         cancel();
+        if (input.selection.mode == Mode::Volume) {
+            VolumeChange change;
+            change.reset = true;
+            change.generation = input.generation;
+            change.satoshis = input.selection.satoshis;
+            change.status.stream = stream;
+            change.status.problem = problem;
+            return publish(std::move(change));
+        }
         Change change;
         change.reset = true;
         change.generation = input.generation;
-        change.ticks = input.ticks;
+        change.ticks = input.selection.ticks;
         change.status.stream = stream;
         change.status.problem = problem;
         publish(std::move(change));
+    }
+
+    // Only a volume selection has a clock-dependent projection. The wake is
+    // for the next UTC hour and is independent of the request deadline.
+    void armHour() {
+        hour.stop();
+        if (!input.lease || input.selection.mode != Mode::Volume) return;
+        const auto now = clock.utcMs();
+        if (now >= 0) hour.start(int(HourMs - now % HourMs)); // 1 ms to one hour
+    }
+
+    void onHour() {
+        if (!input.lease || input.selection.mode != Mode::Volume) return;
+        if (!connected()) return retire(Stream::Disconnected);
+        // An early or repeated wake, or a batch that already carried the new
+        // hour, schedules nothing. The worker only ever withdraws on this.
+        const auto now = clock.utcMs();
+        if (now >= 0 && now / HourMs != hourSeen) schedule();
+        armHour();
     }
 
     void arm() {
@@ -230,11 +279,19 @@ LiveExecutionFeed::LiveExecutionFeed(IGridDataSource* source, QObject* parent, C
 LiveExecutionFeed::~LiveExecutionFeed() = default;
 
 bool LiveExecutionFeed::confirmBtcLease(quint64 generation, uint32_t ticks) {
-    return impl_->select(generation, ticks, true);
+    return impl_->select(generation, Selection::everyTicks(ticks), true);
 }
 
 bool LiveExecutionFeed::retune(quint64 generation, uint32_t ticks) {
-    return impl_->select(generation, ticks, false);
+    return impl_->select(generation, Selection::everyTicks(ticks), false);
+}
+
+bool LiveExecutionFeed::confirmBtcLease(quint64 generation, Selection selection) {
+    return impl_->select(generation, selection, true);
+}
+
+bool LiveExecutionFeed::retune(quint64 generation, Selection selection) {
+    return impl_->select(generation, selection, false);
 }
 
 bool LiveExecutionFeed::setViewport(quint64 generation, std::optional<IdRange> detached) {
@@ -252,3 +309,11 @@ void LiveExecutionFeed::stop() { impl_->retire(Stream::Stopped); }
 void LiveExecutionFeed::revokeLease() { impl_->retire(Stream::Revoked); }
 void LiveExecutionFeed::sequenceDiscontinuity() { impl_->retire(Stream::Unavailable, Problem::Discontinuity); }
 void LiveExecutionFeed::onClock() { impl_->onClock(); }
+void LiveExecutionFeed::onHour() { impl_->onHour(); }
+
+LiveExecutionFeed::Probe LiveExecutionFeed::probe() const {
+    Probe p{impl_->busy, !impl_->busy && !impl_->dirty && !impl_->flush.isActive(), {}, {}};
+    if (impl_->deadline.isActive()) p.requestWakeMs = impl_->deadline.interval();
+    if (impl_->hour.isActive()) p.hourWakeMs = impl_->hour.interval();
+    return p;
+}
