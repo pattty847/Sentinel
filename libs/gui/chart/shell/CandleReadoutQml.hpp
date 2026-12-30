@@ -1,7 +1,8 @@
 #pragma once
 // The upper-left chart legend (view.readout): the candle under the pointer, read again when
 // the candles, the view, the symbol or the timeframe change under a still pointer. GUI thread.
-// The time is the one the vertical guide reads: the same pointer on the same camera.
+// It reads the candle the vertical guide stands on: the same pointer on the same camera,
+// read again on the same events (CandleHover.hpp).
 #include "chart/core/CandleReadout.hpp"
 #include "chart/core/Crosshair.hpp"
 #include <QObject>

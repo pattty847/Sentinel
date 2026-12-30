@@ -7,12 +7,19 @@ void ChartViewQml::arrowCursor(double x, double y, bool inside) {
   if (input_) input_->arrowCursor(x, y, inside);
 }
 
+void ChartViewQml::refreshHover() {
+  if (input_) input_->repoint();
+  if (controller_) readout_.refresh();
+}
+
 void ChartViewQml::bind(ChartViewController& controller, IChartEnvironment& environment, ChartInputRouter& input) {
   input_ = &input;
   input.onPointer = [this](const crosshair::Pointer& pointer) { readout_.point(pointer); };
   controller_ = &controller;
   environment_ = &environment;
   readout_.bind(controller);
+  // Also sent after a frame drew another surface: the columns under the pointer moved.
+  connect(this, &ChartViewQml::viewportChanged, this, &ChartViewQml::refreshHover);
   connect(&controller.midLock(), &MidLock::enabledChanged, this, &ChartViewQml::lockToMidChanged, Qt::DirectConnection);
 }
 

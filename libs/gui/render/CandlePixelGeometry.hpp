@@ -83,6 +83,13 @@ inline Span wick(Span body, int widthDevicePx, double dpr, bool snap) {
     const double half = widthDevicePx * .5 / dpr;
     return {float(middle - half), float(middle + half)};
 }
+// The one device column a guide on the wick is drawn in: the one that holds the wick's centre.
+// An even wick is centred on a pixel edge and takes the column right of it, where a one-pixel
+// wick on that edge is drawn. The slack absorbs the spans' float rounding on that edge.
+inline int wickColumn(Span body, int widthDevicePx, double dpr, bool snap) {
+    const auto span = wick(body, widthDevicePx, dpr, snap);
+    return int(std::floor((double(span.lo) + span.hi) / 2 * dpr + 1.0 / 64));
+}
 inline Span doji(double yLogical, double dpr) {
     const double scale = std::isfinite(dpr) && dpr > 0 ? dpr : 1.0;
     const double top = std::floor(yLogical * scale);

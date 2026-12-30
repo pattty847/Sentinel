@@ -1,8 +1,9 @@
 #pragma once
 // The chart crosshair, Qt-free: where the pointer's guides land on the drawn camera and
-// the price and time they read there. The guides follow the free pointer (no snapping
-// to rows, candles or drawings); the values come from the frame's raster camera, so a
-// camera that moves under a still pointer changes the readout, not the guides.
+// the price and time they read there. The horizontal guide and the price always follow the
+// free pointer. The vertical guide does too, except over a single drawn candle: there it
+// stands on that candle's wick and reads its start (onBar). The values come from the
+// frame's raster camera, so a camera that moves under a still pointer changes the readout.
 // Text is composed into a caller's char buffer: nothing allocates per frame.
 #include "PriceDisplayUnit.hpp"
 #include "render/ChartRaster.hpp"
@@ -47,14 +48,27 @@ struct Format {
     bool operator==(const Format&) const = default;
 };
 
+// The candle under the pointer, as the GUI thread found it: its own [startMs, endMs) at the
+// chart's interval. Empty where there is no single traded candle, and then it holds no time.
+struct Bar {
+    int64_t startMs = 0, endMs = 0, timeframeMs = 0;
+    bool holds(double timeMs, double tfMs) const {
+        return timeframeMs > 0 && double(timeframeMs) == tfMs && timeMs >= double(startMs) && timeMs < double(endMs);
+    }
+    // The earliest time a readout can show in a window from `windowStart`.
+    int64_t coverFrom(int64_t windowStart) const { return timeframeMs > 0 && startMs < windowStart ? startMs : windowStart; }
+    bool operator==(const Bar&) const = default;
+};
+
 // The guides of one frame, item-relative device px. Each guide is one device pixel
-// wide: the column xDev and the row yDev the pointer is on.
+// wide: the column xDev and the row yDev.
 struct Guides {
     bool shown = false;
     int xDev = 0, yDev = 0;
     double price = 0;  // read at the pointer, not at the snapped row
-    double timeMs = 0; // epoch ms at the pointer
+    double timeMs = 0; // epoch ms at the pointer, or the start of the candle xDev stands on
     bool timeOnly = false; // no row and no price
+    bool onBar = false;    // xDev and timeMs are a candle's, not the pointer's
     bool operator==(const Guides&) const = default;
 };
 
@@ -67,12 +81,20 @@ struct TimeReadout {
     int64_t timeframeMs = 0;
     int offsetSeconds = 0;
     int xDev = 0; // the vertical guide's device column: every pane draws this one
+    bool onBar = false; // timeMs is a candle's start
+    // The step a badge writes timeMs with. A candle of a day or more that starts inside the
+    // zone's day shows the clock too: its date alone would name the day before.
+    int64_t precisionMs() const;
     bool operator==(const TimeReadout&) const = default;
 };
 
 // The guides over a plot of widthDev x heightDev device px. Hidden when the pointer is
 // outside the plot or the camera cannot map it.
 Guides place(const chart_raster::RasterCamera& camera, Pointer pointer, int widthDev, int heightDev);
+// `guides` with the vertical one on `bar`'s wick, drawn at device column `wickDev`, and reading
+// the bar's start. The row and the price stay. Unchanged when the guides are hidden or the
+// wick is outside the plot's `widthDev` columns.
+Guides onBar(Guides guides, const Bar& bar, int wickDev, int widthDev);
 
 // Dash and gap lengths in whole device px for `dpr` (4 and 3 logical px, at least 1).
 struct Dashes {

@@ -5,6 +5,7 @@
 // Unknown (time nothing has proven).
 #include "chart/core/ChartPorts.hpp"
 #include "chart/core/CandleLabelPolicy.hpp"
+#include "chart/core/Crosshair.hpp"
 #include "PriceDisplayUnit.hpp"
 #include <QString>
 #include <vector>
@@ -18,6 +19,12 @@ struct Reading {
 // `scratch` keeps its capacity between calls.
 Reading read(const ICandleSource* source, const QString& symbol, int64_t timeframeMs, double timeMs,
              std::vector<CandleBar>& scratch, int64_t nowMs);
+// The candle at timeMs that the vertical guide may stand on: the one read() gives, when it
+// is a real candle of a time axis. Empty for a gap, unknown time, an execution axis, and a
+// quiet crypto interval (a carried price, delivered or not). A stock's candle counts with no
+// volume too: providers report real premarket candles that way.
+crosshair::Bar guideBar(const ICandleSource* source, const QString& symbol, int64_t timeframeMs, double timeMs,
+                        std::vector<CandleBar>& scratch);
 
 struct Text {
     QString open, high, low, close, change, volume;

@@ -1,4 +1,5 @@
 #include "ChartInputRouter.hpp"
+#include "chart/core/CandleHover.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/layers/CrosshairLayer.hpp"
 #include "models/ChartInstrument.hpp"
@@ -60,9 +61,12 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
     setCrosshair(crosshair_.enabled());
     // A zone or display-unit change re-reads the readout under a still pointer.
     QObject::connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, &item, [this] { zoneFresh_ = false; repoint(); });
-    // The window moves under a still pointer (glide, follow, timeframe): extend the offsets.
+    // Another candle or window under a still pointer. An execution axis has no candle to stand
+    // on: it follows the window here, and its own candles and timeframe below.
+    onCandleHoverChange(view, &item, [this] { if (!instrument::executionAxis(view_.session().symbol)) repoint(); });
     if (auto* state = getViewState())
-        QObject::connect(state, &GridViewState::viewportChanged, &item, [this] { repoint(); });
+        QObject::connect(state, &GridViewState::viewportChanged, &item,
+                         [this] { if (instrument::executionAxis(view_.session().symbol)) repoint(); });
     QObject::connect(&PriceUnits::instance(), &PriceUnits::unitChanged, &item, [this](const QString& symbol) {
         if (symbol!=view_.session().symbol) return;
         drawings_.unit=PriceUnits::instance().unitFor(symbol);
@@ -162,8 +166,8 @@ void ChartInputRouter::setCrosshair(bool on) {
 bool ChartInputRouter::crosshair() const { return crosshair_.enabled(); }
 
 // The pointer at `at` (item px): the guides follow it inside the item and hide outside.
-// The zone's offsets cover the displayed window and beyond; the render thread looks up
-// the drawn camera's time at the pointer.
+// The zone's offsets cover the displayed window and beyond, and the hovered candle's start;
+// the render thread looks up the drawn camera's time at the pointer.
 void ChartInputRouter::point(QPointF at, const void* pane) {
     if (!insidePlot(item_, at, pane != nullptr)) return leave(pane);
     cursorPane_ = pane;
@@ -174,15 +178,18 @@ void ChartInputRouter::point(QPointF at, const void* pane) {
     }
     const auto& symbol = view_.session().symbol;
     const crosshair::Format format{PriceUnits::instance().unitFor(symbol), instrument::calendarBars(symbol)};
+    const auto bar = hoveredBar(view_, pointer, bars_);
     bool rebuilt = false;
     if (auto* state = getViewState()) {
         const auto [start, end] = clockWindow(state->displayedTimeWindow());
         auto& zone = crosshair_.zone();
-        rebuilt = !zoneFresh_ || !zone.covers(start, end);
-        if (rebuilt) buildZoneTable(zone, start, end);
+        const qint64 from = bar.coverFrom(start);
+        rebuilt = !zoneFresh_ || !zone.covers(from, end);
+        if (rebuilt) buildZoneTable(zone, from, end);
         zoneFresh_ = true;
     }
-    if (!rebuilt && pointer == crosshair_.pointer() && format == crosshair_.format()) return; // nothing to draw
+    if (!rebuilt && pointer == crosshair_.pointer() && format == crosshair_.format() && bar == crosshair_.bar()) return;
+    crosshair_.setBar(bar);
     crosshair_.setFormat(format);
     crosshair_.setPointer(pointer);
     if (onPointer) onPointer(pointer);

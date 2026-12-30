@@ -1,5 +1,6 @@
 #pragma once
 #include "drawing/DrawingEditor.hpp"
+#include "chart/core/ChartPorts.hpp"
 #include "chart/core/Crosshair.hpp"
 #include <functional>
 #include <QElapsedTimer>
@@ -40,12 +41,13 @@ public:
     // price. `pane` identifies the owner, so a late leave of one pane never hides another's.
     void paneCursor(const void* pane, double x, bool inside);
     void arrowCursor(double x, double y, bool inside);
+    // Reads a still pointer again: its candle, clock and price format.
+    void repoint();
 private:
     bool itemHover(QEvent*);
     bool keyPress(QKeyEvent&);
     bool ownsKeys() const;
     void point(QPointF at, const void* pane = nullptr);
-    void repoint();
     std::pair<qint64, qint64> clockWindow(std::pair<qint64, qint64> shown);
     void leave(const void* pane = nullptr); // nullptr: the price plot
     GridViewState* getViewState() const;
@@ -73,5 +75,6 @@ private:
     const void* cursorPane_ = nullptr; // who placed the pointer; compared, never followed
     std::pair<qint64, qint64> clockWindow_{}; // the window the crosshair's execution clock was read for
     bool zoneFresh_ = false; // the crosshair's zone table matches the chart zone
+    std::vector<CandleBar> bars_; // reused by the hovered candle's lookup
 };
 }

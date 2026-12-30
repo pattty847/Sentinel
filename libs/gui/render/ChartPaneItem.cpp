@@ -184,7 +184,8 @@ private:
         QSizeF size;
         for (const bool brief : {false, true}) {
             char text[chart::crosshair::kTextCap];
-            const int length = chart::crosshair::formatTime(readout.timeMs, readout.timeframeMs, readout.offsetSeconds, text, brief);
+            const int64_t precision = brief ? readout.timeframeMs : readout.precisionMs();
+            const int length = chart::crosshair::formatTime(readout.timeMs, precision, readout.offsetSeconds, text, brief);
             size = time_.measure(source.atlas, {text, size_t(length)}, scale);
             if (size.width() <= width) break;
         }

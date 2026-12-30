@@ -76,6 +76,31 @@ TEST_F(Candles, AFormingCandleIsReadAgainAtTheSameTime) {
     EXPECT_EQ(at(still).bar.close, 11);
 }
 
+TEST_F(Candles, TheGuideTakesOnlyARealTradedCandle) {
+    const auto guide = [&](const QString& symbol, int64_t tf, double ms) {
+        return candle_readout::guideBar(&source, symbol, tf, ms, scratch);
+    };
+    const crosshair::Bar first{kT0, kT0 + kMin, kMin}, none;
+    EXPECT_EQ(guide(kBtc, kMin, double(kT0)), first);
+    EXPECT_EQ(guide(kBtc, kMin, double(kT0 + kMin) - 0.25), first);
+    EXPECT_EQ(guide(kBtc, kMin, double(kT0 + kMin)).startMs, kT0 + kMin);
+    EXPECT_EQ(guide(kBtc, kMin, double(kT0 + 2 * kMin)), none) << "quiet";
+    EXPECT_EQ(guide(kBtc, kMin, double(kT0 + 5 * kMin)), none) << "unknown";
+    EXPECT_EQ(guide(kBtc, kMin, double(kT0 + 8 * kMin + 5)).startMs, kT0 + 8 * kMin) << "forming";
+    EXPECT_EQ(guide(kBtc, kMin, double(kT0 + 9 * kMin)), none) << "the future";
+    EXPECT_EQ(candle_readout::guideBar(nullptr, kBtc, kMin, double(kT0), scratch), none);
+    // The server delivers a quiet minute as a flat bar with no volume. Stocks trade before
+    // the open with none reported.
+    buffer.applyHistory(kBtc, kMin, {bar(kT0 + 2 * kMin, 3, 3, 3, 3, 0)});
+    EXPECT_EQ(at(double(kT0 + 2 * kMin)).state, State::Bar);
+    EXPECT_EQ(guide(kBtc, kMin, double(kT0 + 2 * kMin)), none);
+    buffer.replaceObserved("EQ:AAPL", 5 * kMin, {bar(kT0, 3, 4, 2, 3, 0, 2 * kMin)});
+    EXPECT_EQ(guide("EQ:AAPL", 5 * kMin, double(kT0 + kMin)), (crosshair::Bar{kT0, kT0 + 2 * kMin, 5 * kMin}));
+    EXPECT_EQ(guide("EQ:AAPL", 5 * kMin, double(kT0 + 2 * kMin)), none) << "the candle's own end, not the interval's";
+    buffer.replaceObserved("TICK:BTC-USD", 100'000, {bar(0, 3, 4, 2, 3, 1, 100'000)});
+    EXPECT_EQ(guide("TICK:BTC-USD", 100'000, 50), none) << "positions there are not times";
+}
+
 TEST(CandleReadout, TheApprovedLine) {
     const auto t = candle_readout::format(bar(kT0, 87420, 87485, 87391, 87462, 12.84), 1, {}, candle_readout::baseUnit(kBtc));
     EXPECT_EQ(t.open, "87,420"); EXPECT_EQ(t.high, "87,485"); EXPECT_EQ(t.low, "87,391"); EXPECT_EQ(t.close, "87,462");

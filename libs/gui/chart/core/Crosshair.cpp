@@ -50,6 +50,21 @@ Guides place(const chart_raster::RasterCamera& cam, Pointer pointer, int widthDe
     return out;
 }
 
+Guides onBar(Guides guides, const Bar& bar, int wickDev, int widthDev) {
+    if (!guides.shown || wickDev < 0 || wickDev >= widthDev) return guides;
+    guides.xDev = wickDev;
+    guides.timeMs = double(bar.startMs);
+    guides.onBar = true;
+    return guides;
+}
+
+int64_t TimeReadout::precisionMs() const {
+    constexpr int64_t dayMs = 86400000;
+    if (!onBar || timeframeMs < dayMs) return timeframeMs;
+    const int64_t wall = int64_t(std::floor(timeMs)) + int64_t(offsetSeconds) * 1000;
+    return wall == floorDiv(wall, dayMs) * dayMs ? timeframeMs : 60000;
+}
+
 Dashes dashes(double dpr) {
     if (!(dpr > 0) || !std::isfinite(dpr)) dpr = 1;
     return {std::max(1, int(std::lround(4 * dpr))), std::max(1, int(std::lround(3 * dpr)))};

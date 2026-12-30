@@ -68,6 +68,7 @@ struct ChartLayers {
     ChartLayers() {
         text.axisReserved = &lastPriceLabel.reserved();
         crosshair.axisReserved = &lastPriceLabel.reserved();
+        crosshair.footprint = &footprintCells.presentation();
         registerChartLayers(registry, *this);
     }
 };

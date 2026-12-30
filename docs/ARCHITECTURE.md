@@ -256,7 +256,13 @@ no menu item for another replay.
 as the crosshair. The candle source supplies bars and coverage for the selected symbol
 and interval. A lookup checks the delivered start and exclusive end, so a gap cannot
 borrow a neighboring price. The readout refreshes under a stationary pointer as the
-camera or data changes. Its opaque QML overlay accepts no input and takes no plot space.
+camera or data changes. `CandleHover` lists those events once, for the readout and the
+crosshair. On each one the router also gives `CrosshairLayer` the hovered candle's
+interval. At sync the layer checks it against the drawn camera and puts the vertical
+guide on the wick, using the overlay's geometry (`CandlePixelGeometry`). The panes take
+that column and the candle's start from `PaneRenderSource::crosshairTime`. Without a
+single drawn candle the guide stays on the pointer. The readout's opaque QML overlay
+accepts no input and takes no plot space.
 
 `LayerVisibility` owns the independent session switches for the last price and countdown.
 `BarCountdown` uses the live candle's own end and a recent trade in that candle. It

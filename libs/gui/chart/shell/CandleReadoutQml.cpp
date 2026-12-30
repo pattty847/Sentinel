@@ -1,4 +1,5 @@
 #include "chart/shell/CandleReadoutQml.hpp"
+#include "chart/core/CandleHover.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "models/ChartInstrument.hpp"
 #include "models/PriceUnits.hpp"
@@ -16,14 +17,7 @@ bool sameValues(const CandleBar& a, const CandleBar& b) {
 void CandleReadoutQml::bind(ChartViewController& view) {
     view_ = &view;
     const auto again = [this] { refresh(); };
-    connect(&view, &ChartViewController::candlesChanged, this, [this](const QString& symbol, int64_t timeframeMs) {
-        if (symbol == view_->session().symbol && timeframeMs == view_->session().timeframeMs) refresh();
-    });
-    connect(&view, &ChartViewController::timeframeChanged, this, again);
-    connect(&view, &ChartViewController::symbolChanged, this, again);
-    connect(view.viewPtr(), &GridViewState::viewportChanged, this, again);
-    connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, this, again);
-    connect(&view.zoomGlide(), &ZoomGlide::rasterChanged, this, again);
+    onCandleHoverChange(view, this, again);
     connect(&view.commands(), &ViewCommands::heatmapTickSizeChanged, this, again);
     connect(&PriceUnits::instance(), &PriceUnits::unitChanged, this, again);
     refresh();
