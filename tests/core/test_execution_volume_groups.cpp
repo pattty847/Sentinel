@@ -956,6 +956,11 @@ TEST(ExecutionVolumeGroups, FormingExistsOnlyAtTheConnectedEdgeOfItsOwnHour) {
     got = rig.check("edge quarantined");
     EXPECT_EQ(got.hours[3].state, HS::Broken);
     EXPECT_EQ(got.groups.size(), 5u);
+    rig.live(107); // the newest agreeing id, below a stored id of unknown content
+    rig.flush();
+    got = rig.check("edge below a quarantined id");
+    EXPECT_EQ(got.hours[3].state, HS::Broken);
+    EXPECT_EQ(got.hours[3].lastId, 107u);
 }
 
 TEST(ExecutionVolumeGroups, ShortNeedsTheVeryNextHourAndExactEndsNeedNoBar) {
