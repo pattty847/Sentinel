@@ -66,6 +66,10 @@ set(GRID_CORE_SOURCES
     datasources/EventReplaySession.cpp
     datasources/EventReplayFeed.hpp
     datasources/EventReplayFeed.cpp
+    datasources/LiveExecutionSession.hpp
+    datasources/LiveExecutionSession.cpp
+    datasources/LiveExecutionFeed.hpp
+    datasources/LiveExecutionFeed.cpp
     datasources/RemoteGridDataSource.cpp
     datasources/FlowStreamController.hpp
     datasources/FlowStreamController.cpp
