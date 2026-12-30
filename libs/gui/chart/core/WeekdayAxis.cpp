@@ -18,8 +18,9 @@ std::unique_ptr<const WeekdayAxis> build() {
     QDateTime at = QDateTime::fromMSecsSinceEpoch(WeekdayAxis::kFirstMs, QTimeZone::UTC);
     std::vector<WeekdayAxis::Offset> offsets;
     const auto add = [&offsets](qint64 ms, int seconds) {
+        if (!offsets.empty() && offsets.back().offsetMs == seconds * 1000.0) return true; // a relabel keeps the offset
         if (!usable(ms, seconds)) return false;
-        if (offsets.empty() || offsets.back().offsetMs != seconds * 1000.0) offsets.push_back({double(ms), seconds * 1000.0});
+        offsets.push_back({double(ms), seconds * 1000.0});
         return true;
     };
     if (!add(WeekdayAxis::kFirstMs, zone.offsetFromUtc(at))) return {};
