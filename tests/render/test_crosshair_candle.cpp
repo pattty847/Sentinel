@@ -5,6 +5,9 @@
 #include "../support/FixedDisplayTime.hpp"
 #include "UnifiedGridRenderer.h"
 #include "chart/core/CandleReadout.hpp"
+#include "chart/core/ChartFrame.hpp"
+#include "chart/layers/DrawingLayer.hpp"
+#include "drawing/CandleMagnet.hpp"
 #include "heatmap/HeatmapChartSettings.hpp"
 #include "models/ChartInstrument.hpp"
 #include "render/CandlePixelGeometry.hpp"
@@ -609,6 +612,107 @@ TEST(CrosshairCandle, AnExecutionAxisKeepsItsFreeGuideAndExchangeTime) {
         EXPECT_EQ(guide.timeframeMs, 1);
         s.expectFreeRow();
     }
+}
+
+namespace {
+// Drawings over candles `columnPx` wide, $2 per 10 px, $160 at the top; kT0's candle is the first.
+TimeAxisMapping drawingMap(double columnPx, double dpr = 1) {
+    TimeAxisMapping m;
+    m.valid = true;
+    m.dpr = dpr;
+    m.drawRect = {0, 0, 800, 600};
+    m.srcRect = {0, 0, 800 / columnPx, 60};
+    m.cellW = columnPx;
+    m.tickSize = 2;
+    m.appendMs = kMin;
+    m.dataStartMs = kT0;
+    m.dataMaxPrice = 160;
+    return m;
+}
+// The lowest pixel the layer inks.
+double inkBottom(chart::DrawingLayer& layer, const chart::ChartFrame& frame) {
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    if (!node) return -1;
+    chart::LayerNodeContext context{nullptr, nullptr, text, atlas, false};
+    layer.updateNodes(frame, context);
+    const auto* geometry = static_cast<QSGGeometryNode*>(node.get())->geometry();
+    const auto* v = geometry->vertexDataAsColoredPoint2D();
+    double bottom = -1;
+    for (int i = 0; i < geometry->vertexCount(); ++i)
+        if (v[i].a) bottom = std::max(bottom, double(v[i].y));
+    layer.onRootRebuilt();
+    return bottom;
+}
+} // namespace
+
+// The three below use nothing the pointer magnet added, so they also build on its parent.
+TEST(DrawingOnCandles, AWideCandleOffersItsPricesAcrossItsWholeWidth) {
+    const CandleBar wide = bar(kT0 + kMin, kT0 + 2 * kMin, 1); // 200 to 400 px, its high at 275 px
+    for (const double dpr : {1., 2.}) {
+        SCOPED_TRACE(dpr);
+        const auto map = drawingMap(200, dpr);
+        for (const double x : {205., 300., 395.}) {
+            SCOPED_TRACE(x);
+            const auto near = chart::candleTarget(chart::drawingWorld(map, {x, 266}), map, wide);
+            ASSERT_TRUE(near) << "9 px above the high";
+            EXPECT_EQ(near->x(), double(kT0 + kMin) + kMin * .5);
+            EXPECT_EQ(near->y(), 105);
+            EXPECT_FALSE(chart::candleTarget(chart::drawingWorld(map, {x, 264}), map, wide)) << "11 px above it";
+        }
+        EXPECT_FALSE(chart::candleTarget(chart::drawingWorld(map, {195, 275}), map, wide)) << "the neighbour's side";
+        EXPECT_FALSE(chart::candleTarget(chart::drawingWorld(map, {405, 275}), map, wide));
+    }
+}
+
+TEST(DrawingOnCandles, NoRangeInksALineBelowItsBody) {
+    chart::ChartFrame frame;
+    frame.context.itemBounds = {0, 0, 800, 600};
+    frame.context.mapping = drawingMap(200);
+    chart::RangeStats stats;
+    stats.fromMs = kT0;
+    stats.toMs = kT0 + 3 * kMin;
+    stats.traded = 3;
+    const auto start = chart::drawingWorld(frame.context.mapping, {100, 200});
+    const auto end = chart::drawingWorld(frame.context.mapping, {500, 400});
+
+    chart::DrawingLayer placed;
+    placed.mailbox.select("BTC-USD");
+    ASSERT_TRUE(placed.mailbox.placeRange(start, end));
+    placed.mailbox.ranges[placed.mailbox.active->front().id] = stats;
+    EXPECT_NEAR(inkBottom(placed, frame), 400, 1) << "its own border is the last line";
+    ASSERT_TRUE(placed.mailbox.edit(placed.mailbox.active->front().id));
+    EXPECT_NEAR(inkBottom(placed, frame), 405, 1) << "selected: the two lower handles, 5 px each";
+
+    chart::DrawingLayer live;
+    live.mailbox.select("BTC-USD");
+    live.mailbox.ruler = chart::DrawingMailbox::Ruler{start, {500, 400}, stats};
+    EXPECT_NEAR(inkBottom(live, frame), 400, 1);
+}
+
+TEST(DrawingOnCandles, StackedHandlesOfARangeMoveOneEndOnly) {
+    const double first = double(kT0) + kMin * .5, second = first + kMin;
+    struct Case { const char* name; QPointF a, z; };
+    for (const auto& c : {Case{"one candle", {first, 95}, {first, 105}}, Case{"one price", {first, 100}, {second, 100}}})
+        for (const bool start : {true, false}) {
+            SCOPED_TRACE(testing::Message() << c.name << (start ? ", its start" : ", its end"));
+            chart::DrawingMailbox box;
+            box.select("BTC-USD");
+            box.camera = drawingMap(200);
+            ASSERT_TRUE(box.placeRange(c.a, c.z));
+            ASSERT_TRUE(box.edit(box.active->front().id));
+            const auto handle = chart::projectDrawing(box.camera, start ? c.a : c.z);
+            ASSERT_TRUE(box.startDrag(handle));
+            box.dragTo(handle + QPointF(200, 40));
+            box.endDrag(false);
+            const auto still = start ? box.draft->z : box.draft->a, fixed = start ? c.z : c.a;
+            EXPECT_EQ(still.x(), fixed.x());
+            EXPECT_EQ(still.y(), fixed.y());
+            const auto moved = chart::projectDrawing(box.camera, start ? box.draft->a : box.draft->z);
+            EXPECT_NEAR(moved.x(), handle.x() + 200, 1e-3);
+            EXPECT_NEAR(moved.y(), handle.y() + 40, 1e-6);
+        }
 }
 
 int main(int argc, char** argv) {

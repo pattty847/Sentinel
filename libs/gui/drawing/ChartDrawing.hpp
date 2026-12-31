@@ -4,12 +4,14 @@
 #include "render/TimeAxisMapping.hpp"
 #include <QString>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
 
 namespace chart {
+struct FootprintCoverage;
 enum class DrawingTool { Line, Box, Ellipse, Retracement, Extension, Ink, Long, Short, Vwap, Profile, Level, Range };
 inline bool isStudy(DrawingTool t) { return t==DrawingTool::Vwap || t==DrawingTool::Profile; }
 inline bool isPosition(DrawingTool tool) { return tool==DrawingTool::Long || tool==DrawingTool::Short; }
@@ -19,6 +21,9 @@ struct GestureSource {
     QPointF fallbackSpan;
     std::vector<QPointF> ink;
     std::vector<DrawingTool> options;
+    // The candle prices the ends were released on. Only a line uses them: the stroke, its
+    // recognition and every other tool keep the raw ends above.
+    std::optional<QPointF> snappedFirst, snappedLast;
 };
 // Stored before whole-mark translation, independent of the direction and of
 // ordinary shape bounds. Switching through Ink keeps the three edited levels.
@@ -42,14 +47,16 @@ struct Drawing {
     bool setPosition(QPointF entry, QPointF target, double stopPrice);
     double levelStep = .01;
     int color = 0;
-    bool heavy = false, dashed = false, locked = false, magnet = false;
+    bool heavy = false, dashed = false, locked = false;
     // Derived endpoint pairs in epoch milliseconds and price. Never edited directly.
     std::vector<QPointF> segments;
     void rebuild();
     void choose(DrawingTool next);
     bool operator==(const Drawing&) const = default;
 };
-Drawing recognizeDrawing(const sketch::Stroke&, const TimeAxisMapping&);
+// `first` and `last`: the candle prices under the stroke's ends, when the pointer magnet took them.
+Drawing recognizeDrawing(const sketch::Stroke&, const TimeAxisMapping&, std::optional<QPointF> first={},
+                         std::optional<QPointF> last={});
 QPointF projectDrawing(const TimeAxisMapping&, QPointF);
 QPointF drawingWorld(const TimeAxisMapping&, QPointF);
 struct DrawingHandles {
@@ -105,8 +112,25 @@ struct DrawingMailbox {
     std::optional<Drawing> draft;
     bool editing = false, hidden = false;
     // A Shift drag in progress. Release places it as a Range unless marks are hidden.
-    struct Ruler { QPointF startWorld, pointer; RangeStats stats; };
+    struct Ruler {
+        QPointF startWorld, pointer;
+        RangeStats stats;
+        std::optional<QPointF> snapped{}; // the candle price the end takes instead of the pointer
+        bool anchored=false;            // the start took one
+        QPointF end(const TimeAxisMapping& m) const { return snapped ? *snapped : drawingWorld(m,pointer); }
+        QPointF endOnScreen(const TimeAxisMapping& m) const { return snapped ? projectDrawing(m,*snapped) : pointer; }
+    };
     std::optional<Ruler> ruler;
+    // The pointer magnet of this chart. It changes only points placed or dragged while on.
+    bool magnet = false;
+    // The candle price a press or release takes now (a ring), and the one a held stroke began on.
+    std::optional<QPointF> snap, strokeStart;
+    // Set at sync while the frame draws candles as spines beside footprint cells, off their midpoint.
+    const FootprintCoverage* spines=nullptr;
+    uint64_t spineRevision=0;
+    // Called at sync, with the GUI blocked, when the drawn camera or the spines changed under the
+    // magnet. It may only queue work for the GUI thread.
+    std::function<void()> viewMoved;
     sentinel::PriceDisplayUnit unit;
     // Measured on the GUI thread from one candle query per range. Render only reads them.
     std::map<uint64_t,RangeStats> ranges;
@@ -119,6 +143,9 @@ struct DrawingMailbox {
     const StudyResult* study(const Drawing&) const;
     QPointF toPress(QPointF at) const;
     QPointF fromPress(sketch::Point p) const;
+    // The line a held stroke would leave, while an end is on a candle price and the stroke is
+    // plainly straight. Empty otherwise: the ink itself is then the preview.
+    std::optional<std::pair<QPointF,QPointF>> snappedLine() const;
     uint64_t revision = 0;
     void select(const QString& symbol);
     bool placeLevel(double price);
@@ -135,10 +162,15 @@ struct DrawingMailbox {
     bool edit(uint64_t);
     bool startDrag(QPointF);
     void dragTo(QPointF);
-    std::optional<int> endDrag(bool cancel);
+    void endDrag(bool cancel);
+    // The corner a drag has moved, of a mark whose corners can take a candle price.
+    std::optional<QPointF> movedCorner() const;
+    // Puts that corner on `to` and keeps the opposite one. False, unchanged: the mark would collapse.
+    bool moveCorner(QPointF to);
     bool dragging() const { return drag_.has_value(); }
 private:
     size_t indexOf(uint64_t) const;
+    void keepBounds();
     uint64_t next_ = 1;
     int color_ = 0;
     struct Drag { Drawing start; QPointF press, world; int handle; bool moved = false; };

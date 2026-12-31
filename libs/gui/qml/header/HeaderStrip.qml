@@ -336,6 +336,22 @@ Item {
             visible: !!controller && !root.executionAxis && !root.liveInterval
             enabled: root.chartAttached && !!tools.symbol
         }
+        HButton {
+            readonly property var tools: root.drawingController ? root.drawingController.tools : ({})
+            objectName: "headerMagnet"
+            icon: "magnet"
+            segment: true
+            checked: !!tools.magnet
+            visible: !!root.drawingController && !root.executionAxis && !root.liveInterval
+            enabled: root.chartAttached && !!tools.symbol
+            accessibleName: checked ? "Candle magnet, on" : "Candle magnet, off"
+            tip: !enabled ? "No chart attached"
+                 : !checked ? "Magnet: snap drawing and Shift + drag points to a candle's high, low, open or close"
+                 : tools.magnetPaused ? "Magnet on. It pauses on candles drawn beside footprint cells."
+                 : !tools.magnetCandles ? "Magnet on. It needs Candle or Hollow candles on the chart."
+                 : "Magnet on: points within 10 px of a candle's price snap to it. Click to turn off."
+            onClicked: root.drawingController.invoke("magnet")
+        }
         HButton { objectName: "headerLayouts"; icon: "layouts"; open: root.openMenu === "layouts"; tip: "Save, restore or reset a workspace layout"; accessibleName: "Layouts"; forceState: root.labForce.layouts || ""; onClicked: root.layoutsRequested(this) }
         HButton { objectName: "headerScreenshot"; icon: "camera"; tip: "Save chart PNG and copy the image"; accessibleName: "Screenshot"; enabled: root.chartAttached; forceState: root.labForce.camera || ""; onClicked: root.screenshotRequested() }
         HButton { objectName: "headerFullscreen"; icon: "fullscreen"; tip: root.fullscreenTip; accessibleName: "Fullscreen"; checked: root.fullscreen; onClicked: root.fullscreenToggled() }

@@ -3056,24 +3056,7 @@ TEST(ChartShell, DrawingPickerOwnsPointerAndTabOnlyForFocusedDraft) {
     ASSERT_TRUE(panel->isVisible());
     const auto position=panel->position();
     auto click=[&](QPointF at){QTest::mouseClick(&view,Qt::LeftButton,{},panel->mapToScene(at).toPoint());};
-    auto* notice=panel->findChild<QQuickItem*>("drawingMagnetNotice");
-    ASSERT_TRUE(notice);
-    auto* magnet=panel->findChild<QQuickItem*>("drawing-magnet");
-    ASSERT_TRUE(magnet);
-    auto tooltipVisible=[&] {
-        return QQmlProperty::read(magnet,"ToolTip.visible",qmlContext(magnet)).toBool();
-    };
-    QTest::mouseMove(&view,panel->mapToScene({218,110}).toPoint());
-    ASSERT_TRUE(QTest::qWaitFor(tooltipVisible,kHangMs));
-    click({218,110});
-    EXPECT_TRUE(editor->state()["magnet"].toBool());
-    EXPECT_TRUE(notice->isVisible());
-    EXPECT_TRUE(notice->property("text").toString().contains("unavailable"));
-    QTest::qWait(600); // Staying on the clicked magnet must not reopen its tooltip.
-    EXPECT_FALSE(tooltipVisible());
-    EXPECT_TRUE(notice->isVisible());
-    click({218,110});
-    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    EXPECT_FALSE(panel->findChild<QQuickItem*>("drawing-magnet")) << "the header's magnet serves every point";
     auto* overlay=view.rootObject()->findChild<CandlestickOverlayItem*>();
     ASSERT_TRUE(overlay);
     CandleSeriesBuffer bars;
@@ -3137,19 +3120,14 @@ TEST(ChartShell, DrawingPickerOwnsPointerAndTabOnlyForFocusedDraft) {
     editor->invoke("accept");
     send(QEvent::MouseButtonPress,{110,360},8100);
     send(QEvent::MouseButtonRelease,{360,360},8500);
-    editor->invoke("magnet");
-    ASSERT_TRUE(notice->isVisible());
     editor->invoke("weight");
-    EXPECT_TRUE(notice->isVisible());
     send(QEvent::MouseButtonPress,{110,360},8600);
     send(QEvent::MouseButtonRelease,{125,360},8700);
-    ASSERT_TRUE(notice->isVisible()) << "Resize feedback belongs to the same draft";
     send(QEvent::MouseButtonPress,{140,105},8800);
     send(QEvent::MouseButtonRelease,{140,105},8850);
     ASSERT_TRUE(panel->isVisible());
     ASSERT_TRUE(editor->state()["editing"].toBool());
-    EXPECT_FALSE(editor->state()["magnet"].toBool());
-    EXPECT_FALSE(notice->isVisible()) << "A different drawing needs its own measurements";
+    EXPECT_FALSE(editor->state()["heavy"].toBool()) << "the first drawing, not the heavy one";
     click({250,22});
     send(QEvent::MouseButtonPress,{250,110},9000);
     send(QEvent::MouseMove,{100,110},9400);
@@ -3162,7 +3140,6 @@ TEST(ChartShell, DrawingPickerOwnsPointerAndTabOnlyForFocusedDraft) {
     click({54,22});
     ASSERT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Long));
     EXPECT_EQ(editor->state()["ratio"].toString(),"2.00");
-    EXPECT_FALSE(magnet->isEnabled());
     EXPECT_EQ(panel->position(),placement);
     QTest::keyClick(&view,Qt::Key_Tab);
     EXPECT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Short));
@@ -3172,13 +3149,11 @@ TEST(ChartShell, DrawingPickerOwnsPointerAndTabOnlyForFocusedDraft) {
     QTest::keyClick(&view,Qt::Key_Backtab);
     EXPECT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Profile));
     EXPECT_EQ(panel->property("page").toInt(),1);
-    EXPECT_FALSE(magnet->isEnabled());
     EXPECT_TRUE(editor->state()["study"].toBool());
     EXPECT_EQ(editor->state()["interval"].toString(),"1m");
     EXPECT_EQ(editor->state()["result"].toString(),"Flow unavailable");
     click({118,22});
     EXPECT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Vwap));
-    EXPECT_FALSE(magnet->isEnabled());
     click({250,22});
     EXPECT_FALSE(panel->isVisible());
     EXPECT_TRUE(canvas->hasActiveFocus());

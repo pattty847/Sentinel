@@ -65,6 +65,25 @@ TEST(Crosshair, ACameraMovingUnderAStillPointerChangesTheReadoutNotTheGuides) {
     EXPECT_NEAR(after.price - before.price, -12.25 / 4 * 0.5, 1e-9);
 }
 
+// A drawing or a measurement that takes a candle's price puts the row on exactly that price.
+TEST(Crosshair, APriceOfItsOwnTakesTheRowAndIsReadUnrounded) {
+    auto cam = camera();
+    Pointer at{true, 100.3, 50.7};
+    const auto free = place(cam, at, cam.widthDev, cam.heightDev);
+    at.price = 99990.123456789;
+    const auto held = place(cam, at, cam.widthDev, cam.heightDev);
+    EXPECT_EQ(held.price, 99990.123456789);
+    EXPECT_EQ(held.yDev, 79) << "(100000 - price) / 0.5 * 4 = 79.01";
+    EXPECT_EQ(held.xDev, free.xDev);
+    EXPECT_EQ(held.timeMs, free.timeMs);
+    cam.topF += 8; // the camera moves under it: the row stays on the price
+    EXPECT_EQ(place(cam, at, cam.widthDev, cam.heightDev).yDev, 87);
+    at.price = 100001; // above the plot: the row is the pointer's again
+    EXPECT_EQ(place(camera(), at, cam.widthDev, cam.heightDev), free);
+    at.timeOnly = true;
+    EXPECT_EQ(place(cam, at, cam.widthDev, cam.heightDev).price, 0);
+}
+
 TEST(Crosshair, OnACandleOnlyTheColumnAndTheTimeMove) {
     const auto cam = camera();
     const auto free = place(cam, {true, 100.3, 50.7}, cam.widthDev, cam.heightDev);

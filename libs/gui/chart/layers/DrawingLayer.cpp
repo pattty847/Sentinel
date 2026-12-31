@@ -1,9 +1,11 @@
 #include "chart/layers/DrawingLayer.hpp"
 #include "chart/core/ChartFrame.hpp"
+#include "chart/core/FootprintLod.hpp"
 #include <QSGVertexColorMaterial>
 #include <QSGGeometryNode>
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <QLineF>
 
 namespace chart {
@@ -71,6 +73,22 @@ struct Mesh {
             vertex(center); vertex(center+r*ring[i]); vertex(center+r*ring[i+1]);
         }
     }
+    void band(QPointF center,double inner,double outer,unsigned rgb,unsigned alpha) {
+        constexpr int kSteps=24;
+        const auto at=[&](int step,double r) {
+            const double angle=2*std::numbers::pi*step/kSteps;
+            return center+QPointF(r*std::cos(angle),r*std::sin(angle));
+        };
+        color=rgb;
+        for (int i=0;i<kSteps;++i)
+            for (auto p : {at(i,inner),at(i,outer),at(i+1,inner),at(i+1,inner),at(i,outer),at(i+1,outer)}) vertex(p,alpha);
+    }
+    // The candle price a point takes. Open in the middle: the wick and the price show through.
+    void target(QPointF center) {
+        if (!std::isfinite(center.x()) || !std::isfinite(center.y()) || !area.contains(center)) return;
+        band(center,3.25,7,0x101419,190);
+        band(center,4.25,6,0xf0f6fc,255);
+    }
     void fill(QPointF a,QPointF b,unsigned rgb,unsigned alpha=65) {
         const auto rect=QRectF(a,b).normalized().intersected(area);
         if (rect.isEmpty()) return;
@@ -134,9 +152,7 @@ struct Mesh {
             line({area.left(),y},{area.right(),y},d.dashed);
         }
         if (d.tool==DrawingTool::Range) {
-            const auto stats=box.ranges.find(d.id);
-            range(projectDrawing(camera,d.a),projectDrawing(camera,d.z),rangeColor(d.a.y(),d.z.y()),
-                  stats==box.ranges.end() ? nullptr : &stats->second,camera,selected);
+            range(projectDrawing(camera,d.a),projectDrawing(camera,d.z),rangeColor(d.a.y(),d.z.y()),selected);
             radius=d.heavy ? 1.5 : .5;
         }
         if (isStudy(d.tool)) study(d,box);
@@ -150,24 +166,16 @@ struct Mesh {
             color=0x101419; disc(p,3);
         }
     }
-    // The shaded body in the gain or loss color. The bracket under it spans exactly the
-    // bars that the count and the volume cover.
-    void range(QPointF a,QPointF z,unsigned rgb,const RangeStats* stats,const TimeAxisMapping& m,bool strong) {
+    // The shaded body in the gain or loss color. A range on one candle has no body to fill:
+    // the color set here is then its lines' own.
+    void range(QPointF a,QPointF z,unsigned rgb,bool strong) {
         fill(a,z,rgb,strong ? 58 : 40);
         color=rgb;
-        radius=.5;
-        if (!stats || stats->toMs<=stats->fromMs) return;
-        const double y=std::max(a.y(),z.y())+4;
-        const double left=m.timeToScreenX(double(stats->fromMs)), right=m.timeToScreenX(double(stats->toMs));
-        if (y>area.bottom()-1 || !std::isfinite(left) || !std::isfinite(right)) return;
-        line({left,y},{right,y});
-        line({left,y-3},{left,y+.5});
-        line({right,y-3},{right,y+.5});
     }
     void measure(const DrawingMailbox& box) {
-        const auto a=projectDrawing(box.camera,box.ruler->startWorld), b=box.ruler->pointer;
+        const auto a=projectDrawing(box.camera,box.ruler->startWorld), b=box.ruler->endOnScreen(box.camera);
         if (!std::isfinite(a.x()) || !std::isfinite(a.y()) || !std::isfinite(b.x()) || !std::isfinite(b.y())) return;
-        range(a,b,b.y()<=a.y() ? kRangeGain : kRangeLoss,&box.ruler->stats,box.camera,true);
+        range(a,b,b.y()<=a.y() ? kRangeGain : kRangeLoss,true);
         radius=.75;
         const QPointF c(b.x(),a.y()), d(a.x(),b.y());
         line(a,c,true); line(c,b,true); line(b,d,true); line(d,a,true);
@@ -176,14 +184,25 @@ struct Mesh {
     int draw(const DrawingMailbox& box) {
         if (!box.camera.valid || area.isEmpty()) return 0;
         if (box.ruler) measure(box);
-        if (box.hidden) return used;
+        if (!box.hidden) marks(box);
+        if (box.strokeStart && !box.preview.empty()) target(projectDrawing(box.camera,*box.strokeStart));
+        if (box.snap) target(projectDrawing(box.camera,*box.snap));
+        return used;
+    }
+    void marks(const DrawingMailbox& box) {
         if (box.active) for (const auto& d : *box.active)
             if (!box.draft || d.id!=box.draft->id) mark(d,box,false);
         if (box.draft) mark(*box.draft,box,true);
-        if (box.preview.empty()) return used;
+        if (box.preview.empty()) return;
         color=drawingColors[0]; radius=1;
+        // What a release would leave, in place of the ink: it must not jump onto the rings then.
+        if (const auto snapped=box.snappedLine()) {
+            line(projectDrawing(box.camera,snapped->first),projectDrawing(box.camera,snapped->second));
+            return;
+        }
         auto prev=box.fromPress(box.preview.front().pos);
-        if (box.preview.size()==1) {
+        // The hold cue. A ring at the start says it already, on the price.
+        if (box.preview.size()==1 && !box.strokeStart) {
             line(prev-QPointF(6,0),prev+QPointF(6,0));
             line(prev-QPointF(0,6),prev+QPointF(0,6));
         }
@@ -192,13 +211,12 @@ struct Mesh {
             line(prev,next);
             prev=next;
         }
-        return used;
     }
 };
 }
 
 QSGNode* DrawingLayer::createContainer() {
-    if (!mailbox.ruler && !mailbox.draft && mailbox.preview.empty() && (!mailbox.active || mailbox.active->empty())) return nullptr;
+    if (!mailbox.ruler && !mailbox.snap && !mailbox.draft && mailbox.preview.empty() && (!mailbox.active || mailbox.active->empty())) return nullptr;
     mesh_ = new QSGGeometryNode;
     auto* material = new QSGVertexColorMaterial;
     mesh_->setMaterial(material);
@@ -217,11 +235,23 @@ static bool sameProjection(const TimeAxisMapping& old, const TimeAxisMapping& m)
         old.appendMs == m.appendMs && old.tickSize == m.tickSize && old.weekdays == m.weekdays;
 }
 
+// Another camera, or candles moved beside footprint cells, under a still pointer: the magnet
+// chooses again on the GUI thread.
+void DrawingLayer::syncView(const ChartFrame& frame, bool cameraMoved) {
+    const auto* spines = footprint && footprint->spine(frame.context.raster) ? &footprint->coverage : nullptr;
+    const uint64_t revision = spines ? spines->revision : 0;
+    const bool same = !cameraMoved && spines == mailbox.spines && revision == mailbox.spineRevision;
+    mailbox.spines = spines;
+    mailbox.spineRevision = revision;
+    if (!same && mailbox.magnet && mailbox.viewMoved) mailbox.viewMoved();
+}
+
 void DrawingLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
     const auto& m = frame.context.mapping;
     const bool unchanged = sameProjection(mailbox.camera,m);
     mailbox.camera = m;
     mailbox.now = frame.context.presentationTimeMs;
+    syncView(frame, !unchanged);
     if (!mesh_ || (capacity_ && unchanged && revision_ == mailbox.revision && visible_ == frame.context.itemBounds)) return;
     visible_ = frame.context.itemBounds;
     revision_ = mailbox.revision;

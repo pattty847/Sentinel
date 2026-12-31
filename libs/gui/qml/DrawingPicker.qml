@@ -58,7 +58,7 @@ Rectangle {
             if (enabled && command==="page") picker.page = 1-picker.page
             else if (enabled) picker.controller.invoke(command,value)
         }
-        ToolTip.visible: hit.containsMouse && !hit.dismissed && !noticeTimer.running
+        ToolTip.visible: hit.containsMouse && !hit.dismissed
         ToolTip.text: label
         ToolTip.delay: 500
         Canvas {
@@ -104,11 +104,6 @@ Rectangle {
                 case "remove": line(4,6,18,6); line(9,3,13,3); ctx.rect(6,6,10,13); break
                 case "weight": line(3,6,19,6); ctx.stroke(); ctx.beginPath(); ctx.lineWidth=3.5; line(3,15,19,15); break
                 case "dash": line(3,7,19,7); for (let j=3;j<19;j+=6) line(j,15,j+3,15); break
-                case "magnet":
-                    ctx.moveTo(4,4); ctx.lineTo(4,12); ctx.arc(11,12,7,Math.PI,0,true)
-                    ctx.lineTo(18,4); ctx.lineTo(14,4); ctx.lineTo(14,12)
-                    ctx.arc(11,12,3,0,Math.PI); ctx.lineTo(8,4); ctx.closePath()
-                    line(4,8,8,8); line(14,8,18,8); break
                 case "lock": ctx.rect(5,10,12,9); ctx.moveTo(7,10); ctx.arc(11,8,4,Math.PI,2*Math.PI); if (action.active) ctx.lineTo(15,10); break
                 case "favorite":
                     for (let k=0;k<10;k++) {
@@ -174,7 +169,7 @@ Rectangle {
     Rectangle { x: 1; y: 45; width: 298; height: 1; color: "#252d38" }
     Item {
         x: 11; y: 46; width: 278; height: 42
-        visible: !noticeTimer.running && (!!picker.dataState.level || !!picker.dataState.range)
+        visible: !!picker.dataState.level || !!picker.dataState.range
         Text {
             objectName: "drawingSummary"
             width: parent.width - (lockedLabel.visible ? lockedLabel.width + 10 : 0)
@@ -195,7 +190,7 @@ Rectangle {
         }
     }
     Row {
-        visible: !noticeTimer.running && !picker.dataState.position && !picker.dataState.study
+        visible: !picker.dataState.position && !picker.dataState.study
                  && !picker.dataState.level && !picker.dataState.range
         x: 10; y: 48; height: 37
         Repeater {
@@ -216,7 +211,7 @@ Rectangle {
     }
     Column {
         x: 10; y: 49; spacing: 2
-        visible: !noticeTimer.running && !!picker.dataState.study
+        visible: !!picker.dataState.study
         Text {
             text: picker.names[picker.dataState.tool] + "  ·  " + (picker.dataState.interval || "")
             color: "#90a8b9"; font.pixelSize: 10
@@ -228,7 +223,7 @@ Rectangle {
         }
     }
     Grid {
-        visible: !noticeTimer.running && !!picker.dataState.position
+        visible: !!picker.dataState.position
         x: 9; y: 47; columns: 3
         Repeater {
             model: ["entry","target","stop","risk","ratio","span"]
@@ -250,28 +245,6 @@ Rectangle {
                 }
             }
         }
-    }
-    Connections {
-        target: picker.controller
-        function onDraftReplaced() { noticeTimer.stop() }
-        function onMagnetResult(message: string) {
-            notice.text = message
-            noticeTimer.restart()
-        }
-    }
-    Timer { id: noticeTimer; interval: 2200 }
-    onVisibleChanged: if (!visible) noticeTimer.stop()
-    Text {
-        id: notice
-        objectName: "drawingMagnetNotice"
-        visible: noticeTimer.running
-        x: 8; y: 46; width: 284; height: 43
-        horizontalAlignment: Text.AlignHCenter
-        verticalAlignment: Text.AlignVCenter
-        font.pixelSize: 12; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10
-        color: "#edf3f8"
-        Accessible.role: Accessible.StaticText
-        Accessible.name: text
     }
     Rectangle { x: 1; y: 89; width: 298; height: 1; color: "#252d38" }
     Row {
@@ -300,15 +273,9 @@ Rectangle {
     }
     Rectangle { x: 141; y: 102; width: 1; height: 18; color: "#283441" }
     Row {
-        x: 143; y: 95
+        x: 143; y: 95; spacing: 10
         DrawingButton { label: "Thick stroke"; command: "weight"; icon: command; active: !!picker.dataState.heavy; enabled: !picker.dataState.locked }
         DrawingButton { label: "Dashed stroke"; command: "dash"; icon: command; active: !!picker.dataState.dashed; enabled: !picker.dataState.locked }
-        DrawingButton {
-            command: "magnet"; icon: command
-            active: !!picker.dataState.magnet
-            enabled: !picker.dataState.locked && picker.dataState.tool !== 5 && !picker.dataState.level && !picker.dataState.range && !picker.dataState.position && !picker.dataState.study
-            label: active ? "Turn off candle magnet" : "Snap to visible candle prices within 10 pixels"
-        }
         DrawingButton { label: "Favorite tool"; command: "favorite"; icon: command; active: !!(picker.dataState.favorites & (1<<picker.dataState.tool)) }
         DrawingButton { label: picker.dataState.locked ? "Unlock" : "Lock"; command: "lock"; icon: command; active: !!picker.dataState.locked }
     }

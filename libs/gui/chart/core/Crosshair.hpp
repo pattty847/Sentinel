@@ -1,14 +1,17 @@
 #pragma once
 // The chart crosshair, Qt-free: where the pointer's guides land on the drawn camera and
-// the price and time they read there. The horizontal guide and the price always follow the
-// free pointer. The vertical guide does too, except over a single drawn candle: there it
-// stands on that candle's wick and reads its start (onBar). The values come from the
-// frame's raster camera, so a camera that moves under a still pointer changes the readout.
+// the price and time they read there. The horizontal guide and the price follow the free
+// pointer, except while a drawing or a measurement takes a candle's price: they are then
+// that one's (Pointer::price). The vertical guide is free too, except over a single drawn
+// candle: there it stands on that candle's wick and reads its start (onBar). The values come
+// from the frame's raster camera, so a camera that moves under a still pointer changes the
+// readout.
 // Text is composed into a caller's char buffer: nothing allocates per frame.
 #include "PriceDisplayUnit.hpp"
 #include "render/ChartRaster.hpp"
 #include <vector>
 #include <cstdint>
+#include <optional>
 
 namespace chart::crosshair {
 
@@ -18,6 +21,7 @@ struct Pointer {
     bool inside = false;
     double x = 0, y = 0;
     bool timeOnly = false;
+    std::optional<double> price{}; // the exact price the row stands on instead of y
     bool operator==(const Pointer&) const = default;
 };
 
@@ -65,7 +69,7 @@ struct Bar {
 struct Guides {
     bool shown = false;
     int xDev = 0, yDev = 0;
-    double price = 0;  // read at the pointer, not at the snapped row
+    double price = 0;  // Pointer::price, else read at the pointer, not at the snapped row
     double timeMs = 0; // epoch ms at the pointer, or the start of the candle xDev stands on
     bool timeOnly = false; // no row and no price
     bool onBar = false;    // xDev and timeMs are a candle's, not the pointer's

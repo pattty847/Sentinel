@@ -85,6 +85,10 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
             repoint();
         }
     });
+    QObject::connect(&editor, &DrawingEditor::aimStale, &item, [this] { repoint(); });
+    drawings.viewMoved = [this] {
+        if (cursor_) QMetaObject::invokeMethod(&editor, [this] { repoint(); }, Qt::QueuedConnection);
+    };
     view.keyboardPan().setOwnsKeys([this] { return ownsKeys(); });
     QObject::connect(&view.keyboardPan(), &KeyboardPan::polishRequested, &item, [this] { item_.polish(); });
     hold_.setSingleShot(true);
@@ -144,11 +148,14 @@ void ChartInputRouter::cancel() {
     }
     editor.pointer(false);
     clearPreview();
+    editor.clearAim();
+    if (drawings_.magnet) repoint(); // the guides are free again
 }
 
 void ChartInputRouter::clearPreview() {
-    if (!drawings_.preview.empty()) {
+    if (!drawings_.preview.empty() || drawings_.strokeStart) {
         drawings_.preview.clear();
+        drawings_.strokeStart.reset();
         ++drawings_.revision;
         update();
     }
@@ -171,7 +178,11 @@ bool ChartInputRouter::crosshair() const { return crosshair_.enabled(); }
 void ChartInputRouter::point(QPointF at, const void* pane) {
     if (!insidePlot(item_, at, pane != nullptr)) return leave(pane);
     cursorPane_ = pane;
-    const crosshair::Pointer pointer{true, at.x(), pane ? 0 : at.y(), pane != nullptr};
+    cursor_ = at;
+    crosshair::Pointer pointer{true, at.x(), pane ? 0 : at.y(), pane != nullptr};
+    // A cancelled press places nothing more, so it is offered no target until its release.
+    if (pane || spentPress()) editor.clearAim();
+    else editor.guide(pointer, intent_.state());
     if (!crosshair_.enabled()) {
         if (onPointer) onPointer(pointer);
         return;
@@ -216,7 +227,7 @@ std::pair<qint64, qint64> ChartInputRouter::clockWindow(std::pair<qint64, qint64
 }
 
 void ChartInputRouter::repoint() {
-    if (const auto p = crosshair_.pointer(); p.inside) point({p.x, p.y}, cursorPane_);
+    if (cursor_ && (crosshair_.enabled() || drawings_.magnet)) point(*cursor_, cursorPane_);
 }
 
 void ChartInputRouter::arrowCursor(double x, double y, bool inside) {
@@ -234,6 +245,8 @@ void ChartInputRouter::leave(const void* pane) {
     // The next item is entered before the last one is left: only the owner hides the cursor.
     if (pane != cursorPane_) return;
     cursorPane_ = nullptr;
+    cursor_.reset();
+    if (!drawings_.ruler && !drawings_.dragging()) editor.clearAim();
     if (onPointer) onPointer({});
     if (!crosshair_.pointer().inside) return;
     crosshair_.setPointer({});
@@ -266,11 +279,12 @@ bool ChartInputRouter::route(QEvent* e) {
         view_.keyboardPan().stop();
         editor.disarm();
         editor.interrupted(true);
+        pressed_ = false;
         cancel();
         leave(cursorPane_);
         break;
     case QEvent::Show: case QEvent::WindowActivate: editor.interrupted(false); break;
-    case QEvent::UngrabMouse: cancel(); break;
+    case QEvent::UngrabMouse: pressed_ = false; cancel(); break;
     case QEvent::NativeGesture: interruptGesture(); break;
     case QEvent::KeyPress: return keyPress(*static_cast<QKeyEvent*>(e));
     default: break;
@@ -317,30 +331,11 @@ bool ChartInputRouter::beginTool(const QMouseEvent& event) {
             drawings_.accept();
             editor.refresh();
         }
-        drawings_.ruler=DrawingMailbox::Ruler{drawingWorld(drawings_.camera,origin_),origin_,{}};
-        moveRuler(origin_);
+        editor.beginRuler(origin_);
     } else return false;
     item_.forceActiveFocus(Qt::MouseFocusReason);
+    if (drawings_.magnet) point(origin_);
     return true;
-}
-
-void ChartInputRouter::moveRuler(QPointF at) {
-    const auto bounds=item_.boundingRect();
-    auto& ruler=*drawings_.ruler;
-    ruler.pointer={std::clamp(at.x(),bounds.left(),bounds.right()),
-                   std::clamp(at.y(),bounds.top(),bounds.bottom())};
-    ruler.stats=editor.rangeStats(ruler.startWorld,drawingWorld(drawings_.camera,ruler.pointer));
-    ++drawings_.revision;
-    update();
-}
-
-// Release keeps the range as a drawing of this symbol, one undo step. While marks are
-// hidden it stays a measurement and leaves nothing behind.
-void ChartInputRouter::placeRange(QPointF at) {
-    moveRuler(at);
-    const auto ruler=*drawings_.ruler;
-    if (!canDraw() || QLineF(origin_,ruler.pointer).length()<=5) return;
-    if (drawings_.placeRange(ruler.startWorld,drawingWorld(drawings_.camera,ruler.pointer))) editor.refresh();
 }
 
 void ChartInputRouter::mousePress(QMouseEvent* event) {
@@ -352,8 +347,11 @@ void ChartInputRouter::mousePress(QMouseEvent* event) {
     origin_ = event->position();
     editor.pointer(true);
     drawings_.pressCamera = view_.flags().reseedPrice ? TimeAxisMapping{} : drawings_.camera;
+    pressed_ = true;
+    editor.press(origin_);
     if (beginTool(*event)) { event->accept(); return; }
     if (!view_.flags().reseedPrice && drawings_.startDrag(origin_)) {
+        editor.clearAim();
         item_.forceActiveFocus(Qt::MouseFocusReason);
         editor.refresh();
         event->accept();
@@ -362,7 +360,10 @@ void ChartInputRouter::mousePress(QMouseEvent* event) {
     pressTimestamp_ = event->timestamp();
     elapsed_.start();
     intent_.begin({origin_.x(),origin_.y()},drawHoldMs,5);
-    if (!drawings_.hidden) hold_.start(drawHoldMs);
+    if (!drawings_.hidden) {
+        drawings_.strokeStart = drawings_.snap;
+        hold_.start(drawHoldMs);
+    }
     event->accept();
 }
 
@@ -408,39 +409,45 @@ void ChartInputRouter::advance(const QMouseEvent& event) {
 }
 
 void ChartInputRouter::mouseMove(QMouseEvent* event) {
-    point(event->position());
-    if (drawings_.ruler) moveRuler(event->position());
-    else if (drawings_.dragging()) {
-        drawings_.dragTo(event->position());
-        if (drawings_.draft && drawings_.draft->tool==DrawingTool::Range) editor.measureRanges();
-        update();
+    // A measurement or a drag chooses its target first: the guides stand on it.
+    const auto at = event->position();
+    if (drawings_.ruler) editor.moveRuler(at, origin_);
+    else if (drawings_.dragging()) editor.dragTo(at);
+    point(at);
+    if (!drawings_.ruler && !drawings_.dragging()) {
+        const auto before = intent_.state();
+        advance(*event);
+        if (drawings_.magnet && intent_.state() != before) point(at);
     }
-    else advance(*event);
     event->accept();
+}
+
+void ChartInputRouter::releaseStroke(const QMouseEvent& event) {
+    const auto at=event.position();
+    if (intent_.state()!=Intent::Pan) advance(event);
+    if (intent_.state()==Intent::Draw) {
+        editor.aim(at, Intent::Draw);
+        drawings_.finishStroke();
+        editor.sync(at.toPoint(),true);
+    } else if (intent_.state()==Intent::Pending && !drawings_.hidden && canDraw()) {
+        const bool changed=drawings_.edit(drawings_.hit(at));
+        if (drawings_.draft) item_.forceActiveFocus(Qt::MouseFocusReason);
+        if (changed) editor.sync(at.toPoint(),true);
+    }
 }
 
 void ChartInputRouter::mouseRelease(QMouseEvent* event) {
     if (event->button()!=Qt::LeftButton) return;
     const auto at=event->position();
-    if (drawings_.ruler) placeRange(at);
-    else if (placing_) {
-        if (canDraw() && item_.boundingRect().contains(at) && QLineF(origin_,at).length()<=5)
-            drawings_.placeLevel(drawings_.camera.screenYToPrice(at.y()));
-        editor.refresh();
-    } else if (drawings_.dragging()) {
-        drawings_.dragTo(at);
+    if (drawings_.ruler) editor.placeRuler(at, origin_, canDraw());
+    else if (placing_)
+        editor.placeLevel(at, canDraw() && item_.boundingRect().contains(at) && QLineF(origin_,at).length()<=5);
+    else if (drawings_.dragging()) {
+        editor.dragTo(at);
         editor.completeDrag(at.toPoint());
-    } else {
-        if (intent_.state()!=Intent::Pan) advance(*event);
-        if (intent_.state()==Intent::Draw) {
-            drawings_.finishStroke();
-            editor.sync(at.toPoint(),true);
-        } else if (intent_.state()==Intent::Pending && !drawings_.hidden && canDraw()) {
-            const bool changed=drawings_.edit(drawings_.hit(at));
-            if (drawings_.draft) item_.forceActiveFocus(Qt::MouseFocusReason);
-            if (changed) editor.sync(at.toPoint(),true);
-        }
-    }
+    } else releaseStroke(*event);
+    pressed_ = false;
+    if (cursor_ && drawings_.magnet) cursor_ = at;
     cancel();
     event->accept();
 }

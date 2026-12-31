@@ -158,10 +158,19 @@ the chart setting `crosshair` (Settings > Chart > Crosshair). Tooltip and access
 the mode and the action: "Crosshair pointer: click for the regular arrow" / "Pointer: crosshair,
 activate for the arrow", and the arrow's counterparts. Live only with a chart attached.
 
+## Candle magnet
+
+One icon button (`magnet`, a 16 px stroke horseshoe) immediately right of Drawings, 28 x 28 px,
+2 px gap. It is a mode of the chart: on shows the layers' `onLayerMark` underline and `text` ink,
+off `text2`. A click, Space or Return switches it. A click takes no focus, so an armed level stays
+armed. Its width never changes. The tooltip says what it snaps, and while on why it may
+not: no Candle or Hollow candles, or candles beside footprint cells. Shown and live with Drawings.
+
 ## Order and fit
 
 Fixed order: symbol, the pointer, the layers (each icon and its chevron), timeframes, then the
-actions pinned right (layouts, screenshot, fullscreen, settings). Nothing else is on the strip and nothing ever
+actions pinned right (Drawings and the candle magnet where the chart can draw, layouts, screenshot,
+fullscreen, settings). Nothing else is on the strip and nothing ever
 moves behind a ">>" (there is none): when the strip is too narrow only the timeframes shorten
 (all, then 1m 5m 15m 1h plus the current one and a "more" chevron, then one drop-down), and below
 the fixed controls' width they scroll. The strip is the same in every layer mode. While the search
@@ -181,4 +190,5 @@ Bars and LIQ on the strip):
 
 Every timeframe shows down to 830 px, the four favourites down to 728 px; below that one
 drop-down. The fixed controls scroll below 580 px (the dock's minimum is 480 px). (The pointer
-toggle added 30 px: 800, 698 and 550 px before it.)
+toggle added 30 px: 800, 698 and 550 px before it.) These widths are the strip without Drawings and
+the magnet; with them the timeframes shorten that much earlier, the magnet's share being 30 px.

@@ -31,6 +31,17 @@ int subsecondDigits(int64_t timeframeMs) {
 int clampLength(int written, int cap) { return written < 0 ? 0 : std::min(written, cap - 1); }
 } // namespace
 
+// The row on the pointer's own price, when it has one. A price that left the plot under a still
+// pointer gives the row back to the pointer.
+static Guides onPrice(Guides guides, const chart_raster::RasterCamera& cam, const Pointer& pointer, int heightDev) {
+    if (!pointer.price) return guides;
+    const double row = cam.yDev(*pointer.price);
+    if (!(row >= 0 && row < heightDev)) return guides;
+    guides.yDev = int(std::floor(row));
+    guides.price = *pointer.price;
+    return guides;
+}
+
 Guides place(const chart_raster::RasterCamera& cam, Pointer pointer, int widthDev, int heightDev) {
     Guides out;
     const bool mapped = cam.valid && cam.dpr > 0 && cam.colPxF > 0 && cam.tfMs > 0 && cam.rowPxF > 0 && cam.tick > 0;
@@ -47,7 +58,7 @@ Guides place(const chart_raster::RasterCamera& cam, Pointer pointer, int widthDe
     out.shown = true;
     out.yDev = int(std::floor(yDev));
     out.price = cam.priceAtYDev(yDev);
-    return out;
+    return onPrice(out, cam, pointer, heightDev);
 }
 
 Guides onBar(Guides guides, const Bar& bar, int wickDev, int widthDev) {

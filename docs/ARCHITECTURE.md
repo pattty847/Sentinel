@@ -330,6 +330,7 @@ current symbol's drawing order in a single undo step.
 `DrawingEditor` reads the active candle buffer on the GUI thread and puts range
 statistics in the mailbox. Each touched candle contributes its full volume, even
 at an exact open. The elapsed time and signed move use the original endpoints.
+The body covers exactly the two endpoints. Nothing marks the whole candles counted.
 `DateRange.hpp` distinguishes quiet bars, missing slots and partial coverage.
 Tick counts require the instrument increment and never use the heatmap row size.
 Candle updates share a 150 ms timer for placed ranges. `DrawingReadouts` reuses
@@ -342,15 +343,37 @@ direction reflects both distances around entry. Resizing rejects crossed levels 
 nonpositive spans. Position dimensions survive conversion through Ink and whole-mark
 translation. The layer draws clipped reward and risk fills before the styled borders
 and divider. The picker reports price risk and reward divided by risk, without
-assuming an account balance or a trade size. Position handles do not snap.
+assuming an account balance or a trade size.
 
-Each drawing starts with its candle magnet off. Enabling it tries both endpoints.
-A completed resize tries only the dragged corner. The GUI checks the current symbol,
-timeframe, candle style and synchronized camera before reading each exact bucket
-from the existing candle source. Only a visible, unaggregated candle midpoint and
-its nearest high, low, open or close within ten logical pixels qualify. A miss or
-collapse keeps the unsnapped geometry and leaves the magnet enabled. Whole-mark
-moves and market updates never trigger a snap. Changing tools turns the magnet off.
+The candle magnet is one mode of the chart, off at start and kept in the drawing
+mailbox for the session. It changes only points placed or dragged while it is on.
+Toggling it leaves marks, an open draft, history and an armed level alone.
+`CandleMagnet.cpp` holds the rule and the gestures. `candleTarget` takes the candle
+whose own interval holds the pointer (`candle_readout::guideCandle`, the rule of the
+crosshair's vertical guide) and the nearest of its high, low, open and close within ten
+logical pixels up or down. The point is that unrounded price at the candle's real
+midpoint. Gaps, quiet intervals, closed hours, line style, hidden candles, candles that
+share a pixel and execution charts offer none. The symbol, timeframe and source must
+match the synchronized camera. At sync `DrawingLayer` records whether the frame draws
+candles as spines beside footprint cells. Those wicks are off the midpoint, so a
+covered candle offers none.
+
+`ChartInputRouter` keeps raw positions for its click, pan and hold thresholds.
+`DrawingEditor` gives a target to both ends of a Shift-drag, a placed level, the first
+and last point of a held line, and a dragged corner of a line, shape, Fibonacci or
+range. A stroke is recognized from its raw samples. The snapped ends sit beside them in
+`GestureSource` and only a line reads them. While a held stroke is plainly straight and
+an end has a target, the preview is that one line instead of the ink. Whole-mark moves, position and study
+handles never snap. A corner that would collapse its mark stays free.
+
+The target is chosen when the pointer moves. While the button is down, a still pointer
+keeps the one it was shown, so a release commits it even if the live candle moved. When
+the camera moves under a hovering pointer, sync queues one new lookup on the GUI
+thread. Nothing polls. The foreground layer rings the target, also while marks are
+hidden. During a gesture and while a level is armed, the crosshair's row, price and
+column stand on it (`crosshair::Pointer::price`). A plain hover keeps its free row. A
+target is withdrawn when the gesture is cancelled, the pointer leaves, or the symbol,
+timeframe or candle source changes.
 
 Anchored VWAP and fixed profiles use the chart's flow stream. `DrawingStudyFeed`
 coalesces notifications on the GUI thread and checks for cleared buffers and changed

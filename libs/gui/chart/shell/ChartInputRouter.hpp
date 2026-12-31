@@ -3,6 +3,7 @@
 #include "chart/core/ChartPorts.hpp"
 #include "chart/core/Crosshair.hpp"
 #include <functional>
+#include <optional>
 #include <QElapsedTimer>
 #include <QTimer>
 
@@ -61,9 +62,13 @@ private:
     quint64 pressTimestamp_ = 0;
     void sample(QPointF at);
     bool beginTool(const QMouseEvent&);
-    void moveRuler(QPointF at);
-    void placeRange(QPointF at);
+    void releaseStroke(const QMouseEvent&);
+    // The left button is still down after its gesture was cancelled.
+    bool spentPress() const {
+        return pressed_ && !placing_ && !drawings_.ruler && !drawings_.dragging() && intent_.state()==sketch::Intent::Idle;
+    }
     bool placing_=false;
+    bool pressed_=false; // the left button is down
     DrawingMailbox& drawings_;
     QTimer hold_;
     QElapsedTimer elapsed_;
@@ -73,6 +78,7 @@ private:
     ChartViewController& view_;
     CrosshairLayer& crosshair_;
     const void* cursorPane_ = nullptr; // who placed the pointer; compared, never followed
+    std::optional<QPointF> cursor_; // where it is, item px, before any snap; empty: outside
     std::pair<qint64, qint64> clockWindow_{}; // the window the crosshair's execution clock was read for
     bool zoneFresh_ = false; // the crosshair's zone table matches the chart zone
     std::vector<CandleBar> bars_; // reused by the hovered candle's lookup
