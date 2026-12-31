@@ -8,6 +8,13 @@
 namespace chart {
 using candle_readout::State;
 namespace {
+constexpr double kCent = 0.01;
+// The row the prices print to; 0 leaves them to their own digits. A stock has no heatmap to
+// supply a tick: it is read to the cent or finer, as on its last-price badge (LastPriceLabel).
+double rowTick(const chart_raster::RasterCamera& cam, const QString& symbol) {
+    if (cam.tickSupplied) return cam.tick;
+    return instrument::calendarBars(symbol) ? kCent : 0;
+}
 bool sameValues(const CandleBar& a, const CandleBar& b) {
     return a.open == b.open && a.high == b.high && a.low == b.low && a.close == b.close && a.volume == b.volume &&
            a.ticks == b.ticks;
@@ -62,7 +69,7 @@ void CandleReadoutQml::refresh() {
             ++reads_;
             const auto now = std::max<int64_t>(QDateTime::currentMSecsSinceEpoch(), view_->session().lastTradeMs);
             reading = candle_readout::read(view_->priceFitter().candleSource(), symbol_, timeframeMs_, guides.timeMs, scratch_, now);
-            tick = cam.tickSupplied ? cam.tick : 0;
+            tick = rowTick(cam, symbol_);
         }
     }
     if (!renamed && state_ == reading.state) {
