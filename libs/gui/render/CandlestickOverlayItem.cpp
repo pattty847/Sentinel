@@ -580,7 +580,9 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         if (mapping.viewportColumns && mapping.appendMs > 0) {
             const double tf = mapping.appendMs;
             // Session hours, weeks and calendar months can straddle UTC grid boundaries.
-            const qint64 from = mapping.weekdays ? qint64(std::floor(mapping.viewStartMs)) : timeStart;
+            // Whole-pixel columns can draw a daily stock chart many days before its stored start.
+            const bool fromDrawnEdge = mapping.weekdays || m_timeframeMs == qint64(chart::WeekdayAxis::kDayMs);
+            const qint64 from = fromDrawnEdge ? qint64(std::floor(mapping.viewStartMs)) : timeStart;
             sliceStart = instrument::calendarBars(m_symbol) ? from - 2 * m_timeframeMs
                          : static_cast<qint64>(std::floor(mapping.viewStartMs / tf) * tf);
             sliceEnd = static_cast<qint64>(std::ceil(mapping.viewEndMs));

@@ -347,6 +347,60 @@ TEST(DailyStockAxis, ARealWeekendCandleIsShownOnElapsedTime) {
     s.expectWeekdayColumns("corrected");
 }
 
+// 164 days on 1228 px are 7.49 px each and draw 7 px wide, so the picture reaches almost six days past
+// the stored window on both sides (more than eleven at twice the days and pixels). Every candle in that
+// picture is drawn, not only those near the stored window. A weekend candle months before the view
+// keeps the chart on elapsed time.
+TEST(DailyStockAxis, ElapsedTimeDrawsEveryCandleBetweenTheDrawnEdges) {
+    auto bars = daily({2026, 1, 2}, {2027, 7, 30});
+    bars.insert(bars.begin() + 1, CandleBar{newYork({2026, 1, 3}), newYork({2026, 1, 4}), 100, 105, 95, 101, 7, true});
+    for (const int dpr : {1, 2}) {
+        SCOPED_TRACE(testing::Message() << "dpr " << dpr);
+        Scene s(dpr, {1228, 320});
+        s.select(kStock, kDay, bars);
+        const QDate from(2026, 7, 21);
+        for (const int days : {175, 164}) { // 7.02 px, then 7.49: both 7 px wide whatever was drawn before
+            s.chart.view()->setViewport(newYork(from), newYork(from.addDays(days * dpr)), 50, 150);
+            s.draw();
+        }
+        ASSERT_EQ(s.viewport()["axis"].toString(), "elapsed");
+        ASSERT_DOUBLE_EQ(s.column() * dpr, 7);
+        // Each candle in the picture has one wick, inside its own day.
+        const auto expectAll = [&](const char* stage) {
+            SCOPED_TRACE(stage);
+            const auto shown = s.inView();
+            const auto drawn = s.wicks();
+            ASSERT_FALSE(drawn.empty());
+            EXPECT_GT(drawn.front().first, s.xOf(double(shown.front().timeStartMs)) * dpr) << "the left edge";
+            EXPECT_LT(drawn.front().second, s.xOf(double(shown.front().timeEndMs)) * dpr) << "the left edge";
+            ASSERT_EQ(drawn.size(), shown.size());
+            for (size_t i = 0; i < shown.size(); ++i) {
+                SCOPED_TRACE(dateOf(double(shown[i].timeStartMs)).toString(Qt::ISODate).toStdString());
+                EXPECT_GT(drawn[i].first, s.xOf(double(shown[i].timeStartMs)) * dpr);
+                EXPECT_LT(drawn[i].second, s.xOf(double(shown[i].timeEndMs)) * dpr);
+            }
+        };
+        const auto shown = s.inView();
+        const auto stored = s.dates();
+        ASSERT_GE(std::count_if(shown.begin(), shown.end(),
+                                [&](const CandleBar& b) { return b.timeStartMs < stored.first - 2 * kDay; }), 3);
+        ASSERT_GE(std::count_if(shown.begin(), shown.end(),
+                                [&](const CandleBar& b) { return b.timeStartMs > stored.second + 2 * kDay; }), 2);
+        expectAll("at rest");
+        // A drag moves the picture before the stored window follows on release.
+        auto* view = s.chart.view();
+        view->beginPanAt(600, 160);
+        for (const int x : {650, 560}) {
+            view->updatePanAt(x, 160);
+            s.draw();
+            expectAll(x > 600 ? "dragged to older days" : "dragged to newer days");
+        }
+        view->endPanAt();
+        s.draw();
+        expectAll("released");
+    }
+}
+
 // 75 columns on 640 px are 8.53 px each. They stay 8 px wide when zoomed in from 80 of exactly 8 px,
 // and would be 9 px wide without that history. A page with a weekend candle, then a corrected one,
 // takes the chart to elapsed time and back. The odd candle is months before the view.
