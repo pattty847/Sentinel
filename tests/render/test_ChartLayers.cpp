@@ -6522,6 +6522,105 @@ TEST(PointerMagnet, AHeldLineSnapsItsEndsAndKeepsTheRawStroke) {
     }
 }
 
+namespace {
+// The amber lines the drawing layer inks now, item px. Two triangles make one line.
+std::vector<std::pair<QPointF, QPointF>> amberLines(MagnetInput& in) {
+    auto& layer = in.layers.drawings;
+    chart::ChartFrame frame;
+    frame.context.itemBounds = {0, 0, 400, 300};
+    frame.context.mapping = in.box.camera;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, nullptr, text, atlas, false};
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    std::vector<std::pair<QPointF, QPointF>> lines;
+    if (!node) return lines;
+    layer.updateNodes(frame, context);
+    const auto* geometry = static_cast<QSGGeometryNode*>(node.get())->geometry();
+    const auto* v = geometry->vertexDataAsColoredPoint2D();
+    const auto middle = [&](int a, int b) { return QPointF((v[a].x + v[b].x) * .5, (v[a].y + v[b].y) * .5); };
+    for (int i = 0; i + 5 < geometry->vertexCount(); i += 6)
+        if (v[i].a == 255 && v[i].r == 0xff && v[i].g == 0xc4 && v[i].b == 0x6a)
+            lines.push_back({middle(i, i + 1), middle(i + 2, i + 5)});
+    layer.onRootRebuilt();
+    return lines;
+}
+void expectLines(MagnetInput& in, const std::vector<QPointF>& points) {
+    const auto lines = amberLines(in);
+    ASSERT_EQ(lines.size(), points.size() - 1);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_NEAR(lines[i].first.x(), points[i].x(), .01);
+        EXPECT_NEAR(lines[i].first.y(), points[i].y(), .01);
+        EXPECT_NEAR(lines[i].second.x(), points[i + 1].x(), .01);
+        EXPECT_NEAR(lines[i].second.y(), points[i + 1].y(), .01);
+    }
+}
+} // namespace
+
+TEST(PointerMagnet, AStraightHeldStrokePreviewsTheLineItsReleaseLeaves) {
+    CrosshairApp app;
+    // Rings: minute 0's low at (105, 173.75), minute 3's high at (135, 59.375).
+    struct Case { const char* name; std::vector<QPointF> path; QPointF from, to; };
+    for (const auto& c : {Case{"both ends", {{101, 178}, {119, 120}, {137, 62}}, {105, 173.75}, {135, 59.375}},
+                          Case{"an unsteady hand", {{101, 178}, {111, 150}, {117, 121}, {130, 89}, {137, 62}}, {105, 173.75}, {135, 59.375}},
+                          Case{"the start only", {{101, 178}, {110, 149}, {119, 120}}, {105, 173.75}, {119, 120}},
+                          Case{"the end only", {{101, 20}, {119, 41}, {137, 62}}, {101, 20}, {135, 59.375}}}) {
+        SCOPED_TRACE(c.name);
+        MagnetInput plain, in;
+        in.editor.invoke("magnet");
+        for (auto* chart : {&plain, &in}) {
+            chart->press(c.path.front());
+            for (size_t i = 1; i < c.path.size(); ++i) chart->move(c.path[i]);
+        }
+        expectLines(in, {c.from, c.to}); // one line, no ink beside it and no kink
+        ASSERT_EQ(in.box.preview.size(), c.path.size());
+        for (size_t i = 0; i < c.path.size(); ++i) {
+            EXPECT_EQ(in.box.preview[i].pos.x, plain.box.preview[i].pos.x) << "the gesture stays raw";
+            EXPECT_EQ(in.box.preview[i].pos.y, plain.box.preview[i].pos.y);
+        }
+        in.release(c.path.back());
+        ASSERT_TRUE(in.box.draft);
+        ASSERT_EQ(in.box.draft->tool, chart::DrawingTool::Line);
+        const auto a = chart::projectDrawing(in.box.camera, in.box.draft->a);
+        const auto z = chart::projectDrawing(in.box.camera, in.box.draft->z);
+        EXPECT_NEAR(std::hypot(a.x() - c.from.x(), a.y() - c.from.y()), 0, .01) << "no jump on release";
+        EXPECT_NEAR(std::hypot(z.x() - c.to.x(), z.y() - c.to.y()), 0, .01);
+    }
+}
+
+TEST(PointerMagnet, OtherStrokesPreviewTheirInk) {
+    CrosshairApp app;
+    struct Case { const char* name; bool magnet; std::vector<QPointF> path; };
+    for (const auto& c : {Case{"magnet off", false, {{101, 178}, {119, 120}, {137, 62}}},
+                          Case{"no target", true, {{201, 178}, {219, 120}, {237, 62}}},
+                          Case{"a bend", true, {{101, 178}, {101, 62}, {137, 62}}},
+                          Case{"there and back", true, {{101, 178}, {137, 62}, {119, 120}}},
+                          Case{"a loop", true, {{101, 100}, {137, 100}, {137, 180}, {101, 180}, {101, 100}}}}) {
+        SCOPED_TRACE(c.name);
+        MagnetInput in;
+        if (c.magnet) in.editor.invoke("magnet");
+        in.press(c.path.front());
+        for (size_t i = 1; i < c.path.size(); ++i) in.move(c.path[i]);
+        expectLines(in, c.path);
+    }
+}
+
+TEST(PointerMagnet, AHoldCueOnATargetIsItsRingAlone) {
+    CrosshairApp app;
+    for (const bool magnet : {false, true}) {
+        SCOPED_TRACE(magnet);
+        MagnetInput in;
+        if (magnet) in.editor.invoke("magnet");
+        in.press({101, 178});
+        in.box.preview.clear();
+        in.box.preview.push_back({{101, 178}, 300}); // what the hold timer samples
+        ++in.box.revision;
+        EXPECT_EQ(amberLines(in).size(), magnet ? 0u : 2u) << "a cross on the free pointer only";
+        EXPECT_EQ(in.box.strokeStart.has_value(), magnet);
+    }
+}
+
 // Its corners come from the whole stroke, so no end of it is a corner. A handle can still snap.
 TEST(PointerMagnet, AClosedShapeStaysAsDrawnUntilACornerIsDragged) {
     CrosshairApp app;

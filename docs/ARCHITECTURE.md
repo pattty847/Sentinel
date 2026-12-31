@@ -362,7 +362,8 @@ covered candle offers none.
 `DrawingEditor` gives a target to both ends of a Shift-drag, a placed level, the first
 and last point of a held line, and a dragged corner of a line, shape, Fibonacci or
 range. A stroke is recognized from its raw samples. The snapped ends sit beside them in
-`GestureSource` and only a line reads them. Whole-mark moves, position and study
+`GestureSource` and only a line reads them. While a held stroke is plainly straight and
+an end has a target, the preview is that one line instead of the ink. Whole-mark moves, position and study
 handles never snap. A corner that would collapse its mark stays free.
 
 The target is chosen when the pointer moves. While the button is down, a still pointer

@@ -143,6 +143,9 @@ struct DrawingMailbox {
     const StudyResult* study(const Drawing&) const;
     QPointF toPress(QPointF at) const;
     QPointF fromPress(sketch::Point p) const;
+    // The line a held stroke would leave, while an end is on a candle price and the stroke is
+    // plainly straight. Empty otherwise: the ink itself is then the preview.
+    std::optional<std::pair<QPointF,QPointF>> snappedLine() const;
     uint64_t revision = 0;
     void select(const QString& symbol);
     bool placeLevel(double price);

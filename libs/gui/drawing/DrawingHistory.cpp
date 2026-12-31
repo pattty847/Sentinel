@@ -1,6 +1,7 @@
 #include "drawing/ChartDrawing.hpp"
 #include <QLineF>
 #include <algorithm>
+#include <cmath>
 
 namespace chart {
 void DrawingMailbox::Book::apply(const Change& change,bool forward) {
@@ -99,6 +100,31 @@ bool DrawingMailbox::clearUnlocked() {
     book->push({0,{},{},book->marks});
     ++revision;
     return true;
+}
+
+// Close to its chord all the way and never turning back. Stricter than the recognizer, so a
+// bend or a loop shows its ink. Stops at the first sample that leaves the line.
+static bool straightStroke(const sketch::Stroke& stroke) {
+    const auto from=stroke.front().pos, to=stroke.back().pos;
+    const double dx=to.x-from.x, dy=to.y-from.y, chord=std::hypot(dx,dy);
+    if (!(chord>=8)) return false;
+    const double slack=std::max(3.,chord*.06);
+    double reached=0;
+    for (const auto& sample : stroke) {
+        const double x=sample.pos.x-from.x, y=sample.pos.y-from.y;
+        const double along=(x*dx+y*dy)/chord, off=std::abs(x*dy-y*dx)/chord;
+        if (!(off<=slack && along>=reached-slack && along<=chord+slack)) return false;
+        reached=std::max(reached,along);
+    }
+    return true;
+}
+
+std::optional<std::pair<QPointF,QPointF>> DrawingMailbox::snappedLine() const {
+    if ((!strokeStart && !snap) || preview.size()<2 || !straightStroke(preview)) return {};
+    const auto raw=[&](sketch::Point p) { return drawingWorld(pressCamera,{p.x,p.y}); };
+    const std::pair line{strokeStart.value_or(raw(preview.front().pos)),snap.value_or(raw(preview.back().pos))};
+    if (line.first==line.second) return {}; // recognizeDrawing keeps the raw ends then
+    return line;
 }
 
 void DrawingMailbox::finishStroke() {

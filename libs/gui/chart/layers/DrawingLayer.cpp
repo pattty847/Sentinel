@@ -195,8 +195,14 @@ struct Mesh {
         if (box.draft) mark(*box.draft,box,true);
         if (box.preview.empty()) return;
         color=drawingColors[0]; radius=1;
+        // What a release would leave, in place of the ink: it must not jump onto the rings then.
+        if (const auto snapped=box.snappedLine()) {
+            line(projectDrawing(box.camera,snapped->first),projectDrawing(box.camera,snapped->second));
+            return;
+        }
         auto prev=box.fromPress(box.preview.front().pos);
-        if (box.preview.size()==1) {
+        // The hold cue. A ring at the start says it already, on the price.
+        if (box.preview.size()==1 && !box.strokeStart) {
             line(prev-QPointF(6,0),prev+QPointF(6,0));
             line(prev-QPointF(0,6),prev+QPointF(0,6));
         }
