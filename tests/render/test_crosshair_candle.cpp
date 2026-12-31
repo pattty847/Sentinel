@@ -10,9 +10,11 @@
 #include "drawing/CandleMagnet.hpp"
 #include "heatmap/HeatmapChartSettings.hpp"
 #include "models/ChartInstrument.hpp"
+#include "models/PriceUnits.hpp"
 #include "render/CandlePixelGeometry.hpp"
 #include "render/CandlestickOverlayItem.hpp"
 #include "render/PaneRenderSource.hpp"
+#include "render/heatmap/HeatmapGpuLayer.hpp"
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QHoverEvent>
@@ -289,6 +291,91 @@ TEST(CrosshairCandle, ShortenedStockCandlesUseTheirOwnEndAndClosuresStayFree) {
         s.expectFree("closed");
         EXPECT_FALSE(s.readout().hasBar());
     }
+}
+
+namespace {
+struct Ohlc { double open, high, low, close; };
+// One 15 m candle in the middle of the plot with the pointer on it: the legend's prices.
+QString hoveredPrices(Scene& s, const QString& symbol, const Ohlc& p) {
+    constexpr int64_t quarter = 900'000, open = 1'798'468'200'000; // 09:30 ET
+    s.select(symbol, quarter, {{open, open + quarter, p.open, p.high, p.low, p.close, 7, true}});
+    const double pad = p.high - p.low;
+    s.chart.view()->setViewport(open - 20 * quarter, open + 20 * quarter, p.low - pad, p.high + pad);
+    s.draw();
+    s.hover(s.xOf(double(open) + 0.5 * double(quarter)));
+    s.expectOnWick("the only candle");
+    return s.readout().prices();
+}
+// A heatmap whose rows are `units` cents: the chart's camera then has a supplied tick.
+void supplyTick(Scene& s, int64_t units) {
+    const auto name = s.symbol.toStdString();
+    heatmap::ManualTickMemory memory;
+    ASSERT_TRUE(memory.set(name, s.tf, units));
+    s.chart.setHeatmapTickMemory(memory);
+    auto spans = std::make_shared<heatmap::SpanSet>();
+    spans->symbol = name;
+    spans->tfMs = s.tf;
+    spans->priceScale = 100;
+    spans->priceScaleKnown = true;
+    spans->resolution = {s.tf, 100, {{s.bars[0].timeStartMs, {{"test", heatmap::BucketState::Present,
+                                                              {units}, units, {{0, 100'000'000}}}}}}};
+    const auto* view = s.chart.getViewState();
+    s.chart.gpuHeatmapLayer()->chooseTickForTest(spans, {},
+        {double(view->getVisibleTimeStart()), double(view->getVisibleTimeEnd()),
+         view->getMinPrice(), view->getMaxPrice()});
+    s.draw();
+    ASSERT_TRUE(s.cam().tickSupplied);
+    ASSERT_DOUBLE_EQ(s.cam().tick, double(units) / 100);
+}
+constexpr Ohlc kThousands{1344.53, 1346.21, 1343.08, 1345.67};
+constexpr Ohlc kHundredThousands{711'000.25, 713'000.75, 710'999.99, 712'345.67};
+} // namespace
+
+// Nothing supplies a stock's price tick. The last-price badge beside the legend reads to the
+// cent or finer (PriceBadges in test_ChartLayers.cpp), so the four prices do too.
+TEST(CrosshairCandle, AStockCandleReadsToTheCentOrFiner) {
+    struct Case { const char* name; Ohlc prices; const char* text; };
+    for (const auto& c : {
+             Case{"thousands", kThousands, "O 1,344.53 H 1,346.21 L 1,343.08 C 1,345.67"},
+             Case{"no change", {1345.67, 1346.2, 1345.1, 1345.67}, "O 1,345.67 H 1,346.20 L 1,345.10 C 1,345.67"},
+             Case{"hundred thousands", kHundredThousands, "O 711,000.25 H 713,000.75 L 710,999.99 C 712,345.67"},
+             Case{"hundreds", {345.1, 346.25, 344.9, 345.67}, "O 345.10 H 346.25 L 344.90 C 345.67"},
+             Case{"tens", {12.301, 12.4, 12.25, 12.345}, "O 12.301 H 12.400 L 12.250 C 12.345"},
+             Case{"under a dollar", {0.1239, 0.12455, 0.1231, 0.12441}, "O 0.12390 H 0.12455 L 0.12310 C 0.12441"},
+             Case{"a small rise", {10, 10.0006, 10, 10.0006}, "O 10.0000 H 10.0006 L 10.0000 C 10.0006"},
+             Case{"a small fall", {0.120004, 0.120004, 0.119996, 0.119996},
+                  "O 0.120004 H 0.120004 L 0.119996 C 0.119996"}}) {
+        SCOPED_TRACE(c.name);
+        Scene s;
+        EXPECT_EQ(hoveredPrices(s, "EQ:X", c.prices).toStdString(), c.text);
+        EXPECT_FALSE(s.cam().tickSupplied);
+    }
+}
+
+TEST(CrosshairCandle, ASuppliedTickAPairAndAScaledPriceKeepTheirOwnDigits) {
+    {
+        SCOPED_TRACE("a supplied tick");
+        Scene s;
+        hoveredPrices(s, "EQ:X", kHundredThousands);
+        ASSERT_NO_FATAL_FAILURE(supplyTick(s, 10'000)); // under the still pointer
+        EXPECT_EQ(s.readout().prices().toStdString(), "O 711,000 H 713,001 L 711,000 C 712,346");
+    }
+    for (const auto& [prices, text] : {std::pair{kThousands, "O 1,344.5 H 1,346.2 L 1,343.1 C 1,345.7"},
+                                       {kHundredThousands, "O 711,000 H 713,001 L 711,000 C 712,346"}}) {
+        SCOPED_TRACE("a pair without a tick");
+        Scene s;
+        EXPECT_EQ(hoveredPrices(s, "BTC-USD", prices).toStdString(), text);
+        EXPECT_FALSE(s.cam().tickSupplied);
+    }
+    PriceUnits::instance().clearForTest();
+    for (const char* symbol : {"PEPE-USD", "EQ:X"}) {
+        SCOPED_TRACE(symbol);
+        PriceUnits::instance().observe(symbol, 0.00504);
+        Scene s;
+        EXPECT_EQ(hoveredPrices(s, symbol, {0.005, 0.0051, 0.0049, 0.00504}).toStdString(),
+                  "O 5.0000 H 5.1000 L 4.9000 C 5.0400");
+    }
+    PriceUnits::instance().clearForTest();
 }
 
 // Calendar candles across New York's clock changes. Their lengths differ from the nominal
