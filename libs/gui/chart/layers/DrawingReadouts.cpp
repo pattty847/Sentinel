@@ -129,7 +129,8 @@ void DrawingReadouts::updateNodes(const ChartFrame& frame,LayerNodeContext& c) {
     for (auto i=used_;i<previous;++i) prices_[i]->badge.hide(c.window,c.atlas);
     for (auto i=usedRanges_;i<previousRanges;++i) hide(*ranges_[i],c);
     if (box_.ruler && c.atlasReady && box_.camera.valid)
-        label(preview_,box_.ruler->stats,projectDrawing(box_.camera,box_.ruler->startWorld),box_.ruler->pointer,c,changed);
+        label(preview_,box_.ruler->stats,projectDrawing(box_.camera,box_.ruler->startWorld),
+              box_.ruler->endOnScreen(box_.camera),c,changed);
     else hide(preview_,c);
 }
 } // namespace chart

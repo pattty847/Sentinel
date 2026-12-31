@@ -31,6 +31,8 @@ void DrawingMailbox::select(const QString& symbol) {
     studies.clear();
     ranges.clear();
     ruler.reset();
+    snap.reset();
+    strokeStart.reset();
     book=symbol.isEmpty() ? nullptr : &symbols[symbol];
     active=book ? &book->marks : nullptr;
     camera=pressCamera={};
@@ -102,7 +104,7 @@ bool DrawingMailbox::clearUnlocked() {
 void DrawingMailbox::finishStroke() {
     accept();
     if (book && camera.valid && pressCamera.valid && preview.size()>1) {
-        auto drawing=recognizeDrawing(preview,pressCamera);
+        auto drawing=recognizeDrawing(preview,pressCamera,strokeStart,snap);
         if (!drawing.segments.empty()) {
             drawing.id=next_++;
             drawing.color=color_;
@@ -206,7 +208,9 @@ bool DrawingMailbox::startDrag(QPointF at) {
     double distance=9;
     for (int i=0;i<h.count;++i) {
         const double d=QLineF(at,h.points[i]).length();
-        if (d<=distance) { handle=i; distance=d; }
+        // A range on one candle or at one price stacks its handles in pairs. Its two ends come first.
+        const bool tie=d==distance && !(draft->tool==DrawingTool::Range && handle>=0);
+        if (d<distance || tie) { handle=i; distance=d; }
     }
     if (handle<0 && (!editing || hit(at)!=draft->id)) return false;
     drag_=Drag{*draft,at,drawingWorld(camera,at),handle};
@@ -249,21 +253,52 @@ void DrawingMailbox::dragTo(QPointF at) {
     }
     if (drag.handle>=0 && isStudy(draft->tool)) {
         draft->studyTimes=std::pair{draft->a.x()-draft->translation.x(),draft->z.x()-draft->translation.x()};
-    } else if (drag.handle>=0) {
-        if (draft->a==a && draft->z==z) draft->resizedBounds=drag.start.resizedBounds;
-        else draft->resizedBounds=std::pair{draft->a-draft->translation,draft->z-draft->translation};
-    }
+    } else if (drag.handle>=0) keepBounds();
     draft->rebuild();
     ++revision;
 }
 
-std::optional<int> DrawingMailbox::endDrag(bool cancel) {
-    if (!drag_) return {};
-    std::optional<int> resized;
-    if (!cancel && drag_->moved && drag_->handle>=0) resized=drag_->handle;
+void DrawingMailbox::keepBounds() {
+    const auto& start=drag_->start;
+    if (draft->a==start.a && draft->z==start.z) draft->resizedBounds=start.resizedBounds;
+    else draft->resizedBounds=std::pair{draft->a-draft->translation,draft->z-draft->translation};
+}
+
+std::optional<QPointF> DrawingMailbox::movedCorner() const {
+    if (!drag_ || !drag_->moved || drag_->handle<0 || !draft || isStudy(draft->tool) || isPosition(draft->tool)) return {};
+    const auto a=draft->a, z=draft->z;
+    switch (drag_->handle) {
+    case 0: return a;
+    case 1: return z;
+    case 2: return QPointF(z.x(),a.y());
+    default: return QPointF(a.x(),z.y());
+    }
+}
+
+bool DrawingMailbox::moveCorner(QPointF to) {
+    if (!movedCorner()) return false;
+    auto a=draft->a, z=draft->z;
+    switch (drag_->handle) {
+    case 0: a=to; break;
+    case 1: z=to; break;
+    case 2: z.setX(to.x()); a.setY(to.y()); break;
+    default: a.setX(to.x()); z.setY(to.y()); break;
+    }
+    // A range can cover one candle or one price. A shape needs both extents.
+    const bool ends=draft->tool==DrawingTool::Line || draft->tool==DrawingTool::Range;
+    if (ends ? a==z : a.x()==z.x() || a.y()==z.y()) return false;
+    draft->a=a;
+    draft->z=z;
+    keepBounds();
+    draft->rebuild();
+    ++revision;
+    return true;
+}
+
+void DrawingMailbox::endDrag(bool cancel) {
+    if (!drag_) return;
     if (cancel) draft=std::move(drag_->start);
     drag_.reset();
     ++revision;
-    return resized;
 }
 }

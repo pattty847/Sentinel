@@ -1,6 +1,4 @@
 #include "drawing/DrawingEditor.hpp"
-#include "drawing/CandleMagnet.hpp"
-#include "chart/core/Crosshair.hpp"
 #include "drawing/DrawingStudyFeed.hpp"
 #include "models/ChartInstrument.hpp"
 #include "chart/core/ChartViewController.hpp"
@@ -84,6 +82,7 @@ DrawingEditor::DrawingEditor(QQuickItem& item,DrawingMailbox& box,ChartViewContr
         }
         item_.update();
     });
+    connect(this,&DrawingEditor::changed,this,&DrawingEditor::toolsChanged);
     timer_.setInterval(32);
     connect(&timer_,&QTimer::timeout,this,&DrawingEditor::tick);
     // Candle updates arrive in bursts. Placed ranges are measured again at most every 150 ms.
@@ -95,6 +94,7 @@ DrawingEditor::DrawingEditor(QQuickItem& item,DrawingMailbox& box,ChartViewContr
     if (view_) {
         connect(view_,&ChartViewController::candlesChanged,this,stale);
         connect(view_,&ChartViewController::timeframeChanged,this,stale);
+        connect(view_,&ChartViewController::timeframeChanged,this,&DrawingEditor::checkAim);
     }
 }
 
@@ -218,9 +218,7 @@ void DrawingEditor::advanceTime(int elapsed) {
 void DrawingEditor::sync(QPoint at,bool reset) {
     if (reset) {
         timer_.stop();
-        const auto previous=timedId_;
         timedId_=box_.draft ? box_.draft->id : 0;
-        if (previous && timedId_ && previous!=timedId_) emit draftReplaced();
         countdown_.begin(6000);
         hover_=false;
         pause();
@@ -261,7 +259,7 @@ QVariantMap DrawingEditor::state() const {
     QString span=seconds>=3600 ? QString::number(seconds/3600,'g',4)+"h" :
                  seconds>=60 ? QString::number(seconds/60,'g',4)+"m" : QString::number(seconds,'g',4)+"s";
     QVariantMap state{{"open",true},{"editing",box_.editing},{"tool",int(d.tool)},{"options",options},
-            {"magnet",d.magnet},{"favorites",favorites_},{"color",d.color},{"heavy",d.heavy},{"locked",d.locked},{"dashed",d.dashed},
+            {"favorites",favorites_},{"color",d.color},{"heavy",d.heavy},{"locked",d.locked},{"dashed",d.dashed},
             {"move",QString::number(delta,'g',5)},{"percent",d.a.y() ? QString::number(100*delta/d.a.y(),'f',2)+"%" : "—"},
             {"span",span},{"position",isPosition(d.tool)}};
     if (d.tool==DrawingTool::Level) {
@@ -299,40 +297,22 @@ QVariantMap DrawingEditor::state() const {
 void DrawingEditor::choose(DrawingTool tool) {
     auto& d=*box_.draft;
     if (tool==d.tool) return;
-    const bool magnet=d.magnet;
     d.choose(tool);
-    if (magnet && !d.magnet) emit magnetResult("Magnet off · Tool changed");
     coveredHandles_=0;
     checkInterior_=isPosition(d.tool) || isStudy(d.tool);
     if (!box_.editing) { countdown_.begin(6000); pause(); }
 }
 
-void DrawingEditor::snap(std::optional<int> handle) {
-    const auto book=box_.symbols.find(candleSymbol_);
-    auto result=SnapResult::Unavailable;
-    if (view_ && !view_->flags().reseedPrice && view_->session().symbol==candleSymbol_ &&
-        book!=box_.symbols.end() && &book->second==box_.book &&
-        view_->session().timeframeMs==box_.camera.appendMs) {
-        result=snapDrawing(*box_.draft,handle,box_.camera,candleSymbol_,view_->priceFitter().candleSource());
-    }
-    switch (result) {
-    case SnapResult::Unavailable: emit magnetResult("Magnet on · Candles unavailable"); break;
-    case SnapResult::Miss: emit magnetResult("Magnet on · No candle point within 10 px"); break;
-    case SnapResult::Collapse: emit magnetResult("Magnet on · Snap would collapse drawing"); break;
-    case SnapResult::One: emit magnetResult("Snapped one point to a candle"); break;
-    case SnapResult::Both: emit magnetResult("Snapped both points to candles"); break;
-    }
-}
-
 void DrawingEditor::completeDrag(QPoint at) {
-    const auto handle=box_.endDrag(false);
-    if (handle && box_.draft->magnet) snap(handle);
+    box_.endDrag(false);
     sync(at,false);
 }
 
 QVariantMap DrawingEditor::tools() const {
     const auto* book=box_.book;
     return {{"symbol",view_ ? view_->session().symbol : QString{}},
+            {"magnet",box_.magnet},{"magnetCandles",!candleSymbol_.isEmpty()},
+            {"magnetPaused",box_.magnet && box_.spines},
             {"hidden",box_.hidden},{"armed",armed_},{"unlocked",int(box_.unlockedCount())},
             {"undo",!box_.hidden && (box_.draft || (book && book->cursor))},
             {"redo",!box_.hidden && !box_.draft && book && book->cursor<book->history.size()}};
@@ -342,6 +322,7 @@ void DrawingEditor::disarm() {
     if (!armed_) return;
     armed_=false;
     emit changed();
+    if (box_.magnet) emit aimStale();
 }
 
 bool DrawingEditor::toolCommand(const QString& command) {
@@ -364,9 +345,12 @@ bool DrawingEditor::toolCommand(const QString& command) {
 
 void DrawingEditor::invoke(const QString& command,int value) {
     if (box_.dragging() || box_.ruler) return;
+    // Mode only: marks, draft, history, armed level and keyboard focus stay as they are.
+    if (command=="magnet") return toggleMagnet();
     if (toolCommand(command)) {
         item_.forceActiveFocus(Qt::MouseFocusReason);
         refresh();
+        if (box_.magnet) emit aimStale();
         return;
     }
     if (!draftActive()) return;
@@ -376,11 +360,6 @@ void DrawingEditor::invoke(const QString& command,int value) {
     else if (command=="lock") d.locked=!d.locked;
     else if (command=="favorite") favorites_^=1<<int(d.tool);
     else if (d.locked) return;
-    else if (command=="magnet" && d.tool!=DrawingTool::Level && d.tool!=DrawingTool::Range && d.tool!=DrawingTool::Ink && !isPosition(d.tool) && !isStudy(d.tool)) {
-        d.magnet=!d.magnet;
-        if (d.magnet) snap({});
-        else emit magnetResult("Magnet off · Points unchanged");
-    }
     else if (command=="remove") box_.remove();
     else if (command=="weight") d.heavy=!d.heavy;
     else if (command=="dash") d.dashed=!d.dashed;

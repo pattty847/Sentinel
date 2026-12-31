@@ -1035,6 +1035,70 @@ TEST_F(ChartKeys, StrokeAndDraftKeepTheDrawingKeys) {
     EXPECT_TRUE(editing());
 }
 
+// The pointer magnet's button: beside Drawings, one click or key per change, and nothing else.
+TEST_F(ChartNavigation, TheMagnetButtonSwitchesOnlyTheMode) {
+    model->setChartAttached(true);
+    auto* editor = qobject_cast<chart::DrawingEditor*>(camera->drawings());
+    auto* button = root->findChild<QQuickItem*>("headerMagnet");
+    auto* drawings = root->findChild<QQuickItem*>("headerDrawings");
+    ASSERT_TRUE(editor && button && drawings);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return button->isVisible() && button->isEnabled(); }));
+    const auto edges = [](QQuickItem* item) { return item->mapRectToScene(item->boundingRect()); };
+    const auto click = [&] { QTest::mouseClick(view, Qt::LeftButton, {}, edges(button).center().toPoint()); };
+    const auto on = [&] { return editor->tools()["magnet"].toBool(); };
+    const auto text = [&](const char* name) { return button->property(name).toString(); };
+    EXPECT_FALSE(on());
+    EXPECT_EQ(text("mark"), "");
+    EXPECT_TRUE(text("tip").startsWith("Magnet: snap")) << text("tip").toStdString();
+    EXPECT_EQ(text("accessibleName"), "Candle magnet, off");
+    EXPECT_TRUE(text("text").isEmpty()) << "an icon";
+    root->forceActiveFocus();
+    click();
+    EXPECT_TRUE(on());
+    EXPECT_EQ(text("mark"), "layer") << "the strip's own on mark";
+    EXPECT_EQ(text("accessibleName"), "Candle magnet, on");
+    EXPECT_TRUE(text("tip").contains("Candle or Hollow")) << "this scene draws no candles";
+    editor->setCandleSymbol("BTC-USD");
+    EXPECT_TRUE(text("tip").contains("10 px")) << text("tip").toStdString();
+    EXPECT_TRUE(root->hasActiveFocus()) << "the plot keeps the keyboard";
+
+    editor->invoke("level");
+    ASSERT_TRUE(editor->levelArmed());
+    const auto history = editor->tools();
+    click();
+    EXPECT_FALSE(on());
+    EXPECT_TRUE(editor->levelArmed());
+    EXPECT_EQ(editor->tools()["undo"].toBool(), history["undo"].toBool());
+    EXPECT_EQ(editor->tools()["unlocked"].toInt(), history["unlocked"].toInt());
+    editor->disarm();
+
+    button->forceActiveFocus(Qt::TabFocusReason);
+    for (const auto code : {Qt::Key_Space, Qt::Key_Return}) {
+        const bool before = on();
+        key(code);
+        EXPECT_NE(on(), before);
+        EXPECT_TRUE(button->hasActiveFocus());
+    }
+
+    auto* controls = root->findChild<QQuickItem*>("headerControls");
+    auto* layouts = root->findChild<QQuickItem*>("headerLayouts");
+    ASSERT_TRUE(controls && layouts);
+    for (const int width : {1300, 700, 480}) {
+        SCOPED_TRACE(width);
+        host.resize(width, 460);
+        QTest::qWait(50);
+        const auto at = edges(button);
+        EXPECT_EQ(at.size(), QSizeF(28, 28));
+        EXPECT_DOUBLE_EQ(at.left() - edges(drawings).right(), 2);
+        EXPECT_DOUBLE_EQ(edges(layouts).left() - at.right(), 2);
+        EXPECT_LE(edges(controls).right() + 16, edges(drawings).left() + .5) << "the controls scroll clear of the actions";
+        editor->invoke("magnet"); // on or off, nothing on the strip moves
+        EXPECT_EQ(edges(button), at);
+    }
+    model->setChartAttached(false);
+    EXPECT_FALSE(button->isEnabled());
+}
+
 TEST_F(ChartKeys, DialogAndTextEditorsKeepTheirInput) {
     key(Qt::Key_1);
     ASSERT_TRUE(editing());

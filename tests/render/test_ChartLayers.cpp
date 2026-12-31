@@ -687,7 +687,7 @@ TEST_F(DrawingDraft, CandleTargetUsesVisibleBucketAndTenLogicalPixels) {
     m.srcRect.setHeight(30);
     EXPECT_FALSE(chart::candleTarget(edge,m,bar));
     m.srcRect.setHeight(60);
-    EXPECT_FALSE(chart::candleTarget({t+59000,99983},m,bar));
+    EXPECT_EQ(chart::candleTarget({t+59000,99983},m,bar),QPointF(t+30000,99981)) << "only the height counts";
     EXPECT_FALSE(chart::candleTarget({t+60000,99980},m,bar));
     m.cellW=.49;
     EXPECT_FALSE(chart::candleTarget(middle,m,bar));
@@ -707,102 +707,52 @@ TEST_F(DrawingDraft, CandleTargetUsesVisibleBucketAndTenLogicalPixels) {
     EXPECT_FALSE(chart::candleTarget({1050,99980},m,bar));
 }
 
-TEST_F(DrawingDraft, EquityMagnetUsesSessionAndCalendarBounds) {
-    auto& m = box.camera;
-    m.cellW = 10;
-    line();
-    auto& d = *box.draft;
-    d.magnet = true;
-    CandleSeriesBuffer buffer;
-    chart::CandleBufferSource source;
-    source.setBuffer(&buffer);
-    constexpr int64_t hour = 3600000, day = 24 * hour;
-    struct Period { int64_t tf, start, duration; };
-    for (auto [tf, start, duration] : {
-             Period{4 * hour, 1795789800000LL, 7 * hour / 2}, // Nov 27 09:30 to 13:00 ET
-             Period{4 * hour, 1795458600000LL, 5 * hour / 2},
-             Period{30 * day, 1769922000000LL, 28 * day},
-             Period{30 * day, 1772341200000LL, 31 * day - hour}}) {
-        SCOPED_TRACE(start);
-        m.appendMs = tf;
-        m.dataStartMs = start - 10 * tf;
-        const auto end = start + duration;
-        chart::CandleBar bar{start, end, 99980, 99981, 99979, 99980, 1};
-        buffer.replaceObserved("EQ:AAPL", tf, {bar});
-        auto snap = [&](double time) {
-            d.a = {time, 99980};
-            d.z = {double(end + tf), 99960};
-            d.rebuild();
-            return chart::snapDrawing(d, 0, m, "EQ:AAPL", &source);
-        };
-        for (auto time : {start, end - 1}) {
-            EXPECT_EQ(snap(time), chart::SnapResult::One);
-            EXPECT_EQ(d.a, QPointF(start + duration * .5, 99980));
-        }
-        EXPECT_EQ(snap(start - 1), chart::SnapResult::Miss);
-        EXPECT_EQ(snap(end), chart::SnapResult::Miss);
-        EXPECT_EQ(snap(end + 1), chart::SnapResult::Miss);
-        bar.timeEndMs = start;
-        buffer.replaceObserved("EQ:AAPL", tf, {bar});
-        EXPECT_EQ(snap(start), chart::SnapResult::Miss);
-        m.appendMs = double(std::numeric_limits<int64_t>::max());
-        EXPECT_EQ(snap(start), chart::SnapResult::Unavailable);
-    }
-}
-
-TEST_F(DrawingDraft, CandleMagnetPreservesOppositeCornersAndRejectsCollapseAtomically) {
-    using chart::SnapResult;
+TEST_F(DrawingDraft, AMovedCornerTakesAPointKeepsItsOppositeAndNeverCollapses) {
     using chart::DrawingTool;
-    auto& m=box.camera;
-    m.cellW=10;
-    m.dataStartMs=0;
     line();
     auto& d=*box.draft;
-    EXPECT_FALSE(d.magnet);
-    CandleSeriesBuffer buffer;
-    chart::CandleBufferSource source;
-    source.setBuffer(&buffer);
-    std::vector<chart::CandleBar> bars;
-    for (int64_t t : {600000,3000000})
-        bars.push_back({t,t+60000,99980,99980,99960,99960,1,true,0,false});
-    buffer.applyHistory("BTC",60000,bars);
-    auto snap=[&](std::optional<int> handle) { return chart::snapDrawing(d,handle,m,"BTC",&source); };
-    EXPECT_EQ(snap({}),SnapResult::Unavailable);
-    d.magnet=true;
-    for (auto tool : {DrawingTool::Box,DrawingTool::Ellipse,DrawingTool::Retracement,DrawingTool::Extension}) {
+    const auto place=[&](DrawingTool tool) {
         d.tool=tool;
-        for (int i=0;i<4;++i) {
-            d.a=chart::drawingWorld(m,{103,103});
-            d.z=chart::drawingWorld(m,{503,203});
-            d.rebuild();
-            const auto before=chart::drawingHandles(d,m);
-            ASSERT_EQ(snap(i),SnapResult::One);
-            const auto after=chart::drawingHandles(d,m);
-            EXPECT_EQ(after.points[i^1],before.points[i^1]);
-            EXPECT_EQ(after.points[i],QPointF(i==0 || i==3 ? 105 : 505,i==0 || i==2 ? 100 : 200));
-        }
-        d.a=chart::drawingWorld(m,{103,103});
-        d.z=chart::drawingWorld(m,{503,104});
+        d.a=chart::drawingWorld(box.camera,{103,103});
+        d.z=chart::drawingWorld(box.camera,{503,203});
+        d.resizedBounds.reset();
         d.rebuild();
-        const auto before=d;
-        EXPECT_EQ(snap({}),SnapResult::Collapse);
-        EXPECT_EQ(d,before);
+    };
+    for (auto tool : {DrawingTool::Line,DrawingTool::Box,DrawingTool::Ellipse,DrawingTool::Retracement,
+                      DrawingTool::Extension,DrawingTool::Range}) {
+        place(tool);
+        const auto before=chart::drawingHandles(d,box.camera);
+        for (int i=0;i<before.count;++i) {
+            SCOPED_TRACE(testing::Message() << "tool " << int(tool) << " handle " << i);
+            const auto pressed=d;
+            ASSERT_TRUE(box.startDrag(before.points[i]));
+            box.dragTo(before.points[i]+QPointF(1,1));
+            EXPECT_FALSE(box.movedCorner()) << "a click on a handle moves nothing";
+            box.dragTo(before.points[i]+QPointF(20,10));
+            ASSERT_TRUE(box.movedCorner());
+            const QPointF to=*box.movedCorner()+QPointF(12345,-1.25);
+            ASSERT_TRUE(box.moveCorner(to));
+            EXPECT_EQ(box.movedCorner()->x(),to.x());
+            EXPECT_EQ(box.movedCorner()->y(),to.y());
+            if (tool!=DrawingTool::Line)
+                EXPECT_EQ(chart::drawingHandles(d,box.camera).points[i^1],before.points[i^1]);
+            ASSERT_TRUE(d.resizedBounds);
+            EXPECT_EQ(d.resizedBounds->first,d.a);
+            // On the opposite corner's time and price: nothing would be left of the mark.
+            const auto held=d;
+            const QPointF opposite(i==0 || i==3 ? d.z.x() : d.a.x(),i==0 || i==2 ? d.z.y() : d.a.y());
+            EXPECT_FALSE(box.moveCorner(opposite));
+            EXPECT_EQ(d,held);
+            // On its time alone a line and a range keep their height. A shape has no width left.
+            const bool ends=tool==DrawingTool::Line || tool==DrawingTool::Range;
+            EXPECT_EQ(box.moveCorner({opposite.x(),to.y()}),ends);
+            box.endDrag(true);
+            EXPECT_EQ(*box.draft,pressed);
+        }
     }
-    d.tool=DrawingTool::Line;
-    d.z=chart::drawingWorld(m,{108,104});
-    d.rebuild();
-    const auto before=d;
-    EXPECT_EQ(snap({}),SnapResult::Collapse);
-    EXPECT_EQ(d,before);
-    d.z=chart::drawingWorld(m,{303,104});
-    EXPECT_EQ(snap({}),SnapResult::One);
-    EXPECT_EQ(chart::projectDrawing(m,d.z),QPointF(303,104));
-    d.locked=true;
-    EXPECT_EQ(snap({}),SnapResult::Unavailable);
-    d.locked=false;
-    d.choose(DrawingTool::Ink);
-    EXPECT_FALSE(d.magnet);
-    EXPECT_EQ(snap({}),SnapResult::Unavailable);
+    place(DrawingTool::Box);
+    box.editing=false;
+    EXPECT_FALSE(box.moveCorner({1,1})) << "no drag";
 }
 
 TEST_F(DrawingDraft, PositionDirectionHandlesAndHistoryAreIndependentOfInk) {
@@ -6234,6 +6184,574 @@ TEST(DrawingInput, ZoomKeepsLevelArmedUntilFocusLossOrSymbolChange) {
     router.select("ETH-USD");
     EXPECT_FALSE(router.editor.levelArmed());
     EXPECT_TRUE(in.layers.drawings.mailbox.active->empty());
+}
+
+namespace {
+// The router over separate candles: a column is 10 px, $1 is 5 px and $130 is the top edge.
+// Candle i spans 100 + 10i to 110 + 10i px. Minute 2 has no candle and minute 4 no trades.
+struct MagnetInput : CrosshairInput {
+    static constexpr int64_t kOpen = 1'700'000'040'000;
+    int64_t tf = 60'000;
+    QString symbol = QStringLiteral("BTC-USD");
+    CandleSeriesBuffer buffer;
+    chart::CandleBufferSource source;
+    chart::ChartInputRouter& router = *layers.input;
+    chart::DrawingEditor& editor = router.editor;
+    chart::DrawingMailbox& box = layers.drawings.mailbox;
+    int64_t seq = 0;
+
+    MagnetInput() {
+        source.setBuffer(&buffer);
+        view.setCandleSource(&source);
+        buffer.applyHistory(symbol, tf, {bar(0, 100.123456789, 108.7654321, 95.25, 102.5), bar(1, 102.5, 112.3, 101.7, 110.9),
+                                         bar(3, 104, 118.125, 103.3, 116.6), bar(4, 116.6, 116.6, 116.6, 116.6, 0),
+                                         bar(5, 106, 109.4, 98.2, 99.1)});
+        show(symbol, tf, kOpen);
+    }
+    ~MagnetInput() { view.setCandleSource(nullptr); }
+    chart::CandleBar bar(int i, double open, double high, double low, double close, double volume = 1) const {
+        return {kOpen + i * tf, kOpen + (i + 1) * tf, open, high, low, close, volume, false};
+    }
+    // The candle that starts at `first` is the one at 100 px.
+    void show(const QString& name, int64_t interval, int64_t first) {
+        symbol = name;
+        tf = interval;
+        view.session().setSymbol(symbol);
+        view.session().timeframeMs = tf;
+        router.select(symbol);
+        editor.setCandleSymbol(symbol);
+        auto& map = box.camera;
+        map = {};
+        map.valid = true;
+        map.drawRect = {0, 0, 400, 300};
+        map.srcRect = {0, 0, 40, 30};
+        map.cellW = 10;
+        map.tickSize = 2;
+        map.appendMs = double(tf);
+        map.dataStartMs = double(first - 10 * tf);
+        map.dataMaxPrice = map.viewMaxPrice = 130;
+        map.viewMinPrice = 70;
+    }
+    // The forming candle, minute 5, closes elsewhere.
+    void close(double price) {
+        buffer.applyUpdate(symbol, tf, bar(5, 106, 109.4, 98.2, price), ++seq, false);
+        emit view.candlesChanged(symbol, tf);
+    }
+    double middle(int i) const { return double(kOpen + i * tf) + double(tf) * .5; }
+    QPointF raw(QPointF at) const { return chart::drawingWorld(box.camera, at); }
+    bool on() const { return editor.tools()["magnet"].toBool(); }
+    void press(QPointF at, Qt::KeyboardModifiers mods = {}, quint64 stamp = 1000) { button(QEvent::MouseButtonPress, at, mods, stamp); }
+    void move(QPointF at, Qt::KeyboardModifiers mods = {}, quint64 stamp = 1350) { button(QEvent::MouseMove, at, mods, stamp); }
+    void release(QPointF at, Qt::KeyboardModifiers mods = {}, quint64 stamp = 1400) { button(QEvent::MouseButtonRelease, at, mods, stamp); }
+    void button(QEvent::Type type, QPointF at, Qt::KeyboardModifiers mods, quint64 stamp) {
+        QMouseEvent event(type, at, at, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, mods);
+        event.setTimestamp(stamp);
+        if (type == QEvent::MouseButtonPress) router.mousePress(&event);
+        else if (type == QEvent::MouseMove) router.mouseMove(&event);
+        else router.mouseRelease(&event);
+    }
+    void range(QPointF from, QPointF to) {
+        press(from, Qt::ShiftModifier);
+        move(to, Qt::ShiftModifier);
+        release(to, Qt::ShiftModifier);
+    }
+    // A held stroke; the draft it leaves.
+    chart::Drawing stroke(const std::vector<QPointF>& points) {
+        press(points.front());
+        for (size_t i = 1; i < points.size(); ++i) move(points[i]);
+        release(points.back());
+        return box.draft.value_or(chart::Drawing{});
+    }
+};
+// Exact: QPointF's own comparison allows a millisecond at epoch scale.
+void expectAt(const std::optional<QPointF>& got, double time, double price) {
+    ASSERT_TRUE(got);
+    EXPECT_EQ(got->x(), time);
+    EXPECT_EQ(got->y(), price);
+}
+void expectSame(QPointF got, QPointF want) { expectAt(got, want.x(), want.y()); }
+constexpr QPointF kLow0{101, 180}, kHigh0{101, 100}, kHigh3{137, 62}, kClose5{157, 150};
+} // namespace
+
+TEST(PointerMagnet, StartsOffAndAToggleChangesNothingButTheMode) {
+    CrosshairApp app;
+    MagnetInput in;
+    EXPECT_FALSE(in.on());
+    in.hover(QEvent::HoverMove, kHigh0);
+    EXPECT_FALSE(in.box.snap);
+    in.range(kLow0, kHigh3);
+    ASSERT_EQ(in.box.active->size(), 1u);
+    const auto placed = in.box.active->front();
+    expectSame(placed.a, in.raw(kLow0));
+    expectSame(placed.z, in.raw(kHigh3));
+    // With an edit open, and history on both sides of the cursor.
+    ASSERT_TRUE(in.box.placeLevel(100));
+    ASSERT_TRUE(in.box.undo());
+    ASSERT_TRUE(in.box.edit(placed.id));
+    const auto draft = *in.box.draft;
+    const auto cursor = in.box.book->cursor, steps = in.box.book->history.size();
+    in.editor.invoke("magnet");
+    EXPECT_TRUE(in.on());
+    EXPECT_EQ(*in.box.draft, draft);
+    EXPECT_TRUE(in.editor.draftActive());
+    EXPECT_EQ(in.box.active->front(), placed);
+    EXPECT_EQ(in.box.book->cursor, cursor);
+    EXPECT_EQ(in.box.book->history.size(), steps);
+    in.editor.invoke("cancel");
+    in.editor.invoke("level");
+    ASSERT_TRUE(in.editor.levelArmed());
+    in.editor.invoke("magnet");
+    EXPECT_FALSE(in.on());
+    EXPECT_TRUE(in.editor.levelArmed()) << "an armed level waits for its click";
+    in.editor.invoke("visibility"); // hidden marks still measure
+    in.editor.invoke("magnet");
+    EXPECT_TRUE(in.on());
+    in.show("ETH-USD", 60'000, MagnetInput::kOpen);
+    EXPECT_TRUE(in.on()) << "the mode is the chart's, for every symbol";
+}
+
+TEST(PointerMagnet, AHoverShowsTheTargetAndKeepsAFreeRowInBothPointerModes) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.hover(QEvent::HoverMove, kHigh0);
+    in.editor.invoke("magnet"); // under a still pointer
+    expectAt(in.box.snap, in.middle(0), 108.7654321);
+    EXPECT_EQ(in.pointer(), (chart::crosshair::Pointer{true, 101, 100}));
+    in.hover(QEvent::HoverMove, {101, 95});
+    EXPECT_FALSE(in.box.snap) << "more than 10 px above the high";
+    for (const QPointF empty : {QPointF(125, 100), QPointF(145, 67), QPointF(165, 150), QPointF(95, 150)}) {
+        in.hover(QEvent::HoverMove, empty);
+        EXPECT_FALSE(in.box.snap) << empty.x() << ": a gap, an interval without trades, past or before the candles";
+    }
+    in.hover(QEvent::HoverMove, kClose5);
+    expectAt(in.box.snap, in.middle(5), 99.1);
+    in.close(100.5);
+    expectAt(in.box.snap, in.middle(5), 100.5); // the next press takes the price that shows
+    in.hover(QEvent::HoverLeave, {-1, -1});
+    EXPECT_FALSE(in.box.snap);
+    in.setMode(false);
+    in.router.arrowCursor(101, 100, true);
+    expectAt(in.box.snap, in.middle(0), 108.7654321);
+    EXPECT_FALSE(in.pointer().inside) << "the arrow has no guides";
+    in.router.arrowCursor(0, 0, false);
+    EXPECT_FALSE(in.box.snap);
+    in.router.arrowCursor(101, 100, true);
+    in.editor.invoke("magnet");
+    EXPECT_FALSE(in.box.snap);
+}
+
+// The drawn camera moves under a still pointer: the layer reports it and the GUI looks again.
+TEST(PointerMagnet, AStillPointerTakesTheCandleTheCameraBringsUnderIt) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.editor.invoke("magnet");
+    in.hover(QEvent::HoverMove, kHigh0);
+    expectAt(in.box.snap, in.middle(0), 108.7654321);
+    in.box.camera.dataStartMs += double(in.tf);
+    ASSERT_TRUE(in.box.viewMoved);
+    in.box.viewMoved();
+    expectAt(in.box.snap, in.middle(0), 108.7654321); // queued: sync itself changes nothing
+    QCoreApplication::processEvents();
+    expectAt(in.box.snap, in.middle(1), 110.9);
+}
+
+TEST(PointerMagnet, AShiftDragPreviewsAndPlacesExactPricesBothWays) {
+    CrosshairApp app;
+    for (const bool reverse : {false, true}) {
+        SCOPED_TRACE(reverse);
+        MagnetInput in;
+        in.editor.invoke("magnet");
+        const auto from = reverse ? kHigh3 : kLow0, to = reverse ? kLow0 : kHigh3;
+        const QPointF low(in.middle(0), 95.25), high(in.middle(3), 118.125);
+        in.press(from, Qt::ShiftModifier);
+        ASSERT_TRUE(in.box.ruler);
+        expectSame(in.box.ruler->startWorld, reverse ? high : low);
+        EXPECT_EQ(in.pointer().price, reverse ? 118.125 : 95.25) << "the row stands on the price from the press on";
+        in.move(to, Qt::ShiftModifier);
+        const auto end = reverse ? low : high;
+        expectAt(in.box.ruler->snapped, end.x(), end.y());
+        expectAt(in.box.snap, end.x(), end.y());
+        EXPECT_EQ(in.pointer().price, end.y());
+        EXPECT_NEAR(in.pointer().x, reverse ? 105 : 135, 1e-3);
+        const auto stats = in.box.ruler->stats;
+        EXPECT_EQ(stats.price, reverse ? 95.25 - 118.125 : 118.125 - 95.25);
+        EXPECT_EQ(stats.elapsedMs, (reverse ? -3. : 3.) * double(in.tf));
+        EXPECT_EQ(stats.fromMs, MagnetInput::kOpen);
+        EXPECT_EQ(stats.toMs, MagnetInput::kOpen + 4 * in.tf);
+        in.release(to, Qt::ShiftModifier);
+        ASSERT_EQ(in.box.active->size(), 1u);
+        const auto& placed = in.box.active->front();
+        expectSame(placed.a, reverse ? high : low);
+        expectSame(placed.z, end);
+        EXPECT_EQ(in.box.ranges.at(placed.id), stats);
+        EXPECT_EQ(in.box.book->cursor, 1u) << "one undo step";
+        EXPECT_FALSE(in.pointer().price) << "the row is free again";
+    }
+}
+
+TEST(PointerMagnet, AReleaseInPlaceCommitsTheShownPriceAfterTheCandleMoved) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.editor.invoke("magnet");
+    in.press(kLow0, Qt::ShiftModifier);
+    in.move(kClose5, Qt::ShiftModifier);
+    expectAt(in.box.ruler->snapped, in.middle(5), 99.1);
+    in.close(100.5);
+    expectAt(in.box.ruler->snapped, in.middle(5), 99.1);
+    expectAt(in.box.snap, in.middle(5), 99.1);
+    in.release(kClose5, Qt::ShiftModifier);
+    ASSERT_EQ(in.box.active->size(), 1u);
+    expectSame(in.box.active->front().z, {in.middle(5), 99.1});
+    // A price that comes within reach of a free end does not take it either.
+    const QPointF free(157, 136);
+    in.press(kLow0, Qt::ShiftModifier);
+    in.move(free, Qt::ShiftModifier);
+    ASSERT_FALSE(in.box.ruler->snapped);
+    in.close(102.8);
+    in.release(free, Qt::ShiftModifier);
+    ASSERT_EQ(in.box.active->size(), 2u);
+    expectSame(in.box.active->back().z, in.raw(free));
+}
+
+TEST(PointerMagnet, AShiftClickPlacesNothingAndHiddenMarksOnlyMeasure) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.editor.invoke("magnet");
+    in.press(kHigh0, Qt::ShiftModifier);
+    in.move({108, 98}, Qt::ShiftModifier);
+    in.move({104, 102}, Qt::ShiftModifier);
+    expectSame(in.box.ruler->end(in.box.camera), in.box.ruler->startWorld);
+    in.release({104, 102}, Qt::ShiftModifier);
+    EXPECT_TRUE(in.box.active->empty()) << "3.6 px from the press, however far the snap reached";
+    in.editor.invoke("visibility");
+    in.press(kLow0, Qt::ShiftModifier);
+    in.move(kHigh3, Qt::ShiftModifier);
+    ASSERT_TRUE(in.box.ruler);
+    expectAt(in.box.ruler->snapped, in.middle(3), 118.125);
+    in.release(kHigh3, Qt::ShiftModifier);
+    EXPECT_FALSE(in.box.ruler);
+    in.editor.invoke("visibility");
+    EXPECT_TRUE(in.box.active->empty());
+    EXPECT_EQ(in.box.book->history.size(), 0u);
+}
+
+TEST(PointerMagnet, ARangeOnOneCandleCountsItOnceAndItsEndsMoveAlone) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.editor.invoke("magnet");
+    in.range(kLow0, {108, 100});
+    ASSERT_EQ(in.box.active->size(), 1u);
+    const auto placed = in.box.active->front();
+    expectSame(placed.a, {in.middle(0), 95.25});
+    expectSame(placed.z, {in.middle(0), 108.7654321});
+    EXPECT_EQ(in.box.ranges.at(placed.id).traded, 1);
+    EXPECT_EQ(in.box.ranges.at(placed.id).elapsedMs, 0);
+    ASSERT_TRUE(in.box.edit(placed.id));
+    in.press({105, 174});
+    in.move({114, 142});
+    expectSame(in.box.draft->a, {in.middle(1), 101.7});
+    expectSame(in.box.draft->z, placed.z);
+    expectAt(in.box.snap, in.middle(1), 101.7);
+    in.release({114, 142});
+    expectSame(in.box.draft->a, {in.middle(1), 101.7});
+    in.editor.invoke("accept");
+    ASSERT_TRUE(in.box.undo());
+    EXPECT_EQ(in.box.active->front(), placed);
+    // Moving the whole range keeps its shape and takes no price.
+    ASSERT_TRUE(in.box.edit(placed.id));
+    in.press({105, 140});
+    in.move({125, 128});
+    EXPECT_FALSE(in.box.snap);
+    in.release({125, 128});
+    EXPECT_NEAR(in.box.draft->z.y() - in.box.draft->a.y(), placed.z.y() - placed.a.y(), 1e-9);
+    EXPECT_NEAR(in.box.draft->a.y(), placed.a.y() + 2.4, 1e-9);
+}
+
+TEST(PointerMagnet, ALevelTakesTheShownPriceWhenPlacedAndMovesFreely) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.editor.invoke("magnet");
+    in.editor.invoke("level");
+    in.hover(QEvent::HoverMove, kClose5);
+    EXPECT_EQ(in.pointer().price, 99.1) << "the row shows the price a click would take";
+    in.press(kClose5);
+    in.close(100.5);
+    in.release(kClose5);
+    ASSERT_EQ(in.box.active->size(), 1u);
+    const auto level = in.box.active->front();
+    EXPECT_EQ(level.a.y(), 99.1);
+    ASSERT_TRUE(in.box.edit(level.id));
+    in.press({152, 154});
+    in.move({152, 105}); // 2 px from the high
+    EXPECT_FALSE(in.box.snap);
+    in.release({152, 105});
+    EXPECT_NEAR(in.box.draft->a.y(), 99.1 + 9.8, 1e-9);
+}
+
+TEST(PointerMagnet, AHeldLineSnapsItsEndsAndKeepsTheRawStroke) {
+    CrosshairApp app;
+    MagnetInput in;
+    const std::vector<QPointF> path{{101, 178}, {119, 120}, kHigh3};
+    const auto plain = in.stroke(path);
+    ASSERT_EQ(plain.tool, chart::DrawingTool::Line);
+    in.editor.invoke("cancel");
+    in.editor.invoke("magnet");
+    in.press(path[0]);
+    in.move(path[1]);
+    expectAt(in.box.strokeStart, in.middle(0), 95.25);
+    in.release(path[2]);
+    ASSERT_TRUE(in.box.draft);
+    const auto held = *in.box.draft;
+    ASSERT_EQ(held.tool, chart::DrawingTool::Line);
+    expectSame(held.a, {in.middle(0), 95.25});
+    expectSame(held.z, {in.middle(3), 118.125});
+    EXPECT_EQ(held.source->options, plain.source->options);
+    EXPECT_EQ(held.source->ink, plain.source->ink);
+    EXPECT_FALSE(in.box.strokeStart);
+    for (const auto tool : {chart::DrawingTool::Ink, chart::DrawingTool::Long, chart::DrawingTool::Short,
+                            chart::DrawingTool::Vwap, chart::DrawingTool::Profile}) {
+        SCOPED_TRACE(int(tool));
+        auto off = plain, on = held;
+        off.choose(tool);
+        on.choose(tool);
+        ASSERT_EQ(on.tool, tool);
+        expectSame(on.a, off.a);
+        expectSame(on.z, off.z);
+        EXPECT_EQ(on.segments, off.segments);
+    }
+}
+
+// Its corners come from the whole stroke, so no end of it is a corner. A handle can still snap.
+TEST(PointerMagnet, AClosedShapeStaysAsDrawnUntilACornerIsDragged) {
+    CrosshairApp app;
+    MagnetInput in;
+    const std::vector<QPointF> loop{{101, 100}, {137, 100}, {137, 180}, {101, 180}, {101, 100}};
+    const auto plain = in.stroke(loop);
+    ASSERT_EQ(plain.tool, chart::DrawingTool::Box);
+    in.editor.invoke("cancel");
+    in.editor.invoke("magnet");
+    const auto shape = in.stroke(loop);
+    ASSERT_EQ(shape.tool, plain.tool);
+    expectSame(shape.a, plain.a);
+    expectSame(shape.z, plain.z);
+    EXPECT_FALSE(shape.resizedBounds);
+    EXPECT_EQ(shape.segments, plain.segments);
+    // The upper right corner to 3 px from minute 3's high.
+    in.press({137, 100});
+    in.move({134, 62});
+    const auto corner = in.box.movedCorner();
+    expectAt(corner, in.middle(3), 118.125);
+    EXPECT_EQ(in.pointer().price, 118.125);
+    in.release({134, 62});
+    const auto handles = chart::drawingHandles(*in.box.draft, in.box.camera);
+    const auto lowerLeft = chart::projectDrawing(in.box.camera, {plain.a.x(), plain.z.y()});
+    EXPECT_TRUE(std::any_of(handles.points.begin(), handles.points.end(), [&](QPointF p) {
+        return std::hypot(p.x() - lowerLeft.x(), p.y() - lowerLeft.y()) < 1e-3;
+    })) << "the opposite corner stays";
+}
+
+TEST(PointerMagnet, ACancelledPressAndAPanOfferNoTarget) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.editor.invoke("magnet");
+    in.press(kLow0, Qt::ShiftModifier);
+    in.move(kHigh3, Qt::ShiftModifier);
+    ASSERT_TRUE(in.box.snap);
+    in.router.cancelDrawing();
+    EXPECT_FALSE(in.box.ruler);
+    EXPECT_FALSE(in.box.snap);
+    EXPECT_FALSE(in.pointer().price);
+    in.move(kHigh0, Qt::ShiftModifier);
+    EXPECT_FALSE(in.box.snap) << "this press places nothing more";
+    in.release(kHigh0, Qt::ShiftModifier);
+    EXPECT_TRUE(in.box.active->empty());
+    in.hover(QEvent::HoverMove, kHigh0);
+    EXPECT_TRUE(in.box.snap);
+    in.press(kHigh0);
+    in.move({130, 62}, {}, 1020);
+    ASSERT_TRUE(in.view.viewPtr()->isDragging());
+    EXPECT_FALSE(in.box.snap);
+    EXPECT_FALSE(in.box.strokeStart);
+    EXPECT_FALSE(in.pointer().price);
+    in.release({130, 62}, {}, 1040);
+    in.hover(QEvent::HoverMove, kHigh0);
+    ASSERT_TRUE(in.box.snap);
+    QEvent deactivate(QEvent::WindowDeactivate);
+    in.router.route(&deactivate);
+    EXPECT_FALSE(in.box.snap);
+}
+
+// A target goes with the series it came from; the gesture goes on from the free pointer.
+TEST(PointerMagnet, AnotherIntervalStyleOrSourceWithdrawsTheTarget) {
+    CrosshairApp app;
+    enum Change { Interval, Candles, Source };
+    for (const auto change : {Interval, Candles, Source}) {
+        SCOPED_TRACE(int(change));
+        MagnetInput in;
+        in.editor.invoke("magnet");
+        const auto apply = [&] {
+            if (change == Interval) {
+                in.view.session().timeframeMs = 300'000;
+                emit in.view.timeframeChanged(300'000);
+            } else if (change == Candles) in.editor.setCandleSymbol({}); // line style, or hidden
+            else {
+                in.source.setBuffer(nullptr);
+                in.router.repoint();
+            }
+        };
+        in.press(kLow0, Qt::ShiftModifier);
+        in.move(kHigh3, Qt::ShiftModifier);
+        ASSERT_TRUE(in.box.ruler->snapped);
+        apply();
+        ASSERT_TRUE(in.box.ruler) << "the measurement goes on";
+        EXPECT_FALSE(in.box.snap);
+        EXPECT_FALSE(in.box.ruler->snapped);
+        EXPECT_FALSE(in.pointer().price);
+        in.release(kHigh3, Qt::ShiftModifier);
+        ASSERT_EQ(in.box.active->size(), 1u);
+        expectSame(in.box.active->front().a, {in.middle(0), 95.25});
+        expectSame(in.box.active->front().z, in.raw(kHigh3));
+        in.hover(QEvent::HoverMove, kHigh0);
+        EXPECT_FALSE(in.box.snap);
+    }
+    MagnetInput in;
+    in.editor.invoke("magnet");
+    ASSERT_TRUE(in.box.placeRange({in.middle(0), 95.25}, {in.middle(1), 101.7}));
+    ASSERT_TRUE(in.box.edit(in.box.active->front().id));
+    in.press({115, 141});
+    in.move({136, 62});
+    expectSame(in.box.draft->z, {in.middle(3), 118.125});
+    in.editor.setCandleSymbol({});
+    EXPECT_FALSE(in.box.snap);
+    const auto end = chart::projectDrawing(in.box.camera, in.box.draft->z);
+    EXPECT_NEAR(end.x(), 136, 1e-3) << "the dragged end is back under the pointer";
+    EXPECT_NEAR(end.y(), 62.5, 1e-6);
+}
+
+TEST(PointerMagnet, StockCandlesUseTheirOwnSessionAndCalendarBounds) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.editor.invoke("magnet");
+    constexpr int64_t hour = 3'600'000, day = 24 * hour;
+    struct Period { int64_t tf, start, duration; };
+    for (const auto& [tf, start, duration] : {
+             Period{4 * hour, 1795789800000LL, 7 * hour / 2}, // Nov 27 09:30 to 13:00 ET
+             Period{4 * hour, 1795458600000LL, 5 * hour / 2},
+             Period{7 * day, 1793246400000LL, 7 * day + hour}, // the week the clocks go back
+             Period{30 * day, 1769922000000LL, 28 * day},
+             Period{30 * day, 1772341200000LL, 31 * day - hour}}) {
+        SCOPED_TRACE(start);
+        in.buffer.replaceObserved("EQ:AAPL", tf, {chart::CandleBar{start, start + duration, 100, 101, 99, 100, 1}});
+        in.show("EQ:AAPL", tf, start);
+        const auto at = [&](double part) {
+            in.hover(QEvent::HoverMove, {in.box.camera.timeToScreenX(double(start) + part * double(duration)), 150});
+            return in.box.snap;
+        };
+        for (const double part : {.02, .5, .98}) expectAt(at(part), double(start) + double(duration) * .5, 100);
+        EXPECT_FALSE(at(-.02));
+        EXPECT_FALSE(at(1.02)) << "closed hours are not the candle's";
+        in.box.camera.cellW = .5;
+        EXPECT_FALSE(at(.5)) << "several candles share a pixel";
+    }
+    // Replayed executions are positions, not times.
+    in.buffer.replaceObserved("TICK:BTC-USD", 100'000, {chart::CandleBar{0, 100'000, 100, 101, 99, 100, 1}});
+    in.show("TICK:BTC-USD", 100'000, 0);
+    in.hover(QEvent::HoverMove, {105, 150});
+    EXPECT_FALSE(in.box.snap);
+}
+
+TEST(PointerMagnet, PausesOnlyOnCandlesDrawnBesideFootprintCells) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.editor.invoke("magnet");
+    const auto coverage = std::make_unique<chart::FootprintCoverage>();
+    coverage->bars[0] = {double(MagnetInput::kOpen), double(MagnetInput::kOpen + in.tf), 90, 110};
+    coverage->barCount = 1;
+    in.box.spines = coverage.get();
+    in.hover(QEvent::HoverMove, kHigh0);
+    EXPECT_FALSE(in.box.snap) << "that wick is not at the candle's middle";
+    EXPECT_TRUE(in.editor.tools()["magnetPaused"].toBool());
+    in.hover(QEvent::HoverMove, {113, 90});
+    expectAt(in.box.snap, in.middle(1), 112.3);
+    in.box.spines = nullptr;
+    in.hover(QEvent::HoverMove, kHigh0);
+    EXPECT_TRUE(in.box.snap);
+    EXPECT_FALSE(in.editor.tools()["magnetPaused"].toBool());
+}
+
+TEST(DrawingLayer, RingsTheTargetWhileMarksAreHiddenAndReportsAMovedCamera) {
+    chart::DrawingLayer layer;
+    auto& box = layer.mailbox;
+    const auto footprint = std::make_unique<chart::FootprintPresentation>();
+    layer.footprint = footprint.get();
+    box.select("BTC-USD");
+    box.magnet = box.hidden = true;
+    int moved = 0;
+    box.viewMoved = [&] { ++moved; };
+    chart::ChartFrame frame;
+    frame.context.itemBounds = {0, 0, 400, 300};
+    auto& map = frame.context.mapping;
+    map.valid = true;
+    map.drawRect = frame.context.itemBounds;
+    map.srcRect = {0, 0, 40, 30};
+    map.tickSize = 2;
+    map.appendMs = 60000;
+    map.dataStartMs = 1.7e12;
+    map.dataMaxPrice = 130;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, nullptr, text, atlas, false};
+    EXPECT_EQ(layer.createContainer(), nullptr);
+    layer.updateNodes(frame, context);
+    EXPECT_EQ(moved, 1);
+    layer.updateNodes(frame, context);
+    EXPECT_EQ(moved, 1) << "a still camera asks for nothing";
+    box.snap = chart::drawingWorld(map, {200, 150});
+    ++box.revision;
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    ASSERT_TRUE(node);
+    layer.updateNodes(frame, context);
+    const auto* geometry = static_cast<QSGGeometryNode*>(node.get())->geometry();
+    const auto inked = [&] {
+        int count = 0;
+        const auto* v = geometry->vertexDataAsColoredPoint2D();
+        for (int i = 0; i < geometry->vertexCount(); ++i) {
+            if (!v[i].a) continue;
+            ++count;
+            const double radius = std::hypot(v[i].x - 200., v[i].y - 150.);
+            EXPECT_GT(radius, 3) << "open in the middle: the wick shows through";
+            EXPECT_LT(radius, 7.1);
+        }
+        return count;
+    };
+    EXPECT_GT(inked(), 0);
+    box.snap.reset();
+    ++box.revision;
+    layer.updateNodes(frame, context);
+    EXPECT_EQ(inked(), 0);
+    // The candles move beside footprint cells without a new camera.
+    auto& cam = frame.context.raster;
+    cam.valid = true;
+    cam.colPxF = 40;
+    cam.rowPxF = 10;
+    cam.tick = 2;
+    cam.tfMs = 60000;
+    footprint->enabled = true;
+    footprint->coverage.tick = 2;
+    footprint->coverage.timeframeMs = 60000;
+    footprint->coverage.barCount = 1;
+    layer.updateNodes(frame, context);
+    EXPECT_EQ(box.spines, &footprint->coverage);
+    EXPECT_EQ(moved, 2);
+    footprint->enabled = false;
+    layer.updateNodes(frame, context);
+    EXPECT_EQ(box.spines, nullptr);
+    EXPECT_EQ(moved, 3);
+    box.magnet = false;
+    map.dataStartMs += 60000;
+    layer.updateNodes(frame, context);
+    EXPECT_EQ(moved, 3) << "off: nothing to look up";
 }
 
 TEST(CrosshairInput, OnByDefaultHoverAndDragsFeedTheGuidesAndLeavingHidesThem) {

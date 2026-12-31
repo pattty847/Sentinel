@@ -68,7 +68,8 @@ void Drawing::rebuild() {
 }
 
 static std::pair<QPointF,QPointF> basis(const GestureSource& source,Tool tool) {
-    if (tool==Tool::Line || tool==Tool::Ink) return {source.first,source.last};
+    if (tool==Tool::Line) return {source.snappedFirst.value_or(source.first),source.snappedLast.value_or(source.last)};
+    if (tool==Tool::Ink) return {source.first,source.last};
     if (tool==Tool::Retracement || tool==Tool::Extension) return {source.fibStart,source.fibEnd};
     return {source.upper,source.lower};
 }
@@ -102,12 +103,12 @@ void Drawing::choose(Tool next) {
         a=start+translation;
         z=end+translation;
     }
-    if (tool!=next) magnet=false;
     tool=next;
     rebuild();
 }
 
-Drawing recognizeDrawing(const sketch::Stroke& stroke,const TimeAxisMapping& camera) {
+Drawing recognizeDrawing(const sketch::Stroke& stroke,const TimeAxisMapping& camera,std::optional<QPointF> first,
+                         std::optional<QPointF> last) {
     const auto fit=sketch::analyze(stroke);
     if (!camera.valid || fit.diagonal<8) return {};
     auto source=std::make_shared<GestureSource>();
@@ -116,6 +117,10 @@ Drawing recognizeDrawing(const sketch::Stroke& stroke,const TimeAxisMapping& cam
     source->fallbackSpan=world({72,0})-world({0,48});
     source->first=source->ink.front();
     source->last=source->ink.back();
+    if (first.value_or(source->first)!=last.value_or(source->last)) {
+        source->snappedFirst=first;
+        source->snappedLast=last;
+    }
     const auto& box=fit.fit(sketch::Shape::Box).path;
     source->upper=world(box[0]); source->lower=world(box[2]);
     const auto& fib=fit.fit(sketch::Shape::Bracket).path;

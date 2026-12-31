@@ -2,7 +2,7 @@
 // The chart crosshair (Settings > Chart > Crosshair, the header's pointer toggle): thin
 // dashed guides across the price plot, one horizontal and one vertical, each one device
 // pixel wide, and the price the pointer reads on the price axis. The horizontal guide is on
-// the free pointer. The vertical one stands on the drawn wick of the candle under the
+// the free pointer, or on the candle price a drawing or measurement takes. The vertical one stands on the drawn wick of the candle under the
 // pointer and reads that candle's start; where no single candle is drawn it is on the
 // pointer too. The time it reads goes to the panes below (PaneRenderSource::crosshairTime): the
 // indicator panes draw the same column, the time axis its badge. A pointer over one of those
