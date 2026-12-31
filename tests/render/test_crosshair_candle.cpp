@@ -734,7 +734,7 @@ double inkBottom(chart::DrawingLayer& layer, const chart::ChartFrame& frame) {
 }
 } // namespace
 
-// The three below use nothing the pointer magnet added, so they also build on its parent.
+// The three below use nothing the pointer magnet added, so they also build before it.
 TEST(DrawingOnCandles, AWideCandleOffersItsPricesAcrossItsWholeWidth) {
     const CandleBar wide = bar(kT0 + kMin, kT0 + 2 * kMin, 1); // 200 to 400 px, its high at 275 px
     for (const double dpr : {1., 2.}) {
@@ -742,11 +742,11 @@ TEST(DrawingOnCandles, AWideCandleOffersItsPricesAcrossItsWholeWidth) {
         const auto map = drawingMap(200, dpr);
         for (const double x : {205., 300., 395.}) {
             SCOPED_TRACE(x);
-            const auto near = chart::candleTarget(chart::drawingWorld(map, {x, 266}), map, wide);
-            ASSERT_TRUE(near) << "9 px above the high";
+            const auto near = chart::candleTarget(chart::drawingWorld(map, {x, 265.5}), map, wide);
+            ASSERT_TRUE(near) << "9.5 px above the high";
             EXPECT_EQ(near->x(), double(kT0 + kMin) + kMin * .5);
             EXPECT_EQ(near->y(), 105);
-            EXPECT_FALSE(chart::candleTarget(chart::drawingWorld(map, {x, 264}), map, wide)) << "11 px above it";
+            EXPECT_FALSE(chart::candleTarget(chart::drawingWorld(map, {x, 265.4}), map, wide)) << "9.6 px above it";
         }
         EXPECT_FALSE(chart::candleTarget(chart::drawingWorld(map, {195, 275}), map, wide)) << "the neighbour's side";
         EXPECT_FALSE(chart::candleTarget(chart::drawingWorld(map, {405, 275}), map, wide));

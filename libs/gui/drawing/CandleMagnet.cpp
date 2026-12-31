@@ -14,7 +14,7 @@
 #include <limits>
 
 namespace chart {
-constexpr double kReachPx = 10, kClickPx = 5;
+constexpr double kClickPx = 5;
 
 // US calendar periods can span the autumn clock change. A month has up to 31 days.
 static int64_t longestBar(int64_t tf) {
@@ -37,7 +37,7 @@ static bool visible(QPointF p,const TimeAxisMapping& m) {
            std::isfinite(p.y()) && m.drawRect.adjusted(-.01,-.01,.01,.01).contains(projectDrawing(m,p));
 }
 
-std::optional<QPointF> candleTarget(QPointF p,const TimeAxisMapping& m,const CandleBar& bar) {
+std::optional<QPointF> candleTarget(QPointF p,const TimeAxisMapping& m,const CandleBar& bar,double reachPx) {
     if (!eligible(m) || !visible(p,m) || bar.timeStartMs<0 ||
         p.x()<bar.timeStartMs || p.x()>=bar.timeEndMs ||
         bar.timeEndMs-bar.timeStartMs>longestBar(int64_t(m.appendMs)) ||
@@ -47,7 +47,7 @@ std::optional<QPointF> candleTarget(QPointF p,const TimeAxisMapping& m,const Can
     // A shortened session can be too narrow for a wick of its own.
     if (!((m.timeToScreenX(double(bar.timeEndMs))-m.timeToScreenX(double(bar.timeStartMs)))*m.dpr>=1-1e-6)) return {};
     const double middle=bar.timeStartMs+(bar.timeEndMs-bar.timeStartMs)*.5, y=m.priceToScreenY(p.y());
-    double best=kReachPx+1e-6;
+    double best=reachPx+1e-6;
     std::optional<QPointF> target;
     for (double price : {bar.high,bar.low,bar.open,bar.close}) {
         const auto screen=projectDrawing(m,{middle,price});
@@ -79,7 +79,7 @@ std::optional<QPointF> DrawingEditor::candlePoint(QPointF at) {
     // Beside footprint cells the wick is off the midpoint a drawing stores.
     struct { double drawnMinPrice, drawnMaxPrice; } drawn{m.viewMinPrice,m.viewMaxPrice};
     if (box_.spines && box_.spines->covers(drawn,double(bar->timeStartMs))) return {};
-    return candleTarget(p,m,*bar);
+    return candleTarget(p,m,*bar,box_.magnetStrong ? kStrongReachPx : kWeakReachPx);
 }
 
 void DrawingEditor::show(std::optional<QPointF> target) {
@@ -198,12 +198,13 @@ void DrawingEditor::dragTo(QPointF at) {
     item_.update();
 }
 
-void DrawingEditor::toggleMagnet() {
-    box_.magnet=!box_.magnet;
-    if (!box_.magnet) {
-        box_.strokeStart.reset();
-        clearAim();
-    }
+// A target shown so far was chosen with the old reach: it goes, and a still pointer looks again.
+void DrawingEditor::setMagnet(bool on,bool strong) {
+    if (box_.magnet==on && box_.magnetStrong==strong) return;
+    box_.magnet=on;
+    box_.magnetStrong=strong;
+    if (!on) box_.strokeStart.reset();
+    clearAim();
     emit toolsChanged();
     emit aimStale();
 }

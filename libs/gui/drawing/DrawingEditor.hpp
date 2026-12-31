@@ -54,6 +54,10 @@ public:
     QVariantMap tools() const;
     bool levelArmed() const { return armed_; }
     void disarm();
+    // The plot lost the keyboard: an armed level goes, except to the magnet's strength menu, which
+    // gives it back.
+    void focusLost() { if (!strengthMenu_) disarm(); }
+    Q_INVOKABLE void strengthMenu(bool open);
     QVariantMap state() const;
     // Queried only on a command key. A pending press already belongs to the drawing router.
     Q_INVOKABLE bool ownsInput() const {
@@ -83,12 +87,12 @@ private:
     std::vector<CandleBar> rangeBars_;
     QTimer rangeTimer_;
     bool toolCommand(const QString&);
-    bool armed_=false;
+    bool armed_=false, strengthMenu_=false;
     bool magnetReady() const;
     std::optional<QPointF> candlePoint(QPointF at);
     void show(std::optional<QPointF> target);
     void checkAim();
-    void toggleMagnet();
+    void setMagnet(bool on,bool strong);
     std::vector<CandleBar> magnetBars_; // reused by each lookup
     std::optional<QPointF> aimed_;      // the raw position the shown target was chosen for
     bool paused_=false;

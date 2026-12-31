@@ -160,11 +160,19 @@ activate for the arrow", and the arrow's counterparts. Live only with a chart at
 
 ## Candle magnet
 
-One icon button (`magnet`, a 16 px stroke horseshoe) immediately right of Drawings, 28 x 28 px,
-2 px gap. It is a mode of the chart: on shows the layers' `onLayerMark` underline and `text` ink,
-off `text2`. A click, Space or Return switches it. A click takes no focus, so an armed level stays
-armed. Its width never changes. The tooltip says what it snaps, and while on why it may
-not: no Candle or Hollow candles, or candles beside footprint cells. Shown and live with Drawings.
+One split control (`MagnetButton.qml`) immediately right of Drawings, 2 px gap: the icon button
+(`magnet`, a 16 px stroke horseshoe), 28 x 28 px, and a 21 x 28 px chevron against it with no gap,
+so the two read as one. The horseshoe is a mode of the chart: on shows the layers' `onLayerMark`
+underline and `text` ink, off `text2`. A click, Space or Return switches it. A click takes no focus, so an armed level stays
+armed. The width never changes. The tooltip says what it snaps, the strength and its reach, and
+while on why it may not: no Candle or Hollow candles, or candles beside footprint cells. Shown and
+live with Drawings.
+
+The chevron opens the strength, like Drawings a pop-up in the scene (`bg2`, `popupLine`, 168 px,
+32 px rows): Weak and Strong with the menus' radio dot, the reach right-aligned in `text2`. The dot
+shows the current strength while the magnet is off too. A choice also turns the magnet on; Escape
+or a click elsewhere changes nothing. Opened by a key, the current row has the `accent` ring.
+Closing gives the keyboard back to the plot after a click, to the chevron after a key.
 
 ## Order and fit
 
@@ -191,4 +199,5 @@ Bars and LIQ on the strip):
 Every timeframe shows down to 830 px, the four favourites down to 728 px; below that one
 drop-down. The fixed controls scroll below 580 px (the dock's minimum is 480 px). (The pointer
 toggle added 30 px: 800, 698 and 550 px before it.) These widths are the strip without Drawings and
-the magnet; with them the timeframes shorten that much earlier, the magnet's share being 30 px.
+the magnet; with them the timeframes shorten that much earlier, the magnet's share being 51 px
+(30 px for the horseshoe, 21 px for its chevron).

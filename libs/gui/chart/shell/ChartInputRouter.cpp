@@ -273,7 +273,7 @@ bool ChartInputRouter::route(QEvent* e) {
         return itemHover(e);
     case QEvent::FocusOut:
         if (drawings_.ruler || placing_) cancel();
-        editor.disarm();
+        editor.focusLost();
         break;
     case QEvent::WindowDeactivate: case QEvent::Hide:
         view_.keyboardPan().stop();

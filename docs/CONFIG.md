@@ -406,13 +406,16 @@ one second. Missing or partial data is marked. A trailing `+` indicates a lower 
 Without an exchange price increment the label reads `ticks n/a`.
 
 **Candle magnet.** The magnet button beside **Drawings** is off when a chart opens and
-lasts for the session, for every symbol on that chart. Turn it on before or during an
-edit. Existing drawings do not move. A small ring marks the high, low, open or close
-that the pointer would take: the nearest one within 10 pixels up or down, anywhere
-across the candle's width. It snaps both ends of a Shift-drag, a new price level, the
-ends of a line you hold to draw, and a dragged corner of a line, shape, Fibonacci or
-range. While you place or drag, the crosshair's price line stands on the same price.
-Release without moving to keep the price shown, even if the live candle has changed.
+lasts for the session, for every symbol on that chart. The arrow next to it picks the
+strength: **Weak** reaches 9.5 pixels, **Strong** 14. Picking one turns the magnet on.
+A chart starts with Weak, and switching the magnet off keeps the strength for next
+time. Neither is saved. Turn it on before or during an edit. Existing drawings do not
+move. A small ring marks the high, low, open or close that the pointer would take: the
+nearest one within reach up or down, anywhere across the candle's width. The magnet
+snaps both ends of a Shift-drag, a new price level, the ends of a line you hold to draw,
+and a dragged corner of a line, shape, Fibonacci or range. While you place or drag, the
+crosshair's price line stands on the same price. Release without moving to keep the
+price shown, even if the live candle has changed.
 Held rectangles, ellipses and Fibonacci shapes keep the outline you drew. Drag a corner
 to snap it. Freehand ink, Long, Short, VWAP, profiles and whole-drawing moves stay
 free. The magnet needs separate Candle or Hollow candles. It pauses on candles drawn
