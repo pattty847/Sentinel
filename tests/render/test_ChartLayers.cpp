@@ -760,9 +760,9 @@ TEST_F(DrawingDraft, PositionDirectionHandlesAndHistoryAreIndependentOfInk) {
     line();
     const auto id=box.draft->id;
     ASSERT_EQ(box.draft->tool,DrawingTool::Line);
-    box.draft->magnet=true;
+    box.magnet=true;
     box.draft->choose(DrawingTool::Long);
-    ASSERT_FALSE(box.draft->magnet);
+    ASSERT_TRUE(box.magnet) << "the mode is the chart's, not the tool's";
     auto handles=[&]{ return chart::drawingHandles(*box.draft,box.camera); };
     ASSERT_EQ(handles().count,3);
     EXPECT_EQ(handles().points[0],QPointF(100,100));

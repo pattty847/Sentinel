@@ -115,7 +115,7 @@ struct DrawingMailbox {
     struct Ruler {
         QPointF startWorld, pointer;
         RangeStats stats;
-        std::optional<QPointF> snapped; // the candle price the end takes instead of the pointer
+        std::optional<QPointF> snapped{}; // the candle price the end takes instead of the pointer
         bool anchored=false;            // the start took one
         QPointF end(const TimeAxisMapping& m) const { return snapped ? *snapped : drawingWorld(m,pointer); }
         QPointF endOnScreen(const TimeAxisMapping& m) const { return snapped ? projectDrawing(m,*snapped) : pointer; }

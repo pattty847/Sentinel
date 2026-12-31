@@ -21,7 +21,7 @@ struct Pointer {
     bool inside = false;
     double x = 0, y = 0;
     bool timeOnly = false;
-    std::optional<double> price; // the exact price the row stands on instead of y
+    std::optional<double> price{}; // the exact price the row stands on instead of y
     bool operator==(const Pointer&) const = default;
 };
 
