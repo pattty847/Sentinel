@@ -171,7 +171,8 @@ live with Drawings.
 The chevron opens the strength, like Drawings a pop-up in the scene (`bg2`, `popupLine`, 168 px,
 32 px rows): Weak and Strong with the menus' radio dot, the reach right-aligned in `text2`. The dot
 shows the current strength while the magnet is off too. A choice also turns the magnet on; Escape
-or a click elsewhere changes nothing. Opened by a key, the current row has the `accent` ring.
+or a click elsewhere changes nothing. Opened by a key, the current row has the `accent` ring
+and rows ignore the pointer's hover, though a click still picks.
 Closing gives the keyboard back to the plot after a click, to the chevron after a key.
 
 ## Order and fit

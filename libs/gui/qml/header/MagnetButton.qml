@@ -110,6 +110,9 @@ Row {
         checkable: true
         autoExclusive: true
         checked: current
+        // Opened by a key, the menu may appear under a pointer at rest: its hover would take the
+        // keyboard's row. A click still picks.
+        hoverEnabled: !menu.byKeyboard
         Accessible.name: text + ", within " + reach
         // The key that opened the menu may still be held: its repeats choose nothing.
         Keys.onPressed: event => {

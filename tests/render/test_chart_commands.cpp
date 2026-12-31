@@ -1232,6 +1232,74 @@ TEST_F(ChartNavigation, TheMagnetMenuPicksAStrengthAndGivesTheKeyboardBack) {
     EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
 }
 
+// Opened by a key over a pointer at rest on the other row, the same key again keeps the strength.
+TEST_F(ChartNavigation, AStillPointerDoesNotTakeTheRowOfAMagnetMenuOpenedByKey) {
+    model->setChartAttached(true);
+    auto* editor = qobject_cast<chart::DrawingEditor*>(camera->drawings());
+    auto* chevron = root->findChild<QQuickItem*>("headerMagnetMenu");
+    auto* menu = root->findChild<QObject*>("magnetMenu");
+    auto* weak = root->findChild<QQuickItem*>("magnetWeak");
+    auto* strong = root->findChild<QQuickItem*>("magnetStrong");
+    ASSERT_TRUE(editor && chevron && menu && weak && strong);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return chevron->isVisible() && chevron->isEnabled(); }));
+    const auto centre = [](QQuickItem* item) { return item->mapToScene(item->boundingRect().center()).toPoint(); };
+    const auto lit = [](QQuickItem* row) { return row->property("highlighted").toBool(); };
+    const auto isStrong = [&] { return editor->tools()["magnetStrong"].toBool(); };
+    const auto settle = [&] { // several frames: Qt hovers what a frame brings under the pointer
+        for (int i = 0; i < 5; ++i) {
+            view->update();
+            QTest::qWait(30);
+        }
+    };
+    const auto closedTo = [&](QQuickItem* owner) {
+        return QTest::qWaitFor([&] { return !menu->property("visible").toBool() && owner->hasActiveFocus(); });
+    };
+    // Opened by the pointer, the highlight follows it and picks nothing.
+    const auto hoverRows = [&] {
+        root->forceActiveFocus();
+        QTest::mouseClick(view, Qt::LeftButton, {}, centre(chevron));
+        settle();
+        for (auto* row : {weak, strong, weak}) {
+            QTest::mouseMove(view, centre(row));
+            settle();
+            EXPECT_TRUE(lit(row)) << row->objectName().toStdString();
+        }
+    };
+    hoverRows();
+    const QPoint weakAt = centre(weak), strongAt = centre(strong);
+    key(Qt::Key_Escape);
+    ASSERT_TRUE(closedTo(root));
+    EXPECT_FALSE(editor->tools()["magnet"].toBool());
+
+    for (const bool chosen : {false, true}) {
+        SCOPED_TRACE(chosen ? "Strong, the pointer on Weak" : "Weak, the pointer on Strong");
+        auto* current = chosen ? strong : weak;
+        const QPoint other = chosen ? weakAt : strongAt;
+        editor->invoke(chosen ? "magnetStrong" : "magnetWeak");
+        QTest::mouseMove(view, other);
+        settle();
+        chevron->forceActiveFocus(Qt::TabFocusReason);
+        for (const auto code : {Qt::Key_Space, Qt::Key_Return}) {
+            SCOPED_TRACE(code);
+            key(code);
+            settle();
+            EXPECT_TRUE(current->hasActiveFocus() && lit(current));
+            key(code);
+            ASSERT_TRUE(closedTo(chevron));
+            EXPECT_EQ(isStrong(), chosen);
+        }
+        key(Qt::Key_Space);
+        settle();
+        QTest::mouseClick(view, Qt::LeftButton, {}, other);
+        ASSERT_TRUE(closedTo(chevron));
+        EXPECT_EQ(isStrong(), !chosen) << "a click picks the row under it";
+    }
+    hoverRows();
+    EXPECT_FALSE(isStrong());
+    key(Qt::Key_Escape);
+    EXPECT_TRUE(closedTo(root));
+}
+
 TEST_F(ChartKeys, DialogAndTextEditorsKeepTheirInput) {
     key(Qt::Key_1);
     ASSERT_TRUE(editing());
