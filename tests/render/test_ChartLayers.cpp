@@ -670,7 +670,7 @@ TEST_F(DrawingDraft, ResizeAndTranslationSurviveInkConversionAndHistory) {
     EXPECT_EQ(chart::projectDrawing(box.camera,box.draft->z),QPointF(530,120));
 }
 
-TEST_F(DrawingDraft, CandleTargetUsesVisibleBucketAndTenLogicalPixels) {
+TEST_F(DrawingDraft, CandleTargetUsesVisibleBucketAndTheWeakReach) {
     auto& m=box.camera;
     m.cellW=10;
     m.dataStartMs=0;
@@ -680,14 +680,15 @@ TEST_F(DrawingDraft, CandleTargetUsesVisibleBucketAndTenLogicalPixels) {
     EXPECT_EQ(chart::candleTarget(middle,m,bar),QPointF(t+30000,99981));
     bar.open=99979.5; bar.close=99980.5;
     EXPECT_EQ(chart::candleTarget(middle,m,bar),QPointF(t+30000,99979.5));
-    const QPointF edge(t+30000,99983);
+    const QPointF edge(t+30000,99982.9); // 9.5 px above the high
     EXPECT_EQ(chart::candleTarget(edge,m,bar),QPointF(t+30000,99981));
+    EXPECT_FALSE(chart::candleTarget({t+30000,99982.902},m,bar)) << "9.51 px";
     m.dpr=2;
     EXPECT_TRUE(chart::candleTarget(edge,m,bar));
     m.srcRect.setHeight(30);
     EXPECT_FALSE(chart::candleTarget(edge,m,bar));
     m.srcRect.setHeight(60);
-    EXPECT_EQ(chart::candleTarget({t+59000,99983},m,bar),QPointF(t+30000,99981)) << "only the height counts";
+    EXPECT_EQ(chart::candleTarget({t+59000,99982.9},m,bar),QPointF(t+30000,99981)) << "only the height counts";
     EXPECT_FALSE(chart::candleTarget({t+60000,99980},m,bar));
     m.cellW=.49;
     EXPECT_FALSE(chart::candleTarget(middle,m,bar));
@@ -6238,6 +6239,7 @@ struct MagnetInput : CrosshairInput {
         emit view.candlesChanged(symbol, tf);
     }
     double middle(int i) const { return double(kOpen + i * tf) + double(tf) * .5; }
+    QPointF price(int i, double value) const { return chart::projectDrawing(box.camera, {middle(i), value}); }
     QPointF raw(QPointF at) const { return chart::drawingWorld(box.camera, at); }
     bool on() const { return editor.tools()["magnet"].toBool(); }
     void press(QPointF at, Qt::KeyboardModifiers mods = {}, quint64 stamp = 1000) { button(QEvent::MouseButtonPress, at, mods, stamp); }
@@ -6318,8 +6320,8 @@ TEST(PointerMagnet, AHoverShowsTheTargetAndKeepsAFreeRowInBothPointerModes) {
     in.editor.invoke("magnet"); // under a still pointer
     expectAt(in.box.snap, in.middle(0), 108.7654321);
     EXPECT_EQ(in.pointer(), (chart::crosshair::Pointer{true, 101, 100}));
-    in.hover(QEvent::HoverMove, {101, 95});
-    EXPECT_FALSE(in.box.snap) << "more than 10 px above the high";
+    in.hover(QEvent::HoverMove, {101, 96.6});
+    EXPECT_FALSE(in.box.snap) << "9.57 px above the high";
     for (const QPointF empty : {QPointF(125, 100), QPointF(145, 67), QPointF(165, 150), QPointF(95, 150)}) {
         in.hover(QEvent::HoverMove, empty);
         EXPECT_FALSE(in.box.snap) << empty.x() << ": a gap, an interval without trades, past or before the candles";
@@ -6339,6 +6341,147 @@ TEST(PointerMagnet, AHoverShowsTheTargetAndKeepsAFreeRowInBothPointerModes) {
     in.router.arrowCursor(101, 100, true);
     in.editor.invoke("magnet");
     EXPECT_FALSE(in.box.snap);
+}
+
+// Weak is the plain magnet. Its reach is under the ten pixels it had before the two strengths.
+TEST(PointerMagnet, ThePlainMagnetStopsNineAndAHalfPixelsAway) {
+    CrosshairApp app;
+    for (const double away : {9.5, 9.75, 10.}) {
+        SCOPED_TRACE(away);
+        MagnetInput in;
+        in.editor.invoke("magnet");
+        const auto from = in.price(0, 95.25) + QPointF(0, away), to = in.price(3, 118.125) - QPointF(0, away);
+        in.range(from, to);
+        ASSERT_EQ(in.box.active->size(), 1u);
+        const auto& placed = in.box.active->front();
+        const bool hit = away == 9.5;
+        expectSame(placed.a, hit ? QPointF(in.middle(0), 95.25) : in.raw(from));
+        expectSame(placed.z, hit ? QPointF(in.middle(3), 118.125) : in.raw(to));
+    }
+}
+
+// Both ends of a Shift drag, a level, both ends of a held line and a dragged corner.
+TEST(PointerMagnet, EveryPointSharesTheStrengthsInclusiveReachAtAnyPixelRatio) {
+    CrosshairApp app;
+    struct Case { const char* strength; double away; bool hit; };
+    for (const double dpr : {1., 1.5, 2.})
+        for (const auto& c : {Case{"magnetWeak", 9.5, true}, Case{"magnetWeak", 9.51, false}, Case{"magnetWeak", 12, false},
+                              Case{"magnetStrong", 9.51, true}, Case{"magnetStrong", 12, true},
+                              Case{"magnetStrong", 14, true}, Case{"magnetStrong", 14.01, false}}) {
+            SCOPED_TRACE(testing::Message() << c.strength << " " << c.away << " px, dpr " << dpr);
+            const auto check = [&](QPointF got, QPointF target, QPointF free) {
+                if (c.hit) return expectSame(got, target);
+                EXPECT_NEAR(got.x(), free.x(), 1);
+                EXPECT_NEAR(got.y(), free.y(), 1e-6);
+            };
+            const auto fresh = [&] {
+                auto in = std::make_unique<MagnetInput>();
+                in->box.camera.dpr = dpr;
+                in->editor.invoke(c.strength);
+                return in;
+            };
+            auto in = fresh();
+            const QPointF low(in->middle(0), 95.25), high(in->middle(3), 118.125);
+            const auto from = in->price(0, 95.25) + QPointF(0, c.away), to = in->price(3, 118.125) - QPointF(0, c.away);
+            in->range(from, to);
+            ASSERT_EQ(in->box.active->size(), 1u);
+            check(in->box.active->front().a, low, in->raw(from));
+            check(in->box.active->front().z, high, in->raw(to));
+
+            in = fresh();
+            in->editor.invoke("level");
+            in->press(to);
+            in->release(to);
+            ASSERT_EQ(in->box.active->size(), 1u);
+            EXPECT_NEAR(in->box.active->front().a.y(), c.hit ? 118.125 : in->raw(to).y(), 1e-9);
+
+            in = fresh();
+            const auto line = in->stroke({from, (from + to) / 2, to});
+            ASSERT_EQ(line.tool, chart::DrawingTool::Line);
+            check(line.a, low, in->raw(from));
+            check(line.z, high, in->raw(to));
+
+            in = fresh();
+            ASSERT_TRUE(in->box.placeRange(low, {in->middle(1), 101.7}));
+            ASSERT_TRUE(in->box.edit(in->box.active->front().id));
+            in->press(in->price(1, 101.7));
+            in->move(to);
+            in->release(to);
+            ASSERT_TRUE(in->box.draft);
+            expectSame(in->box.draft->a, low);
+            check(in->box.draft->z, high, in->raw(to));
+        }
+}
+
+TEST(PointerMagnet, StrongStillTakesTheNearestPriceOfTheCandleUnderThePointer) {
+    CrosshairApp app;
+    MagnetInput in;
+    in.editor.invoke("magnetStrong");
+    // Minute 5: high 103 px, open 120, close 154.5, low 159.
+    const std::pair<double, double> cases[] = {{157.5, 98.2}, {156, 99.1}, {141, 99.1}, {130, 106}, {112, 106}, {111, 109.4}, {90, 109.4}};
+    for (const auto& [y, price] : cases) {
+        SCOPED_TRACE(y);
+        in.hover(QEvent::HoverMove, {157, y});
+        expectAt(in.box.snap, in.middle(5), price);
+    }
+    for (const QPointF empty : {QPointF(121, 88.5), QPointF(129, 59.5), QPointF(145, 67), QPointF(161, 154.5),
+                                QPointF(99, 173.5), QPointF(157, 137)}) {
+        in.hover(QEvent::HoverMove, empty);
+        EXPECT_FALSE(in.box.snap) << empty.x() << ", " << empty.y() << ": a gap, no trades, outside, or no price near";
+    }
+}
+
+TEST(PointerMagnet, AStrengthTurnsTheMagnetOnAndIsTheChartsUntilItCloses) {
+    CrosshairApp app;
+    MagnetInput in;
+    const auto strong = [&] { return in.editor.tools()["magnetStrong"].toBool(); };
+    ASSERT_TRUE(in.editor.tools().contains("magnetStrong"));
+    EXPECT_FALSE(in.on() || strong());
+    in.editor.invoke("magnetWeak");
+    EXPECT_TRUE(in.on() && !strong()) << "from off";
+    // A still pointer 12 px above a high gets the target the new reach has, and loses it again.
+    const auto at = in.price(0, 108.7654321) - QPointF(0, 12);
+    in.hover(QEvent::HoverMove, at);
+    EXPECT_FALSE(in.box.snap);
+    in.editor.invoke("magnetStrong");
+    EXPECT_TRUE(in.on() && strong());
+    expectAt(in.box.snap, in.middle(0), 108.7654321);
+    in.editor.invoke("magnetWeak");
+    EXPECT_FALSE(in.box.snap);
+    in.editor.invoke("magnetStrong");
+    in.editor.invoke("magnet");
+    EXPECT_FALSE(in.on());
+    EXPECT_FALSE(in.box.snap);
+    EXPECT_TRUE(strong()) << "kept for the next time";
+    in.editor.invoke("magnet");
+    EXPECT_TRUE(in.on() && strong());
+    expectAt(in.box.snap, in.middle(0), 108.7654321);
+    in.show("ETH-USD", 60'000, MagnetInput::kOpen);
+    EXPECT_TRUE(in.on() && strong()) << "every symbol of the chart";
+    MagnetInput other;
+    EXPECT_FALSE(other.on() || other.editor.tools()["magnetStrong"].toBool()) << "another chart";
+
+    // An open draft, history and an armed level stay. A measurement keeps the reach it began with.
+    in.show("BTC-USD", 60'000, MagnetInput::kOpen);
+    in.range(kLow0, kHigh3);
+    ASSERT_EQ(in.box.active->size(), 1u);
+    ASSERT_TRUE(in.box.edit(in.box.active->front().id));
+    const auto draft = *in.box.draft;
+    const auto cursor = in.box.book->cursor, steps = in.box.book->history.size();
+    in.editor.invoke("magnetWeak");
+    ASSERT_TRUE(in.box.draft);
+    EXPECT_EQ(*in.box.draft, draft);
+    EXPECT_EQ(in.box.book->cursor, cursor);
+    EXPECT_EQ(in.box.book->history.size(), steps);
+    in.editor.invoke("cancel");
+    in.editor.invoke("level");
+    in.editor.invoke("magnetStrong");
+    EXPECT_TRUE(in.editor.levelArmed());
+    in.editor.disarm();
+    in.press(kLow0, Qt::ShiftModifier);
+    in.editor.invoke("magnetWeak");
+    EXPECT_TRUE(strong());
+    in.release(kLow0, Qt::ShiftModifier);
 }
 
 // The drawn camera moves under a still pointer: the layer reports it and the GUI looks again.

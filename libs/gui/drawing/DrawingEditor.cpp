@@ -311,7 +311,7 @@ void DrawingEditor::completeDrag(QPoint at) {
 QVariantMap DrawingEditor::tools() const {
     const auto* book=box_.book;
     return {{"symbol",view_ ? view_->session().symbol : QString{}},
-            {"magnet",box_.magnet},{"magnetCandles",!candleSymbol_.isEmpty()},
+            {"magnet",box_.magnet},{"magnetStrong",box_.magnetStrong},{"magnetCandles",!candleSymbol_.isEmpty()},
             {"magnetPaused",box_.magnet && box_.spines},
             {"hidden",box_.hidden},{"armed",armed_},{"unlocked",int(box_.unlockedCount())},
             {"undo",!box_.hidden && (box_.draft || (book && book->cursor))},
@@ -323,6 +323,11 @@ void DrawingEditor::disarm() {
     armed_=false;
     emit changed();
     if (box_.magnet) emit aimStale();
+}
+
+void DrawingEditor::strengthMenu(bool open) {
+    strengthMenu_=open;
+    if (!open && !item_.hasActiveFocus()) disarm(); // the keyboard went elsewhere from the menu
 }
 
 bool DrawingEditor::toolCommand(const QString& command) {
@@ -346,7 +351,8 @@ bool DrawingEditor::toolCommand(const QString& command) {
 void DrawingEditor::invoke(const QString& command,int value) {
     if (box_.dragging() || box_.ruler) return;
     // Mode only: marks, draft, history, armed level and keyboard focus stay as they are.
-    if (command=="magnet") return toggleMagnet();
+    if (command=="magnet") return setMagnet(!box_.magnet,box_.magnetStrong);
+    if (command=="magnetWeak" || command=="magnetStrong") return setMagnet(true,command=="magnetStrong");
     if (toolCommand(command)) {
         item_.forceActiveFocus(Qt::MouseFocusReason);
         refresh();

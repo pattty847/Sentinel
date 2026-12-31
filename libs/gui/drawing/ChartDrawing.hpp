@@ -122,7 +122,8 @@ struct DrawingMailbox {
     };
     std::optional<Ruler> ruler;
     // The pointer magnet of this chart. It changes only points placed or dragged while on.
-    bool magnet = false;
+    // Its strength outlives a switch off.
+    bool magnet = false, magnetStrong = false;
     // The candle price a press or release takes now (a ring), and the one a held stroke began on.
     std::optional<QPointF> snap, strokeStart;
     // Set at sync while the frame draws candles as spines beside footprint cells, off their midpoint.

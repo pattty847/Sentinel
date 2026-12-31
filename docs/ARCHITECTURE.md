@@ -346,13 +346,15 @@ and divider. The picker reports price risk and reward divided by risk, without
 assuming an account balance or a trade size.
 
 The candle magnet is one mode of the chart, off at start and kept in the drawing
-mailbox for the session. It changes only points placed or dragged while it is on.
-Toggling it leaves marks, an open draft, history and an armed level alone.
+mailbox for the session with its strength, Weak at start. It changes only points placed
+or dragged while it is on. Toggling it or changing its strength leaves marks, an open
+draft, history and an armed level alone.
 `CandleMagnet.cpp` holds the rule and the gestures. `candleTarget` takes the candle
 whose own interval holds the pointer (`candle_readout::guideCandle`, the rule of the
-crosshair's vertical guide) and the nearest of its high, low, open and close within ten
-logical pixels up or down. The point is that unrounded price at the candle's real
-midpoint. Gaps, quiet intervals, closed hours, line style, hidden candles, candles that
+crosshair's vertical guide) and the nearest of its high, low, open and close within the
+strength's reach up or down: 9.5 logical pixels for Weak, 14 for Strong, inclusive.
+`candlePoint` applies it for every gesture. The point is that unrounded price at the
+candle's real midpoint. Gaps, quiet intervals, closed hours, line style, hidden candles, candles that
 share a pixel and execution charts offer none. The symbol, timeframe and source must
 match the synchronized camera. At sync `DrawingLayer` records whether the frame draws
 candles as spines beside footprint cells. Those wicks are off the midpoint, so a
@@ -373,7 +375,9 @@ thread. Nothing polls. The foreground layer rings the target, also while marks a
 hidden. During a gesture and while a level is armed, the crosshair's row, price and
 column stand on it (`crosshair::Pointer::price`). A plain hover keeps its free row. A
 target is withdrawn when the gesture is cancelled, the pointer leaves, or the symbol,
-timeframe or candle source changes.
+timeframe or candle source changes. A new strength drops it and looks again at once.
+The strength menu (`MagnetButton.qml`) takes the keyboard while open and gives it back.
+An armed level survives that, unlike any other loss of the plot's focus.
 
 Anchored VWAP and fixed profiles use the chart's flow stream. `DrawingStudyFeed`
 coalesces notifications on the GUI thread and checks for cleared buffers and changed

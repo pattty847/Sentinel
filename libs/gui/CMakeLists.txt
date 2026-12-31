@@ -490,6 +490,7 @@ qt6_add_qml_module(sentinel_gui_lib
         qml/header/HIcon.qml
         qml/header/HeaderStrip.qml
         qml/header/HeaderTokens.qml
+        qml/header/MagnetButton.qml
     RESOURCES
         # The header files import their directory ("."), whose qmldir names the token singleton.
         qml/header/qmldir
