@@ -39,8 +39,8 @@
 #include <QWheelEvent>
 #include <gtest/gtest.h>
 #include <cmath>
-#include <cstring>
 #include <memory>
+#include <optional>
 #include <vector>
 
 struct MainWindowSymbolLifecyclePeer {
@@ -143,6 +143,23 @@ protected:
     void send(QEvent::Type type, int code, Qt::KeyboardModifiers mods = {}, bool repeat = false) {
         QKeyEvent event(type, code, mods, QString(), repeat);
         QCoreApplication::sendEvent(view, &event);
+    }
+    // The shared time cursor reads the column of scene point `at`: the move has arrived.
+    bool pointsAt(QPoint at) const {
+        const auto read = camera->readout().pointedPosition();
+        const auto cam = canvas->rasterCameraNow();
+        return read && std::abs(cam.xDev(*read) / cam.dpr - canvas->mapFromScene(at).x()) <= 3;
+    }
+    // One real move each, from the price plot to the CVD title, each awaited and never repeated:
+    // the pointer then rests. Returns where, or nothing when a move did not arrive.
+    std::optional<QPoint> restOnCvdTitle(const QQuickItem* pane, const QObject* tip) {
+        const auto over = [tip] { return tip->property("pointerItem").value<QQuickItem*>() != nullptr; };
+        const auto outside = canvas->mapToScene({200, 120}).toPoint(), at = pane->mapToScene({20, 12}).toPoint();
+        QTest::mouseMove(view, outside);
+        if (!QTest::qWaitFor([&] { return pointsAt(outside) && !over(); })) return std::nullopt;
+        QTest::mouseMove(view, at);
+        if (!QTest::qWaitFor([&] { return pointsAt(at) && over(); })) return std::nullopt;
+        return at;
     }
     // The view keys do nothing, whatever owns the keyboard now.
     void expectNoViewKeys(const char* owner) {
@@ -1009,33 +1026,28 @@ TEST_F(ChartKeys, AStocksFeedIsTwoMarksWithItsDetailOnHoverAndOnlyProblemsInText
 
 // The same passive hover over the CVD title: since when, without taking the pane's gestures.
 TEST_F(ChartNavigation, TheCvdTitleTellsItsCoverageOnHoverAndLeavesThePaneItsInput) {
+    GoldenFlowSource source;
+    canvas->agentPort().bindFlowSource(source);
+    canvas->layers()->setCvdReset("day");
     canvas->layers()->setCvdStripPx(96);
     auto* pane = root->findChild<QQuickItem*>("cvdPane");
     auto* tip = root->findChild<QObject*>("chartDetailToolTip");
     ASSERT_TRUE(pane && tip && QTest::qWaitFor([&] { return pane->isVisible() && pane->height() > 60; }));
-    const auto at = pane->mapToScene({20, 12}).toPoint();
-    QTest::mouseMove(view, at);
-    EXPECT_TRUE(camera->readout().pointedPosition());
+    const auto rest = restOnCvdTitle(pane, tip);
+    ASSERT_TRUE(rest);
+    const QPoint at = *rest;
     EXPECT_FALSE(tip->property("visible").toBool()) << "no data, nothing to tell";
-    // The feed has no flow here and may publish that once more: keep the synthetic total shown.
-    int moves = 0;
-    ASSERT_TRUE(QTest::qWaitFor([&] {
-        auto& look = canvas->paneRenderSource()->cvd->presentation();
-        look.hasData = true;
-        look.dataReset = look.reset;
-        std::strcpy(look.label.data(), "CVD day since 2026-09-30 20:00 loaded");
-        QTest::mouseMove(view, at + QPoint(1 + ++moves % 2, 0));
-        return tip->property("visible").toBool();
-    }));
-    EXPECT_TRUE(tip->property("text").toString().contains("since 2026-09-30 20:00"));
-    const auto read = camera->readout().pointedPosition();
-    ASSERT_TRUE(read) << "the pane still moves the shared time cursor";
-    const auto cam = canvas->rasterCameraNow();
-    EXPECT_NEAR(cam.xDev(*read) / cam.dpr, pane->mapFromScene(at).x(), 3) << "to where the pointer is";
+    EXPECT_EQ(tip->property("text").toString(), "");
+    source.deliver(origin + 100 * minute, 10, 900, 1);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return tip->property("visible").toBool(); }));
+    EXPECT_TRUE(tip->property("text").toString().startsWith("CVD day since "));
+    EXPECT_TRUE(tip->property("text").toString().contains("Partial"));
+    EXPECT_TRUE(pointsAt(at)) << "the pane still moves the shared time cursor, to where the pointer is";
     QTest::mouseMove(view, at + QPoint(0, 40)); // the same pane, off its title
     EXPECT_TRUE(QTest::qWaitFor([&] { return !tip->property("visible").toBool(); }));
-    EXPECT_TRUE(camera->readout().pointedPosition());
+    EXPECT_TRUE(pointsAt(at)) << "the same column";
     QTest::mouseMove(view, at);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return tip->property("pointerItem").value<QQuickItem*>() != nullptr; }));
     const auto start = camera->getVisibleTimeStart();
     QTest::mousePress(view, Qt::LeftButton, {}, at);
     QTest::mouseMove(view, at + QPoint(60, 0));
@@ -1049,7 +1061,7 @@ TEST_F(ChartNavigation, TheCvdTitleTellsItsCoverageOnHoverAndLeavesThePaneItsInp
 }
 
 // History that loads, a new reset rule and another symbol all reach an open detail. The flow goes
-// through the chart's real feed, and the pointer never moves after the first step.
+// through the chart's real feed, and the pointer never moves once it rests on the title.
 TEST_F(ChartNavigation, TheCvdDetailFollowsPublishedCoverageUnderAStillPointer) {
     GoldenFlowSource source;
     canvas->agentPort().bindFlowSource(source);
@@ -1060,8 +1072,8 @@ TEST_F(ChartNavigation, TheCvdDetailFollowsPublishedCoverageUnderAStillPointer) 
     ASSERT_TRUE(pane && tip && QTest::qWaitFor([&] { return pane->isVisible() && pane->height() > 60; }));
     const auto text = [&] { return tip->property("text").toString(); };
     const auto shown = [&] { return tip->property("visible").toBool(); };
-    QTest::mouseMove(view, pane->mapToScene({20, 12}).toPoint());
-    ASSERT_TRUE(tip->property("pointerItem").value<QQuickItem*>());
+    const auto rest = restOnCvdTitle(pane, tip);
+    ASSERT_TRUE(rest);
     EXPECT_EQ(text(), "") << "nothing is loaded";
 
     source.deliver(origin + 100 * minute, 10, 900, 1);
@@ -1084,7 +1096,7 @@ TEST_F(ChartNavigation, TheCvdDetailFollowsPublishedCoverageUnderAStillPointer) 
     canvas->setActiveSymbol("ETH-USD");
     EXPECT_EQ(text(), "") << "the old symbol's start never stays";
     EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
-    EXPECT_TRUE(camera->readout().pointedPosition()) << "the pane kept its hover throughout";
+    EXPECT_TRUE(pointsAt(*rest)) << "the pane kept its hover throughout";
 }
 
 TEST_F(ChartKeys, ScaleShowsOnlyEnabledDepthAndLeavesThePlotInteractive) {
