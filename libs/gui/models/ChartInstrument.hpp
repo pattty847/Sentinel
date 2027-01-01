@@ -28,6 +28,14 @@ inline bool calendarBars(QStringView key) { return key.startsWith(u"EQ:"); }
 // The stock charts with intervals short enough to show premarket, after-hours and overnight time.
 inline bool intradayStock(QStringView key, int64_t ms) { return calendarBars(key) && ms > 0 && ms < 86400000; }
 inline bool executionAxis(QStringView key) { return key.startsWith(u"TICK:"); }
+// What the positions of a chart's horizontal axis count. Two axes can share a numeric step
+// (a 1 BTC slot and a one-second candle are both 1000), so a step alone never identifies one.
+enum class PositionAxis : uint8_t { Time, Executions, TradeIds, VolumeSlots };
+inline PositionAxis positionAxis(QStringView key) {
+    if (liveVolume(key)) return PositionAxis::VolumeSlots;
+    if (liveTicks(key)) return PositionAxis::TradeIds;
+    return executionAxis(key) ? PositionAxis::Executions : PositionAxis::Time;
+}
 inline bool candlesOnly(QStringView key) { return calendarBars(key) || executionAxis(key); }
 inline bool candlesOnly(std::string_view key) { return key.starts_with("EQ:") || key.starts_with("TICK:"); }
 // The provider's name without the chart prefix.

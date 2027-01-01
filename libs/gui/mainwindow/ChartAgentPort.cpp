@@ -75,8 +75,10 @@ AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) con
     // What the last frame drew (the raster camera; the bounds above are the stored view).
     const auto frame = published_->current();
     // A previous projection can still be published while the new chart is
-    // waiting for sync. Never report its trade-ID positions as clock time.
-    const bool compatible = frame.activeTimeframeMs == tf || (!live && !frame.activeTimeframeMs);
+    // waiting for sync. Never report positions of one axis as those of another,
+    // also when both have the same step (1 BTC slots and one-second candles).
+    const bool compatible = frame.axis == instrument::positionAxis(view_->session().symbol) &&
+                            (frame.activeTimeframeMs == tf || (!live && !frame.activeTimeframeMs));
     if (const auto& cam = frame.raster; cam.valid && compatible &&
         (!live || (frame.viewportTimeStart == start && frame.viewportTimeEnd == end &&
                    frame.viewportMinPrice == low && frame.viewportMaxPrice == high))) {

@@ -8,6 +8,7 @@ void FrameProducer::publishFrameContext(const FrameContext& frame, PublishedFram
     published.surfaceBounds = frame.surfaceBounds;
     published.surfaceDpr = frame.surfaceDpr;
     published.activeTimeframeMs = frame.time.activeTimeframeMs;
+    published.axis = frame.time.axis;
     published.viewportValid = frame.viewport.valid;
     std::tie(published.viewportTimeStart, published.viewportTimeEnd) =
         realWindow(frame.raster.weekdays, frame.viewport.timeStart, frame.viewport.timeEnd);

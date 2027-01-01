@@ -7,6 +7,7 @@
 #include "ChartRaster.hpp"
 #include "chart/core/PaneCamera.hpp"
 #include "TimeAxisMapping.hpp"
+#include "../models/ChartInstrument.hpp"
 
 /// Per-frame viewport snapshot captured from GridViewState.
 struct FrameViewportSnapshot {
@@ -35,6 +36,7 @@ struct FrameContext {
     };
     struct {
         int64_t activeTimeframeMs = 0;
+        instrument::PositionAxis axis = instrument::PositionAxis::Time; // what the positions count
     } time;
     QRectF itemBounds; // unsnapped item extent for axis text
     double rightGutterPx = 0.0; // logical px reserved right of the item before the axis (indicator panes)

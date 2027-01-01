@@ -153,8 +153,10 @@ Read `meta.symbol` and the `axis` in the viewport and candle replies before inte
   positions and the separators together: compare `generation` and `revision` across pages and
   with the viewport, and read again when they differ. An unpriced slot returns no bar. Groups
   outside the delivered window (`cropped`) are omitted and are not gaps. The interval is
-  chosen in the chart. `timeframe`, `layers`, `heatmap/settings` and `lockMid` return
-  `422 candles_only`, and the key cannot be subscribed.
+  chosen in the chart. `layers`, `heatmap/settings` and `lockMid:true` return `422 candles_only`.
+  So does `timeframe` with the advertised 1000. Any other valid timeframe returns
+  `422 timeframe_unavailable`. The key cannot be subscribed. After a change to or from this chart
+  `drawn` is null until the new chart has been drawn.
 - An offline BTC replay has `meta.symbol` equal to `TICK:BTC-USD`, `axis` equal to `executions`
   and `unitsPerExecution` equal to 1000. Its positions count verified execution ranks.
   Calendar and ordinary pair charts keep their time coordinates.

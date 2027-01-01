@@ -1581,6 +1581,72 @@ TEST_F(ChartTest, ADetachedFiveMinuteWindowReturnsWithBothEndsAfterTicksAndOneBt
     EXPECT_EQ(source->releases.count(btc), 1);
 }
 
+// A 1 BTC slot and a one-second candle both step by 1000. Until the next frame is synchronized
+// the published raster still belongs to the chart just left, in either direction.
+TEST_F(ChartTest, TheLastFrameOfOneBtcIsNeverReportedAsOneSecondClockTimeOrTheReverse) {
+    const auto drawn = [&] { return api().chartAgentPort().snapshot().drawn; };
+    const auto fills = session(midnight, 12);
+    source->put(fills);
+    source->confirmed();
+    ASSERT_TRUE(header->submitTimeframe("5m").isEmpty());
+    ASSERT_TRUE(header->submitTimeframe("1s").isEmpty());
+    view().livePlacement().setLiveBookTop(61'000, 61'001);
+    view().livePlacement().onTrade("BTC-USD", 61'002, utc);
+    settle();
+    ASSERT_EQ(step(), unit) << "the two charts must share their step";
+    ASSERT_NO_FATAL_FAILURE(clickFollow()); // detached: the same window comes back
+    settle();
+    const auto chosen = view().snapshot();
+    ASSERT_TRUE(chosen.timeWindowValid);
+    ASSERT_FALSE(chosen.followLive);
+    ASSERT_TRUE(drawn());
+    const double clockStart = camera().drawnStartMs;
+
+    // 1s -> 1 BTC, priced but not drawn: the clock raster is still the published one.
+    ASSERT_NO_FATAL_FAILURE(choose());
+    EXPECT_FALSE(drawn());
+    ASSERT_NO_FATAL_FAILURE(join(fills.back().id));
+    ASSERT_TRUE(api().chartAgentPort().snapshot().startMs);
+    ASSERT_TRUE(camera().valid);
+    ASSERT_EQ(camera().drawnStartMs, clockStart) << "a frame was drawn: this no longer tests the gap";
+    EXPECT_FALSE(drawn());
+    ASSERT_TRUE(quiet());
+    settle();
+    ASSERT_NO_FATAL_FAILURE(expectShown(fills.back().id, {}));
+    const auto positions = drawn();
+    ASSERT_TRUE(positions);
+    EXPECT_LT(positions->startMs, double(*map()->pricedEnd() * unit));
+    EXPECT_GT(positions->endMs, double(map()->firstSlot() * unit));
+
+    // 1 BTC -> 1s: the slot raster is valid and has the right step, but it is no clock.
+    const double slotStart = camera().drawnStartMs;
+    ASSERT_TRUE(header->submitTimeframe("1s").isEmpty());
+    ASSERT_EQ(Peer::series(*window), btc);
+    ASSERT_EQ(step(), unit);
+    ASSERT_TRUE(camera().valid);
+    ASSERT_EQ(camera().drawnStartMs, slotStart) << "a frame was drawn: this no longer tests the gap";
+    ASSERT_EQ(chart->currentFrameContext().activeTimeframeMs, step());
+    const auto waiting = api().chartAgentPort().snapshot();
+    EXPECT_EQ(waiting.startMs, std::optional<qint64>(chosen.start)); // the stored view is the clock's at once
+    EXPECT_EQ(waiting.endMs, std::optional<qint64>(chosen.end));
+    EXPECT_FALSE(waiting.drawn) << "slot positions reported as time, from " << waiting.drawn->startMs;
+    settle();
+    const auto clock = drawn();
+    ASSERT_TRUE(clock);
+    EXPECT_LT(clock->startMs, double(chosen.end));
+    EXPECT_GT(clock->endMs, double(chosen.start));
+
+    // Within one chart the last frame is still reported while a moved view waits for its own.
+    view().viewPtr()->setViewport(chosen.start - 20 * unit, chosen.end - 20 * unit, chosen.low, chosen.high);
+    const auto lagging = drawn();
+    ASSERT_TRUE(lagging);
+    EXPECT_EQ(lagging->startMs, clock->startMs);
+    EXPECT_EQ(lagging->endMs, clock->endMs);
+    settle();
+    ASSERT_TRUE(drawn());
+    EXPECT_LT(drawn()->startMs, clock->startMs);
+}
+
 // Review F2. L is turned off while the chart is still empty. The first priced
 // groups must still be shown: the entry placeholder is nowhere near their slots.
 TEST_F(ChartTest, FollowTurnedOffBeforeTheFirstPriceStillShowsTheFirstCandles) {

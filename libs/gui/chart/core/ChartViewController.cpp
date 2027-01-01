@@ -12,6 +12,7 @@ FrameInputs ChartViewController::frameInputs(const QRectF& bounds, double dpr, i
     FrameInputs inputs;
     inputs.context = FrameContextBuilder::build(bounds, dpr, activeTimeframeMs, clock, view_.get(),
                                                 overlays);
+    inputs.context.time.axis = instrument::positionAxis(session_.symbol);
     inputs.camera.raster = camera_.rasterInputs(inputs.context.viewport, 0, {bounds.width(), bounds.height(), dpr});
     inputs.camera.glide = glide_;
     inputs.timeframeMs = session_.timeframeMs;
