@@ -45,11 +45,14 @@ AxisTextService::AxisTextService(const ChartTextAtlas& atlas, QObject* parent, s
 {
 }
 
+PriceAxisModel *AxisTextService::priceColumn() const { return m_priceColumn; }
+
 QColor AxisTextService::textColor() { return theme::text2(); }
 
 void AxisTextService::setPriceAxisSource(QObject *source) {
     if (source == m_priceAxisSource) return;
     auto *price = qobject_cast<PriceAxisModel *>(source);
+    m_priceColumn = price;
     m_minimumPriceWidth = price ? price->minimumColumnWidth() : 0;
     syncAxisTicks(m_priceAxisSource, m_priceAxisConnections, m_priceAxisTicks,
                   m_priceAxisSource, source);
@@ -61,6 +64,7 @@ void AxisTextService::setPriceAxisSource(QObject *source) {
         }));
         m_priceAxisConnections.push_back(connect(price, &PriceAxisModel::columnCharsChanged,
                                                   this, &AxisTextService::refreshAxisLayout));
+        refreshAxisLayout(); // axisSourcesChanged may have given it a last price already
     }
 }
 
@@ -196,7 +200,7 @@ void AxisTextService::updateAxisLayout() {
             : 1.0f;
 
     std::vector<QString> priceLabels;
-    if (const auto *price = qobject_cast<PriceAxisModel *>(m_priceAxisSource)) {
+    if (const auto *price = priceColumn()) {
         // The font is monospaced: equal digits give one width per length, whatever the price.
         if (price->columnChars() > 0)
             priceLabels.emplace_back(std::max(price->columnChars(), AxisLayout::kPriceAxisMinChars), u'0');

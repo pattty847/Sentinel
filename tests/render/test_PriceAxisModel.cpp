@@ -360,6 +360,32 @@ TEST(PriceAxisModel, ColumnIsSnugAndSteadyBeforeAPairsTickArrives) {
         EXPECT_EQ(replay.chars(100'980.1 + shift, 101'492.4 + shift), 10) << "101,234.56";
 }
 
+// Without a tick the last price itself counts, wherever it lies in the view.
+TEST(PriceAxisModel, ColumnFollowsTheLastPricesLengthUntilATickDecides) {
+    PriceUnits::instance().clearForTest();
+    ColumnAxis penny(0, "EQ:PENNY");
+    int changes = 0;
+    QObject::connect(&penny.axis, &PriceAxisModel::columnCharsChanged, [&] { ++changes; });
+    EXPECT_EQ(penny.chars(-2, 23), 6) << "23.000";
+    penny.axis.setLastPrice(.0715);
+    EXPECT_EQ(penny.axis.columnChars(), 8) << "0.071500";
+    EXPECT_EQ(changes, 1);
+    for (const double price : {.0716, .0999, .1001, .0998, .1002}) penny.axis.setLastPrice(price);
+    EXPECT_EQ(penny.axis.columnChars(), 8);
+    EXPECT_EQ(changes, 1) << "trades across a digit keep the width";
+    EXPECT_EQ(penny.chars(-2.3, 22.7), 8) << "a pan";
+    penny.axis.setLastPrice(.00645);
+    EXPECT_EQ(penny.axis.columnChars(), 9) << "0.0064500";
+    penny.axis.setLastPrice(12.34);
+    EXPECT_EQ(penny.axis.columnChars(), 6) << "12.340";
+    penny.axis.setProperty("tickSize", .01);
+    EXPECT_EQ(penny.axis.columnChars(), 5) << "22.70";
+    changes = 0;
+    penny.axis.setLastPrice(.00645);
+    EXPECT_EQ(penny.axis.columnChars(), 5) << "a supplied tick writes it as 0.01";
+    EXPECT_EQ(changes, 0);
+}
+
 // Trades that swing the view across a digit, a sign or a decimal place must not slide the
 // candles back and forth. A view that is clearly shorter gives the room back.
 TEST(PriceAxisModel, ColumnHoldsItsWidthAcrossABoundaryAndThenContracts) {

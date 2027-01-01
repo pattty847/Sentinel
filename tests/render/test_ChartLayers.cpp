@@ -7328,6 +7328,10 @@ struct PriceBadges : CrosshairInput {
         view.symbolSwitched();
     }
     void draw(const chart::ChartFrame& frame) {
+        if (view.linePrice() != frame.linePrice) { // as a trade or a candle brings it
+            view.session().tradePrice = frame.linePrice;
+            emit view.livePlacement().lineMayMove();
+        }
         auto& last = layers.lastPriceLabel;
         last.sync(frame);
         if (!lastRoot) lastRoot.reset(last.createContainer()); // the registry's retry after sync
@@ -7472,6 +7476,43 @@ TEST(PriceBadges, BadgesFitASnugColumnBeforeAndAfterTheTick) {
         const int warm = axes.priceAxisWidthPx();
         EXPECT_LT(warm, cold - 10) << "as soon as the tick arrives";
         EXPECT_EQ(draw(c.tick), warm);
+    }
+}
+
+// Zoomed out over a tall or signed history, the last price can lie far below the top of the view
+// and be its longest text. The column follows the price itself and takes no room for it otherwise.
+TEST(PriceBadges, ALowLastPriceFitsTheColumnOfATallSignedView) {
+    CrosshairApp app;
+    PriceUnits::instance().clearForTest();
+    struct Case { double lo, hi, last; const char* text; };
+    for (const char* symbol : {"FARTCOIN-USD", "EQ:PENNY"}) for (const int px : {13, 15}) {
+        SCOPED_TRACE(testing::Message() << symbol << " at " << px << " px");
+        PriceBadges b;
+        b.show(symbol);
+        b.axis.setProperty("symbol", symbol);
+        b.axis.setViewportSize(400, 300);
+        b.axis.setGridViewState(b.view.viewPtr());
+        b.view.viewPtr()->setAutoPriceScale(false);
+        auto& axes = *b.layers.text.axes;
+        axes.setAxisLabelPxOverride(px);
+        std::vector<int> columns;
+        for (const auto& c : {Case{.0265, .1157, .0715, "0.071500"}, Case{-1.1, 2.3, .0715, "0.071500"},
+                              Case{-1.1, 2.3, .00645, "0.0064500"}, Case{-2, 23, .0715, "0.071500"},
+                              Case{.01, 2.45, .0715, "0.071500"}}) {
+            SCOPED_TRACE(testing::Message() << c.lo << " to " << c.hi << " at " << c.last);
+            b.view.viewPtr()->setViewport(1'766'016'000'000, 1'766'102'400'000, c.lo, c.hi);
+            const double span = c.hi - c.lo;
+            auto frame = badgeFrame(c.lo + .55 * span, span);
+            frame.linePrice = c.last;
+            b.draw(frame);
+            EXPECT_EQ(b.last(), c.text);
+            EXPECT_GE(b.layers.lastPriceLabel.reserved().left(), 400);
+            columns.push_back(axes.priceAxisWidthPx());
+        }
+        EXPECT_EQ(columns[1], columns[0]) << "zooming out takes no more room";
+        EXPECT_GT(columns[2], columns[1]) << "one more digit to show";
+        EXPECT_EQ(columns[3], columns[0]) << "and back";
+        EXPECT_EQ(columns[4], columns[0]);
     }
 }
 

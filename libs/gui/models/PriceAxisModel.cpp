@@ -88,6 +88,17 @@ void PriceAxisModel::setTickSize(double size) {
     recalculateTicks();
 }
 
+// Only its length matters, and only without a tick. Most trades therefore change nothing here.
+void PriceAxisModel::setLastPrice(double price) {
+    if (!std::isfinite(price) || price < 0.0) price = 0.0;
+    if (price == m_lastPrice) return;
+    m_lastPrice = price;
+    if (m_tickSize > 0 || !m_effectiveViewportValid) return;
+    const int before = m_columnChars;
+    updateColumnChars();
+    if (m_columnChars != before) emit columnCharsChanged();
+}
+
 bool PriceAxisModel::updateEffectiveViewport() {
     m_effectiveViewportValid = false;
     if (!isViewportValid()) {
@@ -122,6 +133,14 @@ void PriceAxisModel::recalculateTicks() {
     if (m_columnChars != before) emit columnCharsChanged();
 }
 
+// The last price's text without a tick (LastPriceLabel): significant digits, so a lower price can
+// be the longer one.
+int PriceAxisModel::lastPriceLength(double price) const {
+    const auto unit = PriceUnits::instance().unitFor(m_symbol);
+    const double step = chart::candle_readout::priceStep(0.01, price, unit);
+    return int(groupedPrice(unit.toDisplay(price), sentinel::displayDecimals(unit.toDisplay(step))).size());
+}
+
 // The longest text at either end of the view, as the badges write it. Whether the pointer or the
 // last price is shown does not matter, so neither moves the plot.
 int PriceAxisModel::priceLength(double lo, double hi, double resolution) const {
@@ -132,23 +151,28 @@ int PriceAxisModel::priceLength(double lo, double hi, double resolution) const {
     // Without a tick the pointer reads to the decimal place one pixel resolves (CrosshairLayer).
     const double step = m_tickSize > 0 ? m_tickSize : std::pow(10.0, std::floor(std::log10(resolution)));
     if (std::abs(lo) < step * 1e-6) lo = 0; // no sign for a rounding error
-    int longest = std::max(length(lo, step), length(hi, step));
+    const int longest = std::max(length(lo, step), length(hi, step));
     if (m_tickSize > 0 || hi <= 0) return longest;
-    // And the last price to its own precision (LastPriceLabel): significant digits, so a lower
-    // price can be the longer one.
-    for (const double price : {std::clamp(hi / 10, lo, hi), hi})
-        longest = std::max(longest, length(price, chart::candle_readout::priceStep(0.01, price, unit)));
-    return longest;
+    // Room for an ordinary last price before it is known.
+    return std::max({longest, lastPriceLength(std::clamp(hi / 10, lo, hi)), lastPriceLength(hi)});
 }
 
 // Grow at once, and shrink only when a view with some room around it is shorter too. Trades that
 // swing the view across a digit, a sign or a decimal place then leave the plot's width alone.
-// The labels in view always fit, whatever the badges need.
-void PriceAxisModel::updateColumnChars(double lo, double hi, double resolution) {
+// The labels in view always fit, and so does the actual last price, which can lie far below the
+// top of a tall view.
+void PriceAxisModel::updateColumnChars() {
+    const double lo = m_effectiveMinPrice, hi = m_effectiveMaxPrice;
+    const double resolution = m_raster.valid ? m_raster.tick : (hi - lo) / std::max(1.0, m_effectiveSpanPx);
     const double room = 0.1 * std::max({std::abs(lo), std::abs(hi), hi - lo});
     int needed = priceLength(lo, hi, resolution);
     for (const auto& tick : m_ticks) needed = std::max(needed, int(tick.label.size()));
-    const int roomy = std::max(needed, priceLength(lo - room, hi + room, resolution / 1.5));
+    int roomy = priceLength(lo - room, hi + room, resolution / 1.5);
+    if (m_tickSize <= 0 && m_lastPrice > 0) {
+        needed = std::max(needed, lastPriceLength(m_lastPrice));
+        roomy = std::max({roomy, lastPriceLength(0.9 * m_lastPrice), lastPriceLength(1.1 * m_lastPrice)});
+    }
+    roomy = std::max(roomy, needed);
     m_columnChars = std::clamp(m_columnChars, needed, roomy);
 }
 
@@ -219,7 +243,7 @@ void PriceAxisModel::calculateTicks() {
             break;
         }
     }
-    updateColumnChars(priceMin, priceMax, m_raster.valid ? m_raster.tick : priceRange / viewportPx);
+    updateColumnChars();
 }
 
 QString PriceAxisModel::formatLabel(double value) const {

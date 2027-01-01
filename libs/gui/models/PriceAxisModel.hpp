@@ -24,6 +24,8 @@ public:
     // Characters of the longest price the column shows: a label, the pointer's price or the last
     // price. 0 until the axis has a view.
     int columnChars() const { return m_columnChars; }
+    // The price the last-price badge shows; 0: none.
+    void setLastPrice(double price);
     
     // AxisModel interface
     void recalculateTicks() override;
@@ -53,9 +55,11 @@ private:
     int getDecimalPlaces(double step) const;
     void applyUnit();
     int priceLength(double lo, double hi, double resolution) const;
-    void updateColumnChars(double lo, double hi, double resolution);
+    int lastPriceLength(double price) const;
+    void updateColumnChars();
 
     double m_tickSize = 0.0; // 0: none supplied, the visible range decides
+    double m_lastPrice = 0.0;
     int m_minimumColumnWidth = 0;
     int m_columnChars = 0;
     QString m_symbol;

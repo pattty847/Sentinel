@@ -12,6 +12,7 @@
 #include "ChartTextAtlas.hpp"
 #include "ChartTextRenderer.hpp"
 #include "models/AxisModel.hpp"
+class PriceAxisModel;
 class QQuickWindow;
 class QScreen;
 
@@ -63,6 +64,8 @@ public:
 
     AxisModel* priceAxisModel() const { return m_priceAxisSource; }
     AxisModel* timeAxisModel() const { return m_timeAxisSource; }
+    // The price source when it is the chart's own axis; null once QML has destroyed it.
+    PriceAxisModel* priceColumn() const;
 
 signals:
     void axisSourcesChanged();
@@ -83,6 +86,7 @@ private:
     const ChartTextAtlas& m_atlas;
 
     AxisModel* m_priceAxisSource = nullptr;
+    QPointer<PriceAxisModel> m_priceColumn;
     AxisModel* m_timeAxisSource = nullptr;
     std::vector<QMetaObject::Connection> m_priceAxisConnections;
     std::vector<QMetaObject::Connection> m_timeAxisConnections;
