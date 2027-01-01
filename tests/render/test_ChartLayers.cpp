@@ -7422,14 +7422,16 @@ TEST(PriceBadges, ALiveExecutionCloseReadsToTheCentAtEveryZoomAndHidesWithoutAPr
     }
 }
 
-// A pair's candles can be drawn before the heatmap supplies its tick. Both badges then print a
-// pixel's price in full, and the column must keep them off the plot.
-TEST(PriceBadges, APairsBadgesStayInTheColumnBeforeItsTickAndNarrowItAfter) {
+// A pair's candles can be drawn before the heatmap supplies its tick, and an offline replay never
+// gets one. The last price then prints a pixel's price in full, and the column must keep both
+// badges off the plot.
+TEST(PriceBadges, BadgesStayInTheColumnWithoutATickAndNarrowItOnceOneArrives) {
     CrosshairApp app;
     PriceUnits::instance().clearForTest();
     struct Case { const char* symbol; double price, span, tick; };
-    for (const int px : {13, 15}) for (const auto& c : {Case{"FARTCOIN-USD", .0715, .0387, .0002},
-                                                         Case{"BTC-USD", 101'234.56, 512.3, 10}}) {
+    for (const int px : {13, 15}) for (const auto& c : {Case{"FARTCOIN-USD", .0715, .0892, .0002},
+                                                         Case{"BTC-USD", 101'234.56, 512.3, 10},
+                                                         Case{"TICK:BTC-USD", 101'234.56, 512.3, 0}}) {
         SCOPED_TRACE(testing::Message() << c.symbol << " at " << px << " px");
         PriceBadges b;
         b.show(c.symbol);
@@ -7445,6 +7447,7 @@ TEST(PriceBadges, APairsBadgesStayInTheColumnBeforeItsTickAndNarrowItAfter) {
             axes.refreshAxisLayout();
             auto frame = badgeFrame(c.price + shift, c.span, tick);
             frame.linePrice = c.price;
+            b.layers.crosshair.executions().active = instrument::executionAxis(QString(c.symbol));
             b.draw(frame);
             EXPECT_TRUE(b.layers.crosshair.priceBadge().shown());
             const QRectF pointer = b.layers.crosshair.priceBadge().pill(), last = b.layers.lastPriceLabel.reserved();
@@ -7459,6 +7462,7 @@ TEST(PriceBadges, APairsBadgesStayInTheColumnBeforeItsTickAndNarrowItAfter) {
         for (const double shift : {.04, -.07, .11}) EXPECT_EQ(draw(0, shift * c.span), cold) << "a pan";
         b.hover(QEvent::HoverMove, {220, 260});
         EXPECT_EQ(draw(0), cold) << "another pointer row";
+        if (!c.tick) continue;
         b.axis.setProperty("tickSize", c.tick);
         const int warm = axes.priceAxisWidthPx();
         EXPECT_LT(warm, cold - 40) << "as soon as the tick arrives";

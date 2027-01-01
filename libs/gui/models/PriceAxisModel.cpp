@@ -71,7 +71,7 @@ void PriceAxisModel::setSymbol(const QString& symbol) {
 // The unit tag reserves a column of its own. Ask for it before the labels shorten and release it
 // after they lengthen, so a switch takes one step and never passes through a narrower column.
 void PriceAxisModel::applyUnit() {
-    m_awaitedDecimals = 0;
+    m_pixelDecimals = 0;
     const bool tagged = !unitLabel().isEmpty();
     if (tagged) emit unitChanged();
     recalculateTicks();
@@ -86,7 +86,7 @@ void PriceAxisModel::setTickSize(double size) {
     if (!std::isfinite(size) || size < 0.0) size = 0.0;
     if (size == m_tickSize) return;
     m_tickSize = size;
-    m_awaitedDecimals = 0;
+    m_pixelDecimals = 0;
     emit tickSizeChanged();
     recalculateTicks();
 }
@@ -125,16 +125,22 @@ void PriceAxisModel::recalculateTicks() {
     if (m_columnChars != before) emit columnCharsChanged();
 }
 
-// A chart that gets its tick from the heatmap. Until that arrives both badges print the price of
-// one pixel in full (CrosshairLayer, LastPriceLabel), usually an endless fraction.
-bool PriceAxisModel::awaitsTick() const {
-    return m_tickSize <= 0 && !instrument::candlesOnly(m_symbol);
+// Without a tick or a precision of its own the last price prints one pixel's price in full
+// (LastPriceLabel), usually an endless fraction: a pair until the heatmap supplies its tick, and
+// an offline replay always. The pointer prints the same or fewer decimals (CrosshairLayer).
+bool PriceAxisModel::printsPixelPrice() const {
+    return m_tickSize <= 0 && !hasOwnPrecision();
+}
+
+// A stock's and a live execution chart's last price, as ChartLayers::bindAxisLabels sets it.
+bool PriceAxisModel::hasOwnPrecision() const {
+    return instrument::calendarBars(m_symbol) || instrument::liveSeries(m_symbol);
 }
 
 int PriceAxisModel::badgeDecimals(double resolution) const {
-    // A stock or an execution chart has no tick: its pointer reads to the decimal place one pixel resolves.
+    // A stock or a live execution chart: its pointer reads to the decimal place one pixel resolves.
     const double step = m_tickSize > 0 ? m_tickSize
-                      : awaitsTick() ? resolution : std::pow(10.0, std::floor(std::log10(resolution)));
+                      : printsPixelPrice() ? resolution : std::pow(10.0, std::floor(std::log10(resolution)));
     return sentinel::displayDecimals(PriceUnits::instance().unitFor(m_symbol).toDisplay(step));
 }
 
@@ -147,8 +153,7 @@ int PriceAxisModel::priceLength(double lo, double hi, int decimals) const {
     };
     if (std::abs(unit.toDisplay(lo)) < std::pow(10.0, -decimals) * 1e-6) lo = 0; // no sign for a rounding error
     int longest = std::max(length(lo, decimals), length(hi, decimals));
-    const bool ownPrecision = instrument::calendarBars(m_symbol) || instrument::liveSeries(m_symbol);
-    if (m_tickSize > 0 || !ownPrecision || hi <= 0) return longest;
+    if (m_tickSize > 0 || !hasOwnPrecision() || hi <= 0) return longest;
     // LastPriceLabel's precision there: significant digits, so a lower price can be the longer one.
     for (const double price : {std::clamp(hi / 10, lo, hi), hi}) {
         const double own = chart::candle_readout::priceStep(0.01, price, unit);
@@ -164,8 +169,8 @@ void PriceAxisModel::updateColumnChars(double lo, double hi, double resolution) 
     const double room = 0.1 * std::max({std::abs(lo), std::abs(hi), hi - lo});
     int decimals = badgeDecimals(resolution), roomyDecimals = decimals;
     // Some spans divide evenly into the pixels and most do not. Keep the most decimals seen until
-    // the tick arrives, or each refit before it could take another width.
-    if (awaitsTick()) decimals = roomyDecimals = m_awaitedDecimals = std::max(m_awaitedDecimals, decimals);
+    // a tick arrives, or each refit without one could take another width.
+    if (printsPixelPrice()) decimals = roomyDecimals = m_pixelDecimals = std::max(m_pixelDecimals, decimals);
     else roomyDecimals = badgeDecimals(resolution / 1.5);
     int needed = priceLength(lo, hi, decimals);
     for (const auto& tick : m_ticks) needed = std::max(needed, int(tick.label.size()));

@@ -302,7 +302,9 @@ TEST(PriceAxisModel, ColumnHoldsTheLongestPriceInView) {
     EXPECT_EQ(ColumnAxis(0, "EQ:BRK-A").chars(4985, 5884), 8) << "5,432.10";
     EXPECT_EQ(ColumnAxis(0, "EQ:LOW").chars(.113, .134), 7) << "0.12345";
     EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(345, 345.1), 8) << "345.0667";
-    EXPECT_EQ(ColumnAxis(0, "TICK:VOLUME:BTC-USD").chars(100'000, 100'400), 10) << "100,123.45";
+    for (const char* live : {"TICK:VOLUME:BTC-USD", "TICK:LIVE:BTC-USD"})
+        EXPECT_EQ(ColumnAxis(0, live).chars(100'000, 100'400), 10) << "100,123.45";
+    EXPECT_EQ(ColumnAxis(0, "TICK:BTC-USD").chars(100'000, 100'400), 20) << "100,123.450000000000, a replay";
 }
 
 // Far past the last price's own digits, and past the 1e-9 where a step once read as whole, the

@@ -52,7 +52,8 @@ private:
     double calculateNicePriceStep(double range, int targetTicks) const;
     int getDecimalPlaces(double step) const;
     void applyUnit();
-    bool awaitsTick() const;
+    bool printsPixelPrice() const;
+    bool hasOwnPrecision() const;
     int badgeDecimals(double resolution) const;
     int priceLength(double lo, double hi, int decimals) const;
     void updateColumnChars(double lo, double hi, double resolution);
@@ -60,7 +61,7 @@ private:
     double m_tickSize = 0.0; // 0: none supplied, the visible range decides
     int m_minimumColumnWidth = 0;
     int m_columnChars = 0;
-    int m_awaitedDecimals = 0; // the most a badge has shown since the symbol lost its tick
+    int m_pixelDecimals = 0; // the most a pixel's price has taken since the symbol, unit or tick changed
     QString m_symbol;
     double m_effectiveMinPrice = 0.0;
     double m_effectiveMaxPrice = 0.0;
