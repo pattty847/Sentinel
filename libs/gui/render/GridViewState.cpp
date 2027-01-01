@@ -296,4 +296,3 @@ void GridViewState::panDown() {
     );
     emit priceInteracted();
 }
-
