@@ -4,6 +4,9 @@
 #include "SentinelLogging.hpp"
 #include "servermodel/PriceLadder.hpp"
 #include "PriceUnits.hpp"
+#include "ChartInstrument.hpp"
+#include "chart/core/CandleReadout.hpp"
+#include "chart/core/Crosshair.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -101,7 +104,39 @@ bool PriceAxisModel::updateEffectiveViewport() {
 }
 
 void PriceAxisModel::recalculateTicks() {
+    const int before = m_columnChars;
     updateTicksAndNotify();
+    // A finer tick can lengthen the pointer's price and leave every label as it was.
+    if (m_columnChars != before) emit columnCharsChanged();
+}
+
+// The longest text at either end of the view, formatted as the badges format it. Whether the
+// pointer or the last price is shown does not matter, so neither moves the plot.
+int PriceAxisModel::priceLength(double lo, double hi, double resolution) const {
+    const auto unit = PriceUnits::instance().unitFor(m_symbol);
+    const auto length = [&unit](double price, double step) {
+        char text[chart::crosshair::kTextCap];
+        return chart::crosshair::formatPrice(price, step, unit, text);
+    };
+    // Without a tick the pointer reads to the decimal place one pixel resolves.
+    const double step = m_tickSize > 0 ? m_tickSize : std::pow(10.0, std::floor(std::log10(resolution)));
+    if (std::abs(lo) < step * 1e-6) lo = 0; // no sign for a rounding error
+    int longest = std::max(length(lo, step), length(hi, step));
+    const bool ownPrecision = instrument::calendarBars(m_symbol) || instrument::liveSeries(m_symbol);
+    if (m_tickSize > 0 || !ownPrecision || hi <= 0) return longest;
+    // LastPriceLabel's precision there: significant digits, so a lower price can be the longer one.
+    for (const double price : {std::clamp(hi / 10, lo, hi), hi})
+        longest = std::max(longest, length(price, chart::candle_readout::priceStep(0.01, price, unit)));
+    return longest;
+}
+
+// Grow at once, and shrink only when a view with some room around it is shorter too. Trades that
+// swing the view across a digit, a sign or a decimal place then leave the plot's width alone.
+void PriceAxisModel::updateColumnChars(double lo, double hi, double resolution) {
+    const double room = 0.1 * std::max({std::abs(lo), std::abs(hi), hi - lo});
+    const int needed = priceLength(lo, hi, resolution);
+    const int roomy = std::max(needed, priceLength(lo - room, hi + room, resolution / 1.5));
+    m_columnChars = std::clamp(m_columnChars, needed, roomy);
 }
 
 // Choose label density from pixel spacing with hysteresis, not one label per data tick.
@@ -119,6 +154,7 @@ void PriceAxisModel::calculateTicks() {
     }
 
     const double viewportPx = std::max(1.0, m_effectiveSpanPx);
+    updateColumnChars(priceMin, priceMax, m_raster.valid ? m_raster.tick : priceRange / viewportPx);
     constexpr double kMinLabelGapPx = 60.0;
     int maxLabelCount = static_cast<int>(std::floor(viewportPx / kMinLabelGapPx));
     maxLabelCount = std::max(2, maxLabelCount);

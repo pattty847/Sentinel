@@ -219,7 +219,7 @@ adding samples. Valid updates resume sampling; no retained values cross symbol/t
 
 ### Heatmap chart settings (S6)
 
-The main chart draws the heatmap through `HeatmapGpuLayer`/`HeatmapTileNode` (S6b), the only renderer since S8a: on-chart liquidity labels come from the S7a cell query (S7b, below), walls use the S7a CPU cell query on request (defaulting to the viewport with optional period and tick), and the chart's GridViewState clamps zoom-out at one column per 2 logical pixels. A timeframe change keeps the columns on screen: the time span scales by the timeframe ratio about the view end (1m -> 1h shows 60x more history), inside the clamps (S6d, FM-134).
+The main chart draws the heatmap through `HeatmapGpuLayer`/`HeatmapTileNode` (S6b), the only renderer since S8a: on-chart liquidity labels come from the S7a cell query (S7b, below), walls use the S7a CPU cell query on request (defaulting to the viewport with optional period and tick), and time zooms out to 8,192 intervals, less where another layer sets a tighter limit. The heatmap itself draws while a column is at least one logical pixel wide, and pauses beyond that. A timeframe change keeps the columns on screen: the time span scales by the timeframe ratio about the view end (1m -> 1h shows 60x more history), inside the clamps (S6d, FM-134).
 
 The process-only `--api-port N` override moves the Agent API off `gui.api_port` for a second GUI process on the same server; it is never persisted.
 
@@ -366,15 +366,24 @@ The upper-left strip shows open, high, low, close, the signed percentage change 
 to close, and volume. It works with either pointer mode. A known quiet interval without a
 drawn candle reads **No trades**. Beyond the newest candle, in time that has not come, the
 strip keeps only the symbol and interval. **No candle data** means coverage is unknown.
+The Bid/Ask key stays at the top right. Where the two would meet, the candle values wrap to a
+second row. On a chart too narrow for that, the key moves below them.
 In that future the order-flow, CVD and RSI panes keep their names and modes and any coverage
 warning, without a reading: **CVD day**, or **CVD day partial** when earlier trades of its
 period are not loaded. A missing bucket before the future reads **no data**. Point at the CVD
 title to see since when it counts.
 
-**Stock feed.** Two marks before a stock's symbol show its candle hours (a box, with a tick on
-each side when extended hours are included) and its feed (a ringed dot once a quote has
-arrived, a ring before that, a triangle with a problem). Point at them for the source, check
-time and last quote. Problems such as stale or missing candles also appear as short text.
+**Stock feed.** A dot before a stock's symbol shows its quote stream. **LIVE** means the last
+quote is less than about two minutes old. **OFFLINE** means the stream is disconnected or the
+feed has stopped. A plain grey dot means neither is known, as before the first quote or while
+the market is closed. Candle problems are separate: a triangle and short text name them, such
+as stale or missing candles, and appear with either state.
+
+**Price column.** The price axis is as wide as the longest price it can show: its labels, the
+last price and the price at the pointer, at the chart's tick and label size. It narrows again
+with a coarser tick or shorter prices. It holds its width while prices move back and forth
+across a digit. The P, L and M buttons keep their size and can cover the end of the time row.
+Time labels there are left out.
 
 **Price labels.** Right-click the price axis, or focus it and press Shift+F10. **Last price**
 starts on and **Countdown** starts off. Each can appear alone, even with the dotted live

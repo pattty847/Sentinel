@@ -267,3 +267,66 @@ TEST(PriceAxisModel, TickOnlyChangeKeepsExactCurrentCameraPositions) {
     EXPECT_TRUE(roundingChanged) << "exercise the tick-dependent rounding of a free camera";
     EXPECT_EQ(notifications, 0) << "subpixel rounding does not churn QML bindings";
 }
+
+namespace {
+struct ColumnAxis {
+    GridViewState view;
+    PriceAxisModel axis;
+    explicit ColumnAxis(double tick, const QString& symbol = {}) {
+        axis.setProperty("symbol", symbol);
+        axis.setViewportSize(1200.0, 900.0);
+        axis.setGridViewState(&view);
+        axis.setProperty("tickSize", tick);
+    }
+    int chars(double lo, double hi) {
+        view.setViewport(1, 2, lo, hi);
+        return axis.columnChars();
+    }
+};
+} // namespace
+
+// The column is sized for the prices it can show, at the precision its badges read them.
+TEST(PriceAxisModel, ColumnHoldsTheLongestPriceInView) {
+    auto& units = PriceUnits::instance();
+    units.clearForTest();
+    EXPECT_EQ(ColumnAxis(.0002).chars(.0265, .1157), 6) << "0.0265";
+    EXPECT_EQ(ColumnAxis(.2).chars(100'061, 100'190), 9) << "100,190.0";
+    EXPECT_EQ(ColumnAxis(.001).chars(-.145, .705), 6) << "-0.145";
+    EXPECT_EQ(ColumnAxis(100).chars(-5300, -1300), 6) << "-5,300";
+    EXPECT_EQ(ColumnAxis(1e-8, "PEPE-USD").chars(.000003, .000007), 10) << "0.00000300";
+    units.observe("PEPE-USD", .00000504);
+    EXPECT_EQ(ColumnAxis(1e-8, "PEPE-USD").chars(.000003, .000007), 4) << "3.00";
+    units.clearForTest();
+    // Without a tick: the last price's own digits, or the pointer's where a close zoom reads finer.
+    EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(30, 36), 6) << "34.064";
+    EXPECT_EQ(ColumnAxis(0, "EQ:BRK-A").chars(4985, 5884), 8) << "5,432.10";
+    EXPECT_EQ(ColumnAxis(0, "EQ:LOW").chars(.113, .134), 7) << "0.12345";
+    EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(345, 345.1), 8) << "345.0667";
+    EXPECT_EQ(ColumnAxis(0, "TICK:VOLUME:BTC-USD").chars(100'000, 100'400), 10) << "100,123.45";
+}
+
+// Trades that swing the view across a digit, a sign or a decimal place must not slide the
+// candles back and forth. A view that is clearly shorter gives the room back.
+TEST(PriceAxisModel, ColumnHoldsItsWidthAcrossABoundaryAndThenContracts) {
+    PriceUnits::instance().clearForTest();
+    ColumnAxis digits(.01);
+    EXPECT_EQ(digits.chars(95, 99.5), 5);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(digits.chars(95, 100.5), 6);
+        EXPECT_EQ(digits.chars(95, 99.5), 6);
+    }
+    EXPECT_EQ(digits.chars(50, 60), 5);
+
+    ColumnAxis sign(.001);
+    EXPECT_EQ(sign.chars(-.01, .1), 6);
+    EXPECT_EQ(sign.chars(.001, .111), 6);
+    EXPECT_EQ(sign.chars(.05, .15), 5);
+
+    ColumnAxis decimals(0, "EQ:SCHG");
+    EXPECT_EQ(decimals.chars(100, 109.1), 6);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(decimals.chars(100, 108.9), 7);
+        EXPECT_EQ(decimals.chars(100, 109.1), 7);
+    }
+    EXPECT_EQ(decimals.chars(100, 130), 6);
+}

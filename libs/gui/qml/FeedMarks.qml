@@ -1,22 +1,45 @@
 import QtQuick
 import "header"
 
-// A stock chart's feed at a glance, beside the legend's title: one mark for the hours its
-// candles cover and one for the feed, each with its own shape. `warning` is the short text
-// the chart shows and `detail` everything the feed said, for a hover. A part this file does not
-// know is shown as it came, so a new problem is never silent. Nothing here accepts input.
+// A stock chart's feed at a glance, beside the legend's title: a dot for its quote stream, named
+// LIVE or OFFLINE only when that is known, and a triangle when its candles have a problem. The
+// two are independent: loaded candles say nothing about the stream. `warning` is the short text
+// the chart shows, `detail` the same for a hover. A part this file does not know is shown as it
+// came, so a new problem is never silent. Nothing here accepts input.
 Item {
     id: root
     required property string status
     readonly property var reading: read(status)
-    readonly property bool marked: reading.feed !== ""
+    readonly property bool marked: reading.stock
     readonly property string warning: reading.warnings.join(" · ")
-    readonly property string detail: reading.detail
+    readonly property string detail: caution ? reading.warnings.join("\n") : ""
+    readonly property bool caution: marked && !reading.loading && reading.warnings.length > 0
 
-    // Parts of a healthy Yahoo status (scripts/stocks/equity_feed.py): detail only.
+    // The status names a quote's own time to the minute. LIVE ends this long after that minute
+    // began, so the quote is between one and two minutes old by then.
+    property int freshMs: 120000
+    readonly property int aheadMs: 60000 // as far ahead of this clock as the feed accepts a quote
+    property int expiries: 0
+    readonly property bool live: {
+        const _expiries = expiries // silence ends LIVE too, without a new status
+        const age = Date.now() - reading.quotedAt
+        return reading.quotedAt > 0 && age >= -aheadMs && age < freshMs
+    }
+    readonly property string stream: reading.offline ? "OFFLINE" : live ? "LIVE" : ""
+    Timer {
+        running: root.live
+        repeat: true
+        interval: {
+            const _expiries = root.expiries
+            return Math.max(1000, root.reading.quotedAt + root.freshMs - Date.now() + 50)
+        }
+        onTriggered: ++root.expiries
+    }
+
+    // Parts of a healthy Yahoo status (scripts/stocks/equity_feed.py) and of its quote stream.
     readonly property var quietParts: [
         /^(15m extended|Regular) snapshot$/, /^source /, /^checked /, /^Last /,
-        /^\d{4}-\d\d-\d\d \d\d:\d\d UTC$/, /^Waiting for first quote$/, /^60d$/,
+        /^\d{4}-\d\d-\d\d \d\d:\d\d UTC$/, /^Waiting for first quote$/, /^Quotes offline$/, /^60d$/,
         /^close and volume may differ from daily$/, /^extended volume may be missing or zero$/,
         /^available since 1970 or listing$/
     ]
@@ -32,45 +55,69 @@ Item {
         const late = /^Waiting for Yahoo’s (.+) candle\./.exec(part)
         return late ? late[1] + " candle missing" : shortParts[part] || part
     }
+    // The last quote's minute (epoch ms), from "Last 32.8 · 2027-01-01 22:05 UTC"; 0 without a
+    // valid one. The history's source and check times have the same form and never count.
+    function quoteTime(parts) {
+        const at = parts.findIndex(part => part.startsWith("Last "))
+        if (at < 0 || !(Number(parts[at].slice(5)) > 0)) return 0
+        const t = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d) UTC$/.exec(parts[at + 1] || "")
+        return t ? Date.UTC(+t[1], t[2] - 1, +t[3], +t[4], +t[5]) : 0
+    }
     // Any other feed's status (an execution notice, a loading line) is shown whole, without marks.
     function read(text) {
         const parts = text.split(" · ")
-        if (parts[0] !== "Yahoo" || parts.length < 2)
-            return { hours: "", feed: "", warnings: text ? [text] : [], detail: text }
-        const warnings = parts.slice(1).map(shortened).filter(part => part !== "")
-        const hours = parts.includes("60d") || parts.includes("15m extended snapshot") ? "Extended"
-                    : parts.some(part => /^(Regular snapshot|limited history|available since 1970 or listing)$/.test(part))
-                      ? "Regular" : ""
-        const loading = warnings.length === 1 && warnings[0] === "Loading…"
-        const quoted = parts.some(part => part.startsWith("Last "))
+        const ended = /^Equity feed (stopped|needs)/.test(text)
+        const stock = ended || (parts[0] === "Yahoo" && parts.length > 1)
+        const warnings = !stock || ended ? (text ? [text] : [])
+                       : parts.slice(1).map(shortened).filter(part => part !== "")
         return {
-            hours: hours,
-            feed: warnings.length > 0 && !loading ? "Warn" : quoted ? "Quoted" : "Waiting",
-            warnings: warnings,
-            detail: (hours ? hours + " hours candles\n" : "") + text
+            stock: stock,
+            offline: ended || (stock && parts.includes("Quotes offline")),
+            quotedAt: stock && !ended ? quoteTime(parts) : 0,
+            loading: warnings.length === 1 && warnings[0] === "Loading…",
+            warnings: warnings
         }
     }
 
     width: marked ? marks.width : 0
     height: 18
     Accessible.role: Accessible.StaticText
-    Accessible.name: detail
+    Accessible.name: (stream === "LIVE" ? "Quotes live" : stream === "OFFLINE" ? "Quotes offline"
+                      : "No recent quote") + (warning ? ". " + reading.warnings.join(". ") : "")
     Accessible.ignored: !marked
 
     Row {
         id: marks
         anchors.verticalCenter: parent.verticalCenter
-        HIcon {
-            objectName: "feedHoursMark"
-            visible: root.reading.hours !== ""
-            name: "hours" + root.reading.hours
+        spacing: 4
+        Rectangle {
+            objectName: "feedDot"
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.marked
+            width: 6
+            height: 6
+            radius: 3
+            color: root.stream === "LIVE" ? HeaderTokens.live
+                 : root.stream === "OFFLINE" ? HeaderTokens.warn : HeaderTokens.text3
+        }
+        Text {
+            objectName: "feedStream"
+            anchors.verticalCenter: parent.verticalCenter
+            visible: text !== ""
+            text: root.stream
+            textFormat: Text.PlainText
+            containmentMask: Item {}
+            renderType: Text.NativeRendering
             color: HeaderTokens.text2
+            font.family: HeaderTokens.family
+            font.pixelSize: HeaderTokens.captionPx
         }
         HIcon {
-            objectName: "feedStateMark"
-            visible: root.marked
-            name: "feed" + root.reading.feed
-            color: root.reading.feed === "Warn" ? HeaderTokens.warn : HeaderTokens.text2
+            objectName: "feedCaution"
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.caution
+            name: "feedWarn"
+            color: HeaderTokens.warn
         }
     }
 }

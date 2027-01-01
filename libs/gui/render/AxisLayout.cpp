@@ -78,13 +78,10 @@ int measurePriceAxisWidthPx(const ChartTextAtlas& atlas,
         maxWidth = std::max(maxWidth, static_cast<float>(rect.width()));
     }
 
-    const int target = clampDimension(
-        static_cast<int>(std::ceil(maxWidth)) + 12,
-        kPriceAxisMinWidthPx,
-        kPriceAxisMaxWidthPx);
-    // Never let the dead band consume the snap allowance at either edge.
-    if (currentPx < target - 2) return target;
-    return applyDimensionHysteresis(currentPx, target);
+    if (maxWidth <= 0.0f) return currentPx > 0 ? currentPx : kPriceAxisMinWidthPx;
+    // The inset holds the pointer badge's padding and the labels' pixel snap.
+    return clampDimension(static_cast<int>(std::ceil(maxWidth)) + 12,
+                          kPriceAxisMinWidthPx, kPriceAxisMaxWidthPx);
 }
 
 int measureTimeAxisHeightPx(const ChartTextAtlas& atlas,

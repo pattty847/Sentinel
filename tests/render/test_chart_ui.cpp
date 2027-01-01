@@ -3927,30 +3927,35 @@ TEST_F(LadderShellGpu, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan) {
         << "the ladder toggle keeps the vertical span";
 }
 
-// When whole dollars fit inside the corner buttons' minimum, the renderer and
-// the shell must still agree on the right edge used to place price labels.
-TEST_F(LadderShellGpu, TheCornerButtonsFitInsideTheAxisColumnAtANarrowAxis) {
+// Short prices take a narrower column than the corner's buttons. The buttons keep their size and
+// cover the end of the time row only, and the renderer and the shell agree on the plot's edge.
+TEST_F(LadderShellGpu, ANarrowPriceColumnLeavesTheCornerButtonsTheirRoom) {
     heatmap::HeatmapChartSettings settings;
     settings.showLabels = false;
     ugr->setHeatmapChartSettings(settings, true); // Manual floor: a wide span is allowed
     const int64_t viewLo = epoch + 2 * kHourMs;
     ugr->view()->setViewport(viewLo, viewLo + 10 * minute, 60'000, 140'000);
-    auto *buttons = shell->findChild<QQuickItem *>("axisCornerButtons");
-    auto *axis = shell->findChild<QQuickItem *>("priceAxisControl");
-    ASSERT_TRUE(buttons && axis);
+    const auto item = [&](const char* name) { return shell->findChild<QQuickItem *>(name); };
+    auto *buttons = item("axisCornerButtons"), *corner = item("axisCorner"), *axis = item("priceAxisControl");
+    auto *time = item("timeAxisControl"), *timeText = item("timeAxisText");
+    ASSERT_TRUE(buttons && corner && axis && time && timeText);
+    const double row = buttons->implicitWidth() + 6;
     QElapsedTimer timer;
     timer.start();
-    while (timer.elapsed() < 5000 && ugr->priceAxisWidthPx() != buttons->implicitWidth() + 6) render(1);
-    ASSERT_EQ(ugr->priceAxisWidthPx(), buttons->implicitWidth() + 6);
+    while (timer.elapsed() < 5000 && ugr->priceAxisWidthPx() >= row) render(1);
+    ASSERT_LT(ugr->priceAxisWidthPx(), row);
     render(1);
-    const QRectF row = buttons->mapRectToItem(shell.get(), QRectF(0, 0, buttons->width(), buttons->height()));
-    const QRectF column = axis->mapRectToItem(shell.get(), QRectF(0, 0, axis->width(), axis->height()));
-    EXPECT_DOUBLE_EQ(column.width(), buttons->implicitWidth() + 6);
+    const auto place = [&](QQuickItem *it) { return it->mapRectToItem(shell.get(), {0, 0, it->width(), it->height()}); };
+    const QRectF column = place(axis);
     EXPECT_EQ(column.width(), ugr->priceAxisWidthPx());
     EXPECT_DOUBLE_EQ(column.right(), shell->width());
-    EXPECT_DOUBLE_EQ(row.left(), column.left() + 3) << "inside the corner, under the axis";
-    EXPECT_DOUBLE_EQ(row.right(), column.right() - 3);
-    EXPECT_DOUBLE_EQ(ugr->x() + ugr->width(), column.left()) << "the plot gives up the extra width";
+    EXPECT_DOUBLE_EQ(ugr->x() + ugr->width(), column.left()) << "the plot takes the rest";
+    EXPECT_DOUBLE_EQ(place(corner).width(), row);
+    EXPECT_DOUBLE_EQ(place(buttons).left(), place(corner).left() + 3);
+    EXPECT_DOUBLE_EQ(place(buttons).right(), shell->width() - 3);
+    EXPECT_DOUBLE_EQ(place(time).right(), place(corner).left()) << "the time axis ends at the corner";
+    EXPECT_DOUBLE_EQ(timeText->width(), ugr->width()) << "its text keeps the plot's mapping";
+    EXPECT_DOUBLE_EQ(timeText->property("gutterWidth").toDouble(), row - column.width());
 }
 
 // The replica as production feeds it (RemoteGridDataSource, MainWindowGPU's forwarding):

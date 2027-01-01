@@ -13,6 +13,8 @@ constexpr int kAutoAxisLabelBasePx = 13;
 constexpr int kAutoAxisLabelMinPx = 12;
 constexpr int kAutoAxisLabelMaxPx = 15;
 constexpr int kPriceAxisMinWidthPx = 56;
+// The bar countdown ("12:34:56") keeps its size in a column this many digits wide.
+constexpr int kPriceAxisMinChars = 6;
 constexpr int kPriceAxisMaxWidthPx = 140;
 constexpr int kTimeAxisMinHeightPx = 24;
 constexpr int kTimeAxisMaxHeightPx = 40;
@@ -29,6 +31,7 @@ int resolveEffectiveAxisLabelPx(double logicalDpiY,
 int applyDimensionHysteresis(int currentPx,
                              int targetPx,
                              int thresholdPx = kAxisDimensionHysteresisPx);
+// The column for the widest of `labels`; without any it keeps currentPx.
 int measurePriceAxisWidthPx(const ChartTextAtlas& atlas,
                             float axisScale,
                             const std::vector<QString>& labels,

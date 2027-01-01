@@ -58,6 +58,8 @@ void AxisTextService::setPriceAxisSource(QObject *source) {
             m_minimumPriceWidth = width;
             refreshAxisLayout();
         }));
+        m_priceAxisConnections.push_back(connect(price, &PriceAxisModel::columnCharsChanged,
+                                                  this, &AxisTextService::refreshAxisLayout));
     }
 }
 
@@ -185,7 +187,11 @@ void AxisTextService::refreshAxisLayout() {
             : 1.0f;
 
     std::vector<QString> priceLabels;
-    {
+    if (const auto *price = qobject_cast<PriceAxisModel *>(m_priceAxisSource)) {
+        // The font is monospaced: equal digits give one width per length, whatever the price.
+        if (price->columnChars() > 0)
+            priceLabels.emplace_back(std::max(price->columnChars(), AxisLayout::kPriceAxisMinChars), u'0');
+    } else {
         std::lock_guard<std::mutex> lock(m_axisSnapshotMutex);
         priceLabels.reserve(m_priceAxisTicks.size());
         for (const auto &tick : m_priceAxisTicks) {

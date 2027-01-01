@@ -36,10 +36,10 @@ Rectangle {
     readonly property string followLiveAliasLabel: String.fromCharCode(followLiveAliasKey)
 
     property real currentActiveTimeframe: 100
-    // The price axis column (axis and corner): the renderer's measured label width, but
-    // never narrower than the corner's P/L/M buttons with the corner's 3 px inset each side.
-    readonly property real priceAxisColumnPx: Math.max(unifiedGridRenderer.priceAxisWidthPx,
-                                                       axisCornerButtons.implicitWidth + 6)
+    // The price axis column: the width the renderer measured for its prices.
+    readonly property real priceAxisColumnPx: unifiedGridRenderer.priceAxisWidthPx
+    // The corner's P/L/M buttons can need more. They take it from the time row alone.
+    readonly property real cornerOverlapPx: axisCorner.width - priceAxisColumnPx
 
     // Asset-specific volume ranges (BTC/ETH/DOGE differ by orders of magnitude)
     // TODO: Make dynamic
@@ -105,7 +105,8 @@ Rectangle {
             objectName: "candleReadout"
             z: 31
             plotWidth: unifiedGridRenderer.width
-            leadPx: feedMarks.marked ? feedMarks.width + 2 : 0
+            leadPx: feedMarks.marked ? feedMarks.width + 4 : 0
+            keyPx: layerReadout.visible ? layerReadout.width + layerReadout.pad : 0
             height: Math.min(implicitHeight, unifiedGridRenderer.height)
             visible: root.headerModel !== null
             color: Qt.rgba(root.color.r, root.color.g, root.color.b, 1)
@@ -123,6 +124,7 @@ Rectangle {
             status: root.candlesOnly && root.headerModel ? root.headerModel.equityStatus : ""
         }
         LayerReadout {
+            id: layerReadout
             objectName: "layerReadout"
             z: 31
             model: root.headerModel
@@ -561,6 +563,7 @@ Rectangle {
             x: unifiedGridRenderer.x
             y: timeAxisChrome.y
             width: unifiedGridRenderer.width
+            gutterWidth: root.cornerOverlapPx
             height: timeAxisChrome.height
             z: 1
         }
@@ -1216,13 +1219,14 @@ Rectangle {
             PriceAxisModel {
                 id: priceAxisModel
                 target: unifiedGridRenderer
-                minimumColumnWidth: axisCornerButtons.implicitWidth + 6
+                minimumColumnWidth: unitLabel !== "" ? Math.ceil(priceUnitTag.width) + 2 : 0
                 tickSize: unifiedGridRenderer.view.heatmapTickSize
                 symbol: root.symbol
             }
 
             // The scaled display unit of a tiny-priced symbol: "PEPE x1M" (5.04 = 0.00000504).
             Rectangle {
+                id: priceUnitTag
                 objectName: "priceUnitTag"
                 visible: priceAxisModel.unitLabel !== ""
                 anchors.bottom: parent.bottom
@@ -1347,6 +1351,7 @@ Rectangle {
             TimeAxisModel {
                 id: timeAxisModel
                 target: unifiedGridRenderer
+                coveredRightPx: root.cornerOverlapPx
             }
 
             MouseArea {
@@ -1403,7 +1408,8 @@ Rectangle {
             objectName: "axisCorner"
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            width: root.priceAxisColumnPx
+            // The buttons with a 3 px inset each side, or the whole column where it is wider.
+            width: Math.max(root.priceAxisColumnPx, axisCornerButtons.implicitWidth + 6)
             height: unifiedGridRenderer.timeAxisHeightPx
             color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
             border.color: Qt.rgba(1, 1, 1, 0.3)

@@ -6,6 +6,7 @@
 #include "render/GridViewState.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "render/ChartTextLayout.hpp"
+#include <algorithm>
 
 namespace {
 
@@ -34,13 +35,14 @@ TEST(AxisLayout, AxisInkUsesSecondaryTextColour) {
     EXPECT_EQ(AxisTextService::textColor(), QColor("#B6C2CF"));
 }
 
-// A grouped label uses exactly the digits printed on the chart. The corner controls
-// can ask for a wider column, and all three badges and the ticks share that width.
-TEST(AxisLayout, PriceColumnMeasuresDrawnLabelsAndFollowsTheActualCorner) {
+// The column holds every label whole and is no wider than its longest price needs. The unit
+// tag can ask for more, and a source that goes away leaves the width where it was.
+TEST(AxisLayout, PriceColumnFitsTheLongestPriceAndKeepsItsWidthWithoutASource) {
     const ChartTextAtlas atlas = buildAtlas();
     struct Case { double min, range, tick; };
-    for (const Case& c : {Case{83000, 1600, 0.01}, Case{84080, 20, 0.01},
-                          Case{1'234'000, 2000, 1}, Case{0.01234, .0005, .000001}}) {
+    int shortest = 1000, longest = 0;
+    for (const Case& c : {Case{83000, 1600, 0.01}, Case{84080, 20, 0.01}, Case{1'234'000, 2000, 1},
+                          Case{0.01234, .0005, .000001}, Case{.0265, .0892, .0002}, Case{-5300, 4000, 100}}) {
         SCOPED_TRACE(c.min);
         GridViewState view;
         PriceAxisModel axis;
@@ -51,24 +53,60 @@ TEST(AxisLayout, PriceColumnMeasuresDrawnLabelsAndFollowsTheActualCorner) {
         std::vector<AxisModel::TickSnapshot> ticks;
         axis.copyTicks(ticks);
         ASSERT_GE(ticks.size(), 2u);
-        EXPECT_FALSE(ticks.front().label.contains('$'));
-        EXPECT_EQ(ticks.front().label.contains(','), c.min >= 1000);
-        std::vector<QString> drawn;
-        for (const auto& tick : ticks) drawn.push_back(tick.label);
 
         AxisTextService axes(atlas);
-        axes.refreshAxisLayout();
-        const int initialPx = axes.priceAxisWidthPx();
-        const float scale = float(axes.effectiveAxisLabelPx()) / float(atlas.fontPx());
         axes.setPriceAxisSource(&axis);
-        const int drawnPx = AxisLayout::measurePriceAxisWidthPx(atlas, scale, drawn, initialPx);
-        EXPECT_EQ(axes.priceAxisWidthPx(), drawnPx);
-        EXPECT_TRUE(axis.setProperty("minimumColumnWidth", drawnPx + 13));
-        EXPECT_EQ(axes.priceAxisWidthPx(), drawnPx + 13);
-        EXPECT_EQ(axes.renderPriceAxisWidth(), drawnPx + 13);
+        const float scale = float(axes.effectiveAxisLabelPx()) / float(atlas.fontPx());
+        const int column = axes.priceAxisWidthPx();
+        const int chars = std::max(axis.columnChars(), AxisLayout::kPriceAxisMinChars);
+        EXPECT_EQ(column, AxisLayout::measurePriceAxisWidthPx(atlas, scale, {QString(chars, u'0')}));
+        EXPECT_EQ(axes.renderPriceAxisWidth(), column);
+        const QRectF safe = AxisLayout::priceLabelRect(400, 900, 0, column);
+        for (const auto& tick : ticks) {
+            EXPECT_LE(tick.label.size(), axis.columnChars()) << tick.label.toStdString();
+            ChartTextRun run;
+            run.text = tick.label;
+            run.anchor = {safe.right() - 1, 450};
+            run.scale = scale;
+            run.hAlign = ChartTextRun::HorizontalAlign::Right;
+            run.vAlign = ChartTextRun::VerticalAlign::Center;
+            run.useStableMetrics = run.pixelSnap = true;
+            EXPECT_TRUE(AxisLayout::runFitsRect(atlas, run, safe)) << tick.label.toStdString();
+        }
+        shortest = std::min(shortest, column);
+        longest = std::max(longest, column);
+
+        EXPECT_TRUE(axis.setProperty("minimumColumnWidth", column + 13));
+        EXPECT_EQ(axes.priceAxisWidthPx(), column + 13);
+        EXPECT_EQ(axes.renderPriceAxisWidth(), column + 13);
         EXPECT_TRUE(axis.setProperty("minimumColumnWidth", 0));
-        EXPECT_EQ(axes.priceAxisWidthPx(), drawnPx);
+        EXPECT_EQ(axes.priceAxisWidthPx(), column);
+        axes.setPriceAxisSource(nullptr);
+        EXPECT_EQ(axes.priceAxisWidthPx(), column);
     }
+    EXPECT_LT(shortest, 69) << "narrower than the P/L/M buttons";
+    EXPECT_GT(longest, shortest + 15);
+}
+
+// A finer tick can leave every label as it was. The pointer's price still grows by a digit.
+TEST(AxisLayout, PriceColumnFollowsATickThatChangesNoLabel) {
+    const ChartTextAtlas atlas = buildAtlas();
+    GridViewState view;
+    PriceAxisModel axis;
+    axis.setViewportSize(1200.0, 900.0);
+    axis.setGridViewState(&view);
+    axis.setProperty("tickSize", .0002);
+    view.setViewport(1, 2, .0265, .1157);
+    AxisTextService axes(atlas);
+    axes.setPriceAxisSource(&axis);
+    const int coarse = axes.priceAxisWidthPx();
+    int labelChanges = 0;
+    QObject::connect(&axis, &QAbstractItemModel::dataChanged, [&] { ++labelChanges; });
+    axis.setProperty("tickSize", .00001);
+    EXPECT_GT(axes.priceAxisWidthPx(), coarse);
+    axis.setProperty("tickSize", .0002);
+    EXPECT_EQ(axes.priceAxisWidthPx(), coarse) << "and gives the room back";
+    EXPECT_EQ(labelChanges, 0);
 }
 
 TEST(AxisLayout, MeasurePriceAxisWidthPx_TracksLabelMagnitudeWithHysteresis) {

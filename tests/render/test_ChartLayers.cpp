@@ -7642,6 +7642,47 @@ TEST(PaneFrames, ACandlesTimeLeavesOutWholeAxisLabelsItReachesAndRestoresThem) {
     item.setParentItem(nullptr);
 }
 
+// The corner buttons can cover the end of the time row. Labels and the badge stay clear of them,
+// and everything else keeps its place.
+TEST(PaneFrames, TimeTextStaysClearOfTheCornerAndKeepsItsPlace) {
+    CrosshairApp app;
+    QQuickWindow window;
+    PaneProvider provider;
+    provider.source->mapping = footprintFrame();
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 48; params.charset = " 0123456789.,:-";
+    ASSERT_TRUE(provider.source->atlas.build(params));
+    auto& axis = *provider.source->timeText;
+    axis.publish(std::vector<TimeAxisText::Tick>{{50, "04:00"}, {200, "12:00"}, {365, "20:00"}}, .25f);
+    PaneTestItem item;
+    item.setParentItem(window.contentItem()); item.setKind(ChartPaneItem::TimeAxis);
+    item.setSize({400, 24});
+    item.setMappingProvider(&provider);
+    std::unique_ptr<QSGNode> root;
+    const auto draw = [&](double corner) {
+        item.setGutterWidth(corner);
+        root.reset(item.updatePaintNode(root.release(), nullptr));
+        window.afterSynchronizing();
+        std::vector<QRectF> rects;
+        for (const auto& glyph : axis.glyphs) rects.push_back(glyph.rect);
+        return rects;
+    };
+    const auto pill = [&] {
+        return quadRect(*static_cast<QSGGeometryNode*>(root->lastChild()->firstChild())->geometry(), 0);
+    };
+    provider.source->crosshairTime = {true, 395, 1766068320000.0, 60'000, 0, 395, false};
+    const auto open = draw(0);
+    ASSERT_EQ(open.size(), 15u);
+    EXPECT_GT(pill().right(), 390);
+    const auto covered = draw(24);
+    ASSERT_EQ(covered.size(), 10u) << "the label that reaches the corner goes whole";
+    for (size_t i = 0; i < covered.size(); ++i) EXPECT_EQ(covered[i], open[i]);
+    EXPECT_LE(pill().right(), 376);
+    EXPECT_EQ(draw(0), open) << "and returns";
+    item.setParentItem(nullptr);
+}
+
 TEST(PaneFrames, ANarrowTimeAxisShowsTheTimeWithoutTheDate) {
     CrosshairApp app;
     QQuickWindow window;
