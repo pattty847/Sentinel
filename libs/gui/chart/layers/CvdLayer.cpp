@@ -188,11 +188,14 @@ void CvdLayer::submitLabels(const ChartFrame&, LayerNodeContext& context) {
     const auto* mode = footerResetLabel(captured_.reset);
     char detail[80], compact[32];
     std::snprintf(detail, sizeof(detail), "%s", std::strncmp(full, "CVD ", 4) == 0 ? full + 4 : mode);
-    if (std::strncmp(detail, "since", 5) == 0) detail[0] = 'S';
-    // A partial period says so. Since when is on hover (ChartPaneItem::coverageDetail).
+    const bool routine = std::strncmp(detail, "since", 5) == 0;
+    if (routine) detail[0] = 'S';
+    // A partial period says so, and over time to come the mode alone names the total. Since when
+    // is on hover (ChartPaneItem::coverageDetail). A warning is always written out.
     const bool partial = std::strstr(detail, "loaded");
     std::snprintf(compact, sizeof(compact), "%s%s", mode, partial ? " partial" : "");
-    furniture_.addTitle({"CVD", partial ? compact : detail, compact, cursor_.shown ? readout_.c_str() : readout_.value(),
+    const bool brief = partial || (routine && cursor_.shown && cursor_.ahead);
+    furniture_.addTitle({"CVD", brief ? compact : detail, compact, cursor_.shown ? readout_.c_str() : readout_.value(),
                          cursor_.shown, axis_ && !axis_->automatic()}, context.atlas);
     furniture_.addAxisLabels(context.atlas);
     furniture_.submit(context.text);

@@ -4181,18 +4181,20 @@ TEST_F(EmptyFlowPane, AnEmptyFutureLeavesOnlyTheStudyNameInCvdAndRsi) {
     { SCOPED_TRACE("rsi"); both(rsi, *rsiRoot); }
 }
 
-// Partial coverage is named in the title. Since when is the hover's (ChartPaneItem::coverageDetail).
-TEST_F(EmptyFlowPane, APartialCvdTitleNamesItsPeriodWithoutTheLoadTime) {
-    const auto title = [&](const char* label) {
+// Partial coverage is named in the title, and time to come leaves the mode alone. Since when is
+// the hover's (ChartPaneItem::coverageDetail). Elsewhere a whole period keeps its words.
+TEST_F(EmptyFlowPane, TheCvdTitleNamesItsPeriodWithoutTheLoadTimeAndIsBriefInTheFuture) {
+    const auto title = [&](const char* label, bool ahead) {
         chart::CvdLayer layer;
         layer.presentation().stripPx = 130;
         auto frame = paneFrame(footprintFrame(), {0, 0, 400, 130}, 72);
         auto& snapshot = layer.mailbox().back();
         snapshot.timeframeMs = 1000;
         std::strcpy(snapshot.label.data(), label);
+        snapshot.reset = layer.presentation().reset = chart::CvdReset::Day;
         snapshot.series.push(0, 1, 0, true);
         layer.mailbox().post();
-        layer.setInteraction({true, 0, 9000, 1000, 0, 0, false, true}, nullptr); // no reading beside it
+        layer.setInteraction({true, 0, ahead ? 9000. : 100., 1000, 0, 0, false, ahead}, nullptr);
         layer.sync(frame);
         std::unique_ptr<QSGNode> root(layer.createContainer());
         chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
@@ -4200,13 +4202,19 @@ TEST_F(EmptyFlowPane, APartialCvdTitleNamesItsPeriodWithoutTheLoadTime) {
         layer.updateNodes(frame, context);
         layer.submitLabels(frame, context);
         text.endFrame();
-        // The title row alone, above the axis labels and the badge.
+        EXPECT_EQ(layer.readout().empty(), ahead);
+        // The title row without its reading, and without the axis labels and the badge.
+        const auto reading = std::count_if(layer.readout().begin(), layer.readout().end(), [](char c) { return c != ' '; });
         return std::count_if(layer.labelGlyphs().begin(), layer.labelGlyphs().end(),
-                             [&](const auto& glyph) { return glyph.rect.right() < layer.gutter().left(); });
+                             [&](const auto& glyph) { return glyph.rect.right() < layer.gutter().left(); }) - reading;
     };
-    EXPECT_EQ(title("CVD day since 2026-09-30 20:00 loaded"), std::ssize(std::string_view("CVDdaypartial")));
-    EXPECT_EQ(title("CVD since day start"), std::ssize(std::string_view("CVDSincedaystart")));
-    EXPECT_EQ(title("CVD session calendar unavailable"), std::ssize(std::string_view("CVDsessioncalendarunavailable")));
+    const auto letters = [](std::string_view text) { return std::ssize(text); };
+    for (const bool ahead : {true, false}) {
+        SCOPED_TRACE(ahead ? "time to come" : "over a bucket");
+        EXPECT_EQ(title("CVD day since 2026-09-30 20:00 loaded", ahead), letters("CVDdaypartial"));
+        EXPECT_EQ(title("CVD since day start", ahead), letters(ahead ? "CVDday" : "CVDSincedaystart"));
+        EXPECT_EQ(title("CVD session calendar unavailable", ahead), letters("CVDsessioncalendarunavailable"));
+    }
 }
 
 TEST_F(EmptyFlowPane, RsiLevelsSurviveTickBadgeCollisionAndHeldScalesClipTheBand) {

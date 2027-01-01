@@ -366,9 +366,10 @@ The upper-left strip shows open, high, low, close, the signed percentage change 
 to close, and volume. It works with either pointer mode. A known quiet interval without a
 drawn candle reads **No trades**. Beyond the newest candle, in time that has not come, the
 strip keeps only the symbol and interval. **No candle data** means coverage is unknown.
-In that future the order-flow, CVD and RSI panes show only their names. A missing bucket
-before it reads **no data**. CVD adds **partial** when earlier trades of its period are not
-loaded. Point at the CVD title to see since when it counts.
+In that future the order-flow, CVD and RSI panes keep their names and modes and any coverage
+warning, without a reading: **CVD day**, or **CVD day partial** when earlier trades of its
+period are not loaded. A missing bucket before the future reads **no data**. Point at the CVD
+title to see since when it counts.
 
 **Stock feed.** Two marks before a stock's symbol show its candle hours (a box, with a tick on
 each side when extended hours are included) and its feed (a ringed dot once a quote has
