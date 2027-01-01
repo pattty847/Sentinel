@@ -289,6 +289,51 @@ struct ChartTest : testing::Test {
             }
         return n;
     }
+    // What the last close draws at its price: the dotted guide in the plot's left half (clear
+    // of the candles' newest edge and a long tag) and the filled tag in the price column.
+    struct CloseMarks {
+        int guide = 0, tag = 0;
+    };
+    CloseMarks closeMarks(const QImage& frame, double price) const {
+        if (!camera().valid) return {};
+        const auto row = chart->mapToScene({0, camera().yDev(price) / camera().dpr});
+        const double scale = double(frame.width()) / scene.window()->width();
+        const auto bright = [&](int x, int y, int least) {
+            const QColor c = frame.pixelColor(x, y);
+            return std::min({c.red(), c.green(), c.blue()}) >= least;
+        };
+        CloseMarks out;
+        for (int y = qRound((row.y() - 3) * scale); y <= qRound((row.y() + 3) * scale); ++y) {
+            if (y < 0 || y >= frame.height()) continue;
+            for (int x = qRound(row.x() * scale); x < qRound((row.x() + chart->width() / 2) * scale); ++x)
+                out.guide += bright(x, y, 140);
+            for (int x = qRound((row.x() + chart->width()) * scale); x < qRound(root->width() * scale); ++x)
+                out.tag += bright(x, y, 220);
+        }
+        return out;
+    }
+    void expectClose(double price, bool guide, bool tag, const QString& name = {}) {
+        settle();
+        const auto marks = closeMarks(image(name), price);
+        if (guide) EXPECT_GT(marks.guide, 200) << price;
+        else EXPECT_EQ(marks.guide, 0) << price;
+        if (tag) EXPECT_GT(marks.tag, 100) << price;
+        else EXPECT_EQ(marks.tag, 0) << price;
+    }
+    // Both switches, each alone, and both again.
+    void expectIndependentSwitches(double price) {
+        auto& settings = Peer::settings(*window);
+        const auto line = [&](bool on) { ASSERT_TRUE(settings.apply({{"showPriceLine", on}}).isEmpty()); };
+        expectClose(price, true, true);
+        chart->layers()->setLastPrice(false);
+        expectClose(price, true, false);
+        line(false);
+        expectClose(price, false, false);
+        chart->layers()->setLastPrice(true);
+        expectClose(price, false, true);
+        line(true);
+        expectClose(price, true, true);
+    }
     void choose(int n) {
         const auto label = QString::number(n) + "T";
         ASSERT_TRUE(header->submitTimeframe(label).isEmpty()) << label.toStdString();
@@ -539,6 +584,79 @@ TEST_F(ChartTest, NormalFormingPrefixDrawsPricesAndReservesRightPaddingWithoutWa
     EXPECT_TRUE(Peer::leases(*window).confirmedMain(btc));
 }
 
+TEST_F(ChartTest, TheNewestLiveCloseHasItsGuideAndTagAtEveryTickSizeAndUnderAnyPan) {
+    uint64_t last = firstId + 12'005;
+    ASSERT_NO_FATAL_FAILURE(open(10, last - firstId + 1));
+    const auto closeOf = [](uint64_t id) { return row(id, utc).price; };
+    const auto advance = [&] {
+        source->live(row(++last, utc));
+        return until([&] { return view().linePrice() == closeOf(last); });
+    };
+    for (const int n : {10, 100, 1000}) {
+        SCOPED_TRACE(n);
+        if (n != 10) {
+            choose(n);
+            EXPECT_EQ(view().linePrice(), 0) << "nothing is carried over from the other interval";
+            ASSERT_TRUE(until([&] { return projection() && projection()->stream == "live" && at(last); }));
+        }
+        EXPECT_DOUBLE_EQ(view().linePrice(), closeOf(last));
+        ASSERT_NO_FATAL_FAILURE(expectIndependentSwitches(closeOf(last)));
+        // The open candle moves and both follow it.
+        ASSERT_TRUE(advance());
+        expectClose(closeOf(last), true, true, QString("%1T-last-close").arg(n));
+    }
+    EXPECT_EQ(bars().back().ticks.state, Coverage::Forming);
+    EXPECT_FALSE(chart->layers()->barCountdown()) << "a trade count has no clock to count down";
+
+    // Away from the newest candle, at the same prices.
+    chart->view()->setAutoPriceScale(false);
+    chart->view()->enableAutoScroll(false);
+    const auto shown = view().snapshot();
+    const auto span = shown.end - shown.start;
+    view().viewPtr()->setViewport(shown.start - 3 * span, shown.end - 3 * span, shown.low, shown.high);
+    settle();
+    ASSERT_LT(camera().drawnEndMs, double(last * unit));
+    expectClose(closeOf(last), true, true);
+    ASSERT_TRUE(advance());
+    expectClose(closeOf(last), true, true, "1000T-last-close-detached");
+
+    const double gone = closeOf(last);
+    emit source->connectionStatusChanged(false);
+    ASSERT_TRUE(until([&] { return header->equityStatus().contains("disconnected"); }));
+    EXPECT_EQ(view().linePrice(), 0);
+    expectClose(gone, false, false);
+}
+
+TEST_F(ChartTest, ADisputedNewestTradeHidesTheCloseUntilATrustedOneFollows) {
+    constexpr uint64_t last = firstId + 12'009; // closes its 10T slot
+    ASSERT_NO_FATAL_FAILURE(open(10, last - firstId + 1));
+    const double price = row(last, utc).price;
+    ASSERT_DOUBLE_EQ(view().linePrice(), price);
+    chart->view()->setAutoPriceScale(false);
+    expectClose(price, true, true);
+    auto mismatch = row(last, utc);
+    mismatch.price += 1;
+    source->live(mismatch);
+    ASSERT_TRUE(until([&] { return at(last) && at(last)->ticks.state == Coverage::Conflict; }));
+    EXPECT_EQ(view().linePrice(), 0) << "older candles are still priced and are not a stand-in";
+    EXPECT_GT(bars().size(), 1000u);
+    EXPECT_TRUE(root->property("priced").toBool());
+    expectClose(price, false, false, "10T-last-close-disputed");
+    source->live(row(last + 1, utc));
+    ASSERT_TRUE(until([&] { return view().linePrice() == row(last + 1, utc).price; }));
+    expectClose(row(last + 1, utc).price, true, true);
+}
+
+TEST_F(ChartTest, LeavingALiveTickChartNeverShowsItsCloseOnAnotherSeries) {
+    ASSERT_NO_FATAL_FAILURE(open(100, 8'021));
+    const double live = row(firstId + 8'020, utc).price;
+    ASSERT_DOUBLE_EQ(view().linePrice(), live);
+    ASSERT_TRUE(header->submitTimeframe("1m").isEmpty());
+    EXPECT_NE(view().linePrice(), live);
+    ASSERT_TRUE(header->submitTimeframe("100T").isEmpty());
+    EXPECT_EQ(view().linePrice(), 0) << "no book, clock trade or earlier projection stands in";
+}
+
 TEST_F(ChartTest, MissingSlotHasNoInkOrClockAndRepairUpdatesTheStationaryHover) {
     constexpr uint64_t count = 22'037;
     constexpr auto gap = firstId + 12'000;
@@ -638,7 +756,7 @@ TEST_F(ChartTest, AQuarantinedSingletonWithdrawsEveryTraceOfItsPriceWithoutMovin
     EXPECT_FALSE(readout().hasBar());
     EXPECT_FALSE(chart->paneRenderSource()->crosshairTime.shown);
     EXPECT_EQ(view().snapshot().end, end);
-    EXPECT_EQ(view().linePrice(), 0);
+    EXPECT_DOUBLE_EQ(view().linePrice(), row(firstId + 22'024, utc).price) << "an older slot never decides the close";
     EXPECT_EQ(header->equityStatus(), "Conflicting trades excluded");
 }
 

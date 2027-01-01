@@ -389,6 +389,51 @@ struct ChartTest : testing::Test {
             }
         return n;
     }
+    // What the last close draws at its price: the dotted guide in the plot's left half (clear
+    // of the candles' newest edge and a long tag) and the filled tag in the price column.
+    struct CloseMarks {
+        int guide = 0, tag = 0;
+    };
+    CloseMarks closeMarks(const QImage& frame, double price) const {
+        if (!camera().valid) return {};
+        const auto row = chart->mapToScene({0, camera().yDev(price) / camera().dpr});
+        const double scale = double(frame.width()) / scene.window()->width();
+        const auto bright = [&](int x, int y, int least) {
+            const QColor c = frame.pixelColor(x, y);
+            return std::min({c.red(), c.green(), c.blue()}) >= least;
+        };
+        CloseMarks out;
+        for (int y = qRound((row.y() - 3) * scale); y <= qRound((row.y() + 3) * scale); ++y) {
+            if (y < 0 || y >= frame.height()) continue;
+            for (int x = qRound(row.x() * scale); x < qRound((row.x() + chart->width() / 2) * scale); ++x)
+                out.guide += bright(x, y, 140);
+            for (int x = qRound((row.x() + chart->width()) * scale); x < qRound(root->width() * scale); ++x)
+                out.tag += bright(x, y, 220);
+        }
+        return out;
+    }
+    void expectClose(double price, bool guide, bool tag, const QString& name = {}) {
+        settle();
+        const auto marks = closeMarks(image(name), price);
+        if (guide) EXPECT_GT(marks.guide, 200) << price;
+        else EXPECT_EQ(marks.guide, 0) << price;
+        if (tag) EXPECT_GT(marks.tag, 100) << price;
+        else EXPECT_EQ(marks.tag, 0) << price;
+    }
+    // Both switches, each alone, and both again.
+    void expectIndependentSwitches(double price) {
+        auto& settings = Peer::settings(*window);
+        const auto line = [&](bool on) { ASSERT_TRUE(settings.apply({{"showPriceLine", on}}).isEmpty()); };
+        expectClose(price, true, true);
+        chart->layers()->setLastPrice(false);
+        expectClose(price, true, false);
+        line(false);
+        expectClose(price, false, false);
+        chart->layers()->setLastPrice(true);
+        expectClose(price, false, true);
+        line(true);
+        expectClose(price, true, true);
+    }
     void choose(const QString& entry = "1 BTC") {
         ASSERT_TRUE(header->submitTimeframe(entry).isEmpty()) << entry.toStdString();
         ASSERT_EQ(header->liveInterval(), "1 BTC");
@@ -666,7 +711,7 @@ TEST_F(ChartTest, ReturnsToTheOriginalClockThroughTicksAndOneBtcOnOneLeaseAndOne
     EXPECT_EQ(api().agentApiApplyControl("docks", body).status, 422);
     EXPECT_TRUE(api().agentApiBookSnapshot(2).bids.empty());
     EXPECT_TRUE(api().agentApiHeatmapSnapshot()["tickUnits"].isNull());
-    EXPECT_EQ(view().linePrice(), 0);
+    EXPECT_DOUBLE_EQ(view().linePrice(), double(fills.back().cents) / 100);
     EXPECT_EQ(store.loadTimeframe("main"), 300'000);
 
     ASSERT_TRUE(header->submitTimeframe("5m").isEmpty());
@@ -784,6 +829,37 @@ TEST_F(ChartTest, OrdinaryCandlesOfEqualWidthTellTheRealAmountCountAndTimesOnHov
     EXPECT_EQ(Peer::groups(*window).totalWork().written - cost.written, 1u); // only the open group
     EXPECT_EQ(Peer::groups(*window).totalWork().moved, cost.moved);
     EXPECT_EQ(source->subscriptions, QStringList{btc});
+}
+
+TEST_F(ChartTest, TheOpenOneBtcGroupsCloseHasItsGuideAndTagUnderAnyPan) {
+    const auto fills = session(midnight, 40);
+    ASSERT_NO_FATAL_FAILURE(open(fills));
+    const auto closeOf = [](const Fill& f) { return double(f.cents) / 100; };
+    ASSERT_EQ(map()->newest()->state, Closed::Forming);
+    EXPECT_DOUBLE_EQ(view().linePrice(), closeOf(fills.back()));
+    ASSERT_NO_FATAL_FAILURE(expectIndependentSwitches(closeOf(fills.back())));
+    chart->view()->setAutoPriceScale(false);
+    auto next = fill(fills.back().id + 1, fills.back().ms + 50, sat / 4);
+    source->live(next);
+    ASSERT_TRUE(until([&] { return view().linePrice() == closeOf(next); }));
+    EXPECT_EQ(map()->newest()->state, Closed::Forming);
+    expectClose(closeOf(next), true, true, "last-close");
+
+    ASSERT_NO_FATAL_FAILURE(detach(map()->firstSlot() - 5, 20));
+    ASSERT_LT(camera().drawnEndMs, double(*map()->pricedEnd() * unit));
+    expectClose(closeOf(next), true, true, "last-close-detached");
+    next = fill(next.id + 1, next.ms + 50, sat / 4);
+    source->live(next);
+    ASSERT_TRUE(until([&] { return view().linePrice() == closeOf(next); }));
+    expectClose(closeOf(next), true, true);
+
+    ASSERT_NO_FATAL_FAILURE(chooseTicks(100));
+    EXPECT_EQ(view().linePrice(), 0) << "the group's close never reaches the tick chart";
+    ASSERT_NO_FATAL_FAILURE(choose());
+    EXPECT_EQ(view().linePrice(), 0) << "nor comes back before the series does";
+    emit source->connectionStatusChanged(false);
+    ASSERT_TRUE(until([&] { return status().contains("disconnected"); }));
+    EXPECT_EQ(view().linePrice(), 0);
 }
 
 // volume-anchor-example.md, on the real worker: 200 · 201 · gap · 204-205 · 206.
@@ -1012,6 +1088,8 @@ TEST_F(ChartTest, APassiveHourChangeWithdrawsTheOpenGroupAndTheWitnessReturnsItA
     ASSERT_EQ(readout().detail(), "23:59:59.500 → 23:59:59.500 UTC");
     const auto prices = readout().prices();
     ASSERT_FALSE(prices.isEmpty());
+    const double forming = double(fills.back().cents) / 100;
+    EXPECT_DOUBLE_EQ(view().linePrice(), forming);
 
     // The clock passes midnight with no trade: nothing closes on time alone.
     utc = midnight + 5;
@@ -1026,9 +1104,10 @@ TEST_F(ChartTest, APassiveHourChangeWithdrawsTheOpenGroupAndTheWitnessReturnsItA
     EXPECT_EQ(readout().volume(), "");
     EXPECT_EQ(readout().note(), "Hour's last trades not confirmed · No candle");
     EXPECT_EQ(readout().detail(), "");
-    EXPECT_EQ(view().linePrice(), 0);
+    EXPECT_EQ(view().linePrice(), 0) << "the closed group before it is not the newest price";
     EXPECT_EQ(status(), "Waiting to confirm the hour's last trades");
     hoverPx(-50);
+    expectClose(forming, false, false);
     const auto withdrawn = image("rollover-withdrawn");
     EXPECT_EQ(ink(withdrawn, xAt(at, .02), chart->width()), 0);
     hoverPx(xAt(at));
@@ -1044,6 +1123,7 @@ TEST_F(ChartTest, APassiveHourChangeWithdrawsTheOpenGroupAndTheWitnessReturnsItA
     EXPECT_EQ(slot(11), at);
     EXPECT_EQ(map()->find(11)->state, Closed::Short);
     EXPECT_EQ(map()->find(12)->state, Closed::Threshold);
+    EXPECT_DOUBLE_EQ(view().linePrice(), double(map()->find(12)->close) / 100);
     EXPECT_EQ(map()->separators(), 0u);
     // Same price and amount as when it was forming. Only how it closed changed.
     EXPECT_GT(changes.count(), 0);
