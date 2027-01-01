@@ -199,7 +199,7 @@ TEST(ShellChrome, LiveMarketStateUsesPositiveInkOnlyWhileLive) {
     EXPECT_EQ(state->palette().color(QPalette::WindowText), QColor("#b0b0b0"));
 }
 
-TEST(ShellChrome, BookAgeHasOneSpellingAndDomOnlyRepeatsAbnormalState) {
+TEST(ShellChrome, BookAgeHasOneSpellingAndDomKeepsAgeInTheTooltip) {
     EXPECT_EQ(bookAgeText(std::nullopt), "Book age: Unknown");
     EXPECT_EQ(bookAgeText(100), "Book age: 0.1s");
     EXPECT_EQ(bookAgeText(60000), "Book age: 1m");
@@ -212,7 +212,7 @@ TEST(ShellChrome, BookAgeHasOneSpellingAndDomOnlyRepeatsAbnormalState) {
     health->setTransport(MarketHealth::Transport::Connected);
     health->subscriptionRequested("BTC-USD");
     health->subscriptionAcknowledged("BTC-USD");
-    health->bookReceived("BTC-USD", QDateTime::currentMSecsSinceEpoch());
+    health->bookReceived("BTC-USD", QDateTime::currentMSecsSinceEpoch() - 120000);
     bar.setMarketHealth(health);
     EXPECT_TRUE(bar.findChild<QLabel*>("marketBookAge")->text().startsWith("Book age: "));
     HeatmapTelemetryDock telemetry;
@@ -223,20 +223,91 @@ TEST(ShellChrome, BookAgeHasOneSpellingAndDomOnlyRepeatsAbnormalState) {
     EXPECT_FALSE(telemetry.valueText("marketDetail").contains("Book receive age"));
     OrderBookDock dom(nullptr, &source);
     dom.onSymbolChanged("BTC-USD");
+    dom.resize(650, 600);
     dom.show();
-    auto refresh = [&] {
-        QCoreApplication::processEvents();
-        QMetaObject::invokeMethod(&dom, "refreshDisplay", Qt::DirectConnection);
-    };
-    refresh();
     auto* state = dom.findChild<QLabel*>("domFreshness");
     ASSERT_TRUE(state);
-    EXPECT_TRUE(state->isHidden());
+    const auto check = [&](const QString& text, const QString& reason = {}) {
+        SCOPED_TRACE(text.toStdString());
+        ASSERT_TRUE(QMetaObject::invokeMethod(&dom, "refreshDisplay", Qt::DirectConnection));
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(state->isVisible());
+        EXPECT_EQ(state->text(), text);
+        EXPECT_LE(state->fontMetrics().horizontalAdvance(text), state->contentsRect().width());
+        EXPECT_TRUE(state->toolTip().startsWith(text + " · Book age: "));
+        EXPECT_EQ(state->toolTip().count("Book age:"), 1);
+        EXPECT_FALSE(state->toolTip().contains("Unknown"));
+        EXPECT_EQ(state->toolTip().section('\n', 1), reason);
+    };
+    check("Live"); // quiet for two minutes
+    MarketHealth::ChartFacts chart;
+    chart.symbol = "BTC-USD";
+    chart.loading = true;
+    health->setChartState(chart);
+    check("Waiting for heatmap/history", "Loading chart history");
+    chart.loading = false;
+    chart.partial = true;
+    chart.reason = "Missing history range";
+    health->setChartState(chart);
+    check("History partial", chart.reason);
+    check("History partial", chart.reason); // no accumulated reason
+    health->setChartState({});
     health->bookStale("BTC-USD");
-    refresh();
-    EXPECT_FALSE(state->isHidden());
-    EXPECT_TRUE(state->text().startsWith("Stale · Book age: "));
-    EXPECT_FALSE(state->text().endsWith("Unknown"));
+    check("Stale", "Book snapshot recovery timed out");
+    health->setTransport(MarketHealth::Transport::Disconnected);
+    check("Disconnected");
+    health->setTransport(MarketHealth::Transport::Reconnecting);
+    check("Reconnecting");
+    health->setTransport(MarketHealth::Transport::Connected);
+    health->subscriptionRequested("BTC-USD");
+    check("Waiting for subscription");
+    health->subscriptionAcknowledged("BTC-USD");
+    check("Waiting for book");
+    health->bookUnavailable("BTC-USD", "invalid_tick");
+    check("Unavailable", "Invalid book tick");
+    health->bookReceived("BTC-USD", QDateTime::currentMSecsSinceEpoch());
+    check("Live");
+}
+
+TEST(ShellChrome, NarrowDomDistinguishesRemoteWaitsAndEquities) {
+    RemoteGridDataSource source("127.0.0.1", "1");
+    auto* health = source.marketHealth();
+    health->setTransport(MarketHealth::Transport::Connected);
+    health->subscriptionRequested("BTC-USD");
+    OrderBookDock dom(nullptr, &source);
+    dom.onSymbolChanged("BTC-USD");
+    QFont font("Menlo");
+    font.setPixelSize(13);
+    dom.setFont(font);
+    dom.resize(180, 600);
+    dom.show();
+    auto* state = dom.findChild<QLabel*>("domFreshness");
+    ASSERT_TRUE(state);
+    const auto check = [&](const QString& full, const QString& brief, bool received) {
+        SCOPED_TRACE(full.toStdString());
+        ASSERT_TRUE(QMetaObject::invokeMethod(&dom, "refreshDisplay", Qt::DirectConnection));
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(state->isVisible());
+        EXPECT_TRUE(state->text() == full || state->text() == brief) << state->text().toStdString();
+        EXPECT_LE(state->fontMetrics().horizontalAdvance(state->text()), state->contentsRect().width());
+        EXPECT_TRUE(state->toolTip().startsWith(full + " · Book age: "));
+        EXPECT_EQ(state->toolTip().count(full), 1);
+        EXPECT_EQ(state->toolTip().contains("Book age: Unknown"), !received);
+    };
+    check("Waiting for subscription", "Wait: sub", false);
+    health->subscriptionAcknowledged("BTC-USD");
+    check("Waiting for book", "Wait: book", false);
+    health->bookReceived("BTC-USD", QDateTime::currentMSecsSinceEpoch());
+    check("Live", "Live", true);
+    MarketHealth::ChartFacts chart;
+    chart.symbol = "BTC-USD";
+    chart.holding = true;
+    health->setChartState(chart);
+    check("Waiting for heatmap/history", "Wait: history", true);
+    EXPECT_TRUE(state->toolTip().endsWith("\nHolding previous chart picture"));
+    dom.onSymbolChanged("EQ:AAPL");
+    check("Candles only · no order book", "Candles only", false);
+    EXPECT_FALSE(state->toolTip().contains("Holding"));
 }
 
 TEST(ShellChrome, MenuTogglesHaveAnEmptyIndicatorAndADistinctCheckedState) {

@@ -34,6 +34,49 @@
 #include <limits>
 
 namespace {
+constexpr int SummarySpacing = 4;
+
+QString fittedState(const MarketHealth::Snapshot& health, const QString& full, const QFontMetrics& fm, int width)
+{
+    if (fm.horizontalAdvance(full) <= width) return full;
+    using State = MarketHealth::State;
+    QString brief = full;
+    switch (health.state) {
+    case State::WaitingForSubscription: brief = QStringLiteral("Wait: sub"); break;
+    case State::WaitingForBook: brief = QStringLiteral("Wait: book"); break;
+    case State::WaitingForHistory: brief = QStringLiteral("Wait: history"); break;
+    case State::HistoryPartial: brief = QStringLiteral("Partial"); break;
+    case State::Unavailable:
+        brief = health.symbol.startsWith("EQ:") ? QStringLiteral("Candles only") : QStringLiteral("No data");
+        break;
+    case State::Disconnected: brief = QStringLiteral("Offline"); break;
+    case State::Reconnecting: brief = QStringLiteral("Retrying"); break;
+    case State::Initializing: brief = QStringLiteral("Starting"); break;
+    case State::Live:
+    case State::Stale: break;
+    }
+    return fm.elidedText(brief, Qt::ElideRight, width);
+}
+
+QString fittedAggregation(QString row, const QFontMetrics& fm, int width)
+{
+    const auto fits = [&] { return fm.horizontalAdvance(row) <= width; };
+    if (fits()) return row;
+    // Keep the displayed row size and both units. For grouped rows the native
+    // tick can move to the tooltip. Leave warnings intact as long as possible.
+    if (row.startsWith("Rows ")) {
+        const auto separator = QStringLiteral(" · ");
+        row = row.section(separator, 0, 0) + separator + row.section(separator, -1);
+    } else if (row.startsWith("Tick ") && row.endsWith(" size")) {
+        row.chop(5);
+    } else {
+        return fm.elidedText(row, Qt::ElideRight, width);
+    }
+    if (!fits()) row.remove(0, 5); // "Tick " or "Rows "
+    if (!fits()) row.replace(QStringLiteral(" · "), QStringLiteral("·"));
+    return fits() ? row : fm.elidedText(row, Qt::ElideRight, width);
+}
+
 // Keep the column wide enough for its header as well as the quantities below it.
 class DomHeader : public QHeaderView {
 public:
@@ -265,7 +308,8 @@ QRect DomBarDelegate::paintPulse(QPainter* painter, const QStyleOptionViewItem& 
     const QString& tag = m_model->pulseTag(row, bid, eaten);
     if (tag.isEmpty()) return marks;
     const auto& glyphs = tagGlyphs(opt.font, painter->device()->devicePixelRatioF());
-    const int needed = tagWidth(glyphs, tag) + (label.isEmpty() ? 0 : tagWidth(glyphs, label) + 6);
+    const int tagAdvance = tagWidth(glyphs, tag);
+    const int needed = tagAdvance + (label.isEmpty() ? 0 : tagWidth(glyphs, label) + 6);
     if (needed > opt.rect.width() - 6) return marks; // a cramped cell keeps the bar effect only
     // Eaten: the aggressor's direction (buyers eat asks: up green); added: the side's tint; pulled: grey.
     const int colour = eaten ? (bid ? 4 : 3) : pulse.change > 0 ? (bid ? 0 : 1) : 2;
@@ -273,6 +317,13 @@ QRect DomBarDelegate::paintPulse(QPainter* painter, const QStyleOptionViewItem& 
     const qreal scale = glyphs.scale;
     qreal x = opt.rect.left() + 3;
     const qreal y = opt.rect.top() + (opt.rect.height() - glyphs.height) / 2;
+    if (eaten && m_model->isBest(row, bid)) {
+        // Keep the trade legible on the solid best fill through halfway, then
+        // fade the backing to zero by the tag's original expiry.
+        painter->setOpacity(std::min(1.0, 2 * alpha));
+        const QRect backing(int(x) - 2, area.top(), tagAdvance + 4, area.height());
+        painter->fillRect(backing.intersected(area), textBacking());
+    }
     painter->setOpacity(alpha);
     for (const QChar c : tag) {
         const int i = c.unicode() < 256 ? glyphs.index[c.unicode()] : -1;
@@ -622,9 +673,10 @@ void OrderBookDock::buildUi()
     aggregationLine->addWidget(m_aggregation, 1);
     layout->addLayout(aggregationLine);
     auto* summaryLine = new QHBoxLayout;
-    summaryLine->setSpacing(4);
-    summaryLine->addWidget(m_summary, 1);
-    summaryLine->addWidget(m_status, 2);
+    summaryLine->setSpacing(SummarySpacing);
+    // The state takes its measured width, leaving the balance to the spread.
+    summaryLine->addWidget(m_summary);
+    summaryLine->addWidget(m_status, 1);
     m_status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     layout->addLayout(summaryLine);
     m_status->setText("Waiting for book");
@@ -1281,39 +1333,62 @@ void OrderBookDock::fitColumns()
 void OrderBookDock::updateSummary()
 {
     const bool wide = m_contentWidget->width() >= 720;
-    QString fullStatus;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    MarketHealth::Snapshot health;
+    QString age;
     if (m_health) {
-        const auto health = m_health->snapshot(m_symbol);
-        // Repeat age locally during abnormal feed states, when it explains the problem.
-        fullStatus = health.text() + QStringLiteral(" · ") + bookAgeText(health.bookAgeMs);
-        m_status->setVisible(health.state != MarketHealth::State::Live);
-        m_status->setToolTip(health.reason);
+        health = m_health->snapshot(m_symbol, now);
+        age = bookAgeText(health.bookAgeMs);
     } else {
-        m_status->setVisible(true);
         // Non-remote sources retain their readiness facts with the shared words.
-        const auto state = m_freshness.connected == false ? MarketHealth::State::Disconnected
-            : m_freshness.snapshotStale ? MarketHealth::State::Stale
-            : m_freshness.awaitingBook || m_freshness.lastChangeMs <= 0 ? MarketHealth::State::WaitingForBook
-            : m_freshness.connected == true ? MarketHealth::State::Live : MarketHealth::State::Initializing;
-        fullStatus = MarketHealth::stateText(state);
-        if (m_freshness.lastChangeMs > 0) {
-            const double seconds = std::max<qint64>(0, QDateTime::currentMSecsSinceEpoch() - m_freshness.lastChangeMs) / 1000.0;
-            fullStatus += " · last change " + QString::number(seconds, 'f', 1) + " s";
+        using State = MarketHealth::State;
+        const bool equity = m_symbol.startsWith("EQ:");
+        health.symbol = m_symbol;
+        health.state = equity ? State::Unavailable
+            : m_freshness.connected == false ? State::Disconnected
+            : m_freshness.snapshotStale ? State::Stale
+            : m_freshness.awaitingBook || m_freshness.lastChangeMs <= 0 ? State::WaitingForBook
+            : m_freshness.connected == true ? State::Live : State::Initializing;
+        if (m_freshness.lastChangeMs > 0 && !equity) {
+            const double seconds = std::max<qint64>(0, now - m_freshness.lastChangeMs) / 1000.0;
+            age = QStringLiteral("last change %1 s").arg(seconds, 0, 'f', 1);
         }
-        m_status->setToolTip(fullStatus);
     }
-    m_status->setText(fullStatus);
-    m_status->setMaximumWidth(m_status->fontMetrics().horizontalAdvance(m_status->text()) + 2);
-    // Quiet tooltips keep only what the label hides: a coarse-aggregation reason, and the
-    // bid and ask behind the spread. The trade-window summary needs learning mode.
+    const QString state = health.text();
+    QString detail = state;
+    if (!age.isEmpty()) detail += QStringLiteral(" · ") + age;
+    if (!health.reason.isEmpty() && health.reason != state) detail += QLatin1Char('\n') + health.reason;
+    m_status->setToolTip(detail);
+
+    // Fit both labels to the row, independent of the previous state's width.
+    // Reserve the short spread first so a long waiting state cannot crowd it out.
+    const auto spreadFont = m_summary->fontMetrics(), stateFont = m_status->fontMetrics();
+    const QRect content = m_contentWidget->contentsRect().marginsRemoved(m_contentWidget->layout()->contentsMargins());
+    const int room = std::max(0, content.width() - SummarySpacing);
+    const QString summary = m_model->summary();
+    const QString spread = m_model->summary(DomModel::Summary::Spread);
+    const int spreadWidth = spreadFont.horizontalAdvance(spread);
+    const bool tight = spreadWidth + stateFont.horizontalAdvance(state) + 2 > room;
+    const QString shortest = tight ? m_model->summary(DomModel::Summary::Short) : spread;
+    // An exceptional price must not push the state off the edge or show a cut number.
+    const int stateRoom = std::max(room / 3, room - spreadFont.horizontalAdvance(shortest));
+    const QString shownState = fittedState(health, state, stateFont, stateRoom);
+    const int stateWidth = std::min(stateRoom, stateFont.horizontalAdvance(shownState) + 2);
+    m_status->setMaximumWidth(stateWidth);
+    m_status->setText(shownState);
+
+    // Quiet tips keep hidden details and coarse-aggregation warnings. The
+    // trade-window explanation is available in learning mode.
     auto& help = TooltipHelp::instance();
     const QString aggregation = m_model->aggregation(), compact = m_model->aggregation(true);
-    m_aggregation->setText(compact);
-    help.setToolTip(m_aggregation, m_model->aggregationIssue(), aggregation + "\n" + m_model->executionSummary());
-    const QString summary = m_model->summary();
-    const auto fits = [&](const QString &text) { return m_summary->fontMetrics().horizontalAdvance(text) <= m_summary->width(); };
-    QString shown = wide && fits(summary) ? summary : m_model->summary(DomModel::Summary::Spread);
-    if (!fits(shown)) shown = m_model->summary(DomModel::Summary::Short);
+    const QString row = fittedAggregation(compact, m_aggregation->fontMetrics(), m_aggregation->contentsRect().width());
+    m_aggregation->setText(row);
+    help.setToolTip(m_aggregation, row == compact ? m_model->aggregationIssue() : aggregation,
+                    aggregation + "\n" + m_model->executionSummary());
+    const int spreadRoom = room - stateWidth;
+    QString shown = wide && spreadFont.horizontalAdvance(summary) <= spreadRoom ? summary : spread;
+    if (spreadWidth > spreadRoom)
+        shown = spreadFont.horizontalAdvance(shortest) <= spreadRoom ? shortest : QStringLiteral("Spr …");
     m_summary->setText(shown);
     help.setToolTip(m_summary, shown == summary ? QString() : summary, summary + "\n" + m_model->executionSummary());
     updatePulseFooter();
