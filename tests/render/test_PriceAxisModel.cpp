@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -115,6 +116,73 @@ TEST(PriceAxisModel, DecimalPlacesFollowStepAndPricesUseGrouping) {
     const auto quarters = axisTicks(.25, 3.5, .25);
     expectGrid(quarters, .25);
     EXPECT_EQ(quarters.front().label, QStringLiteral("0.25"));
+}
+
+// No tick has arrived (a cold symbol, a stock): the labels come from the visible prices, at
+// any magnitude. A fixed coarse fallback put none inside FARTCOIN's range.
+TEST(PriceAxisModel, AnAbsentTickLabelsTheVisiblePricesAtEveryMagnitude) {
+    PriceUnits::instance().clearForTest();
+    struct Case { double lo, hi, step; };
+    for (const auto& c : {Case{.0265, .1157, .01}, Case{.0337504, .096495, .005}, Case{.069, .073, .0005},
+                          Case{.000005, .00000506, 5e-9}, Case{345, 346, .1}, Case{1150, 2120, 100},
+                          Case{100'003, 102'003, 200}}) {
+        for (const double absent : {0., -1., std::numeric_limits<double>::quiet_NaN()}) {
+            SCOPED_TRACE(testing::Message() << c.lo << " to " << c.hi << " tick " << absent);
+            const auto ticks = axisTicks(c.lo, c.hi - c.lo, absent);
+            ASSERT_GE(ticks.size(), 4u);
+            EXPECT_LE(ticks.size(), 16u);
+            for (size_t i = 0; i < ticks.size(); ++i) {
+                EXPECT_NEAR(ticks[i].value / c.step, std::round(ticks[i].value / c.step), 1e-6);
+                EXPECT_GE(ticks[i].value, c.lo - c.step * 1e-6);
+                EXPECT_LE(ticks[i].value, c.hi + c.step * 1e-6);
+                if (i > 0) {
+                    EXPECT_NEAR(ticks[i].value - ticks[i - 1].value, c.step, c.step * 1e-6);
+                    EXPECT_NE(ticks[i].label, ticks[i - 1].label) << "enough decimals to tell two rows apart";
+                }
+            }
+        }
+    }
+}
+
+// A symbol switch clears the heatmap's tick. The axis must forget the old symbol's, then
+// take the new one's own when it arrives.
+TEST(PriceAxisModel, AClearedTickIsForgottenAndASuppliedOneIsHonoredAgain) {
+    PriceUnits::instance().clearForTest();
+    GridViewState view;
+    PriceAxisModel axis;
+    axis.setViewportSize(1200.0, 900.0);
+    axis.setGridViewState(&view);
+    std::vector<AxisModel::TickSnapshot> ticks;
+    const auto expectStep = [&](double step) {
+        SCOPED_TRACE(step);
+        axis.copyTicks(ticks);
+        expectGrid(ticks, step);
+    };
+    view.setViewport(1, 2, 1150, 2120); // ETH
+    axis.setProperty("tickSize", .2);
+    expectStep(100);
+
+    axis.setProperty("symbol", "FARTCOIN-USD");
+    view.setViewport(1, 2, .0265, .1157);
+    axis.copyTicks(ticks);
+    EXPECT_TRUE(ticks.empty()) << "the fixture's old tick cannot label this range";
+    axis.setProperty("tickSize", 0.0);
+    EXPECT_EQ(axis.property("tickSize").toDouble(), 0);
+    expectStep(.01);
+    EXPECT_EQ(ticks.front().label, "0.03");
+    view.setViewport(1, 2, .069, .073); // zoom without a tick
+    expectStep(.0005);
+
+    axis.setProperty("tickSize", .001); // the symbol's own rows: never finer than they are
+    expectStep(.001);
+    view.setViewport(1, 2, .0265, .1157);
+    expectStep(.01);
+    axis.setProperty("tickSize", .0001);
+    expectStep(.01);
+    view.setViewport(1, 2, .069, .073);
+    expectStep(.0005);
+    axis.setProperty("tickSize", 0.0);
+    expectStep(.0005);
 }
 
 // Tick-only changes can round the same free price window differently. Keep the

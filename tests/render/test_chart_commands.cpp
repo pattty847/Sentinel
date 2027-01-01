@@ -183,6 +183,50 @@ TEST_F(ChartNavigation, TheTimeGuideReadsTheHoveredCandlesStartWhileCandlesAreDr
     EXPECT_TRUE(QTest::qWaitFor(onCandle));
 }
 
+// The axis as QML binds it: a switch to a small price on the daily chart, with no heatmap tick.
+TEST_F(ChartNavigation, TheBoundPriceAxisLabelsASmallPriceAfterASwitchAndAZoom) {
+    constexpr qint64 day = 86'400'000, first = origin / day * day;
+    CandleSeriesBuffer daily;
+    for (const auto& [symbol, price] : {std::pair<QString, double>{"ETH-USD", 1614}, {"FARTCOIN-USD", .0715}}) {
+        std::vector<CandleSeriesBuffer::CandleBar> bars;
+        for (int i = 0; i < 120; ++i)
+            bars.push_back({first + i * day, first + (i + 1) * day, price * .98, price * 1.03, price * .96, price, 780});
+        daily.applyHistory(symbol, day, bars);
+    }
+    const auto detach = qScopeGuard([&] { canvas->setCandleBuffer(nullptr); });
+    canvas->setCandleBuffer(&daily);
+    const auto show = [&](const QString& symbol, double lo, double hi) {
+        root->setProperty("symbol", symbol);
+        canvas->setActiveSymbol(symbol);
+        camera->setTimeframe(day);
+        camera->setAutoPriceScale(false);
+        camera->enableAutoScroll(false);
+        camera->setViewport(first, first + 130 * day, lo, hi);
+        frame(0);
+    };
+    const auto labels = [&] {
+        std::vector<AxisModel::TickSnapshot> ticks;
+        qobject_cast<PriceAxisModel*>(canvas->priceAxisSource())->copyTicks(ticks);
+        return ticks;
+    };
+    ASSERT_TRUE(qobject_cast<PriceAxisModel*>(canvas->priceAxisSource()));
+    show("ETH-USD", 1150, 2120);
+    EXPECT_GE(labels().size(), 2u);
+    for (const auto& [lo, hi] : {std::pair{.0265, .1157}, {.0337504, .096495}, {.069, .073}}) {
+        SCOPED_TRACE(testing::Message() << lo << " to " << hi);
+        show("FARTCOIN-USD", lo, hi);
+        ASSERT_EQ(camera->heatmapTickSize(), 0) << "nothing supplies a tick here";
+        const auto ticks = labels();
+        ASSERT_GE(ticks.size(), 2u);
+        const auto cam = canvas->rasterCameraNow();
+        for (const auto& tick : ticks) {
+            EXPECT_GE(tick.value, cam.drawnMinPrice - cam.tick);
+            EXPECT_LE(tick.value, cam.drawnMaxPrice + cam.tick);
+            EXPECT_NEAR(tick.position, cam.yDev(tick.value) / cam.dpr, 1) << "the shared camera's row";
+        }
+    }
+}
+
 TEST_F(ChartNavigation, FFramesTheRecentCandlesOnBothAxes) {
     key(Qt::Key_F, Qt::ShiftModifier);
     key(Qt::Key_F, Qt::ControlModifier);
