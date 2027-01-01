@@ -391,9 +391,10 @@ starts on and **Countdown** starts off. Each can appear alone, even with the dot
 price line off. The two switches last for the chart session. Both labels follow the live
 price and disappear outside the visible price range. On 10T, 100T, 1000T and 1 BTC charts the
 line and the last price follow the newest candle's close, open or closed. Both are hidden while
-the live trades are not verified or that candle has no price. A stock's last price without a price
-tick shows five significant digits, or more where needed to show cents, and reads the same
-at every zoom (345.67, 3.4567, 5,432.10). Countdown shows time to the end of a live crypto
+the live trades are not verified or that candle has no price. Without a price tick (a stock, an
+execution chart, or a pair until its heatmap loads) the last price shows five significant digits,
+or more where needed to show cents, and reads the same at every zoom (345.67, 3.4567, 5,432.10).
+The pointer then reads to the decimal place one pixel resolves. Countdown shows time to the end of a live crypto
 candle of one minute or longer. It needs a trade in that candle less than a minute old. It
 stays blank on 100 ms, one-second, equity and execution charts.
 

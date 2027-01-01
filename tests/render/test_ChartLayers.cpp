@@ -7423,15 +7423,16 @@ TEST(PriceBadges, ALiveExecutionCloseReadsToTheCentAtEveryZoomAndHidesWithoutAPr
 }
 
 // A pair's candles can be drawn before the heatmap supplies its tick, and an offline replay never
-// gets one. The last price then prints a pixel's price in full, and the column must keep both
-// badges off the plot.
-TEST(PriceBadges, BadgesStayInTheColumnWithoutATickAndNarrowItOnceOneArrives) {
+// gets one. Both badges keep the digits a price has, off the plot, in a column no wider than they
+// need.
+TEST(PriceBadges, BadgesFitASnugColumnBeforeAndAfterTheTick) {
     CrosshairApp app;
     PriceUnits::instance().clearForTest();
-    struct Case { const char* symbol; double price, span, tick; };
-    for (const int px : {13, 15}) for (const auto& c : {Case{"FARTCOIN-USD", .0715, .0892, .0002},
-                                                         Case{"BTC-USD", 101'234.56, 512.3, 10},
-                                                         Case{"TICK:BTC-USD", 101'234.56, 512.3, 0}}) {
+    struct Case { const char* symbol; double price, span, tick; const char *cold, *warm; };
+    for (const int px : {13, 15}) for (const auto& c : {
+             Case{"FARTCOIN-USD", .0715, .0892, .0002, "0.071500", "0.0715"},
+             Case{"BTC-USD", 101'234.56, 512.3, 10, "101,234.56", "101,235"},
+             Case{"TICK:BTC-USD", 101'234.56, 512.3, 0, "101,234.56", ""}}) {
         SCOPED_TRACE(testing::Message() << c.symbol << " at " << px << " px");
         PriceBadges b;
         b.show(c.symbol);
@@ -7454,20 +7455,50 @@ TEST(PriceBadges, BadgesStayInTheColumnWithoutATickAndNarrowItOnceOneArrives) {
             EXPECT_FALSE(pointer.intersects(last)) << "an overlap would move the pointer's aside";
             EXPECT_GE(pointer.left(), 400) << b.pointed();
             EXPECT_GE(last.left(), 400) << b.last();
-            return axes.priceAxisWidthPx();
+            EXPECT_EQ(b.last(), tick > 0 ? c.warm : c.cold);
+            EXPECT_NEAR(QString::fromStdString(b.pointed()).remove(',').toDouble(),
+                        b.layers.crosshair.drawn().price, std::max(tick, c.span / 300)) << b.pointed();
+            const int column = axes.priceAxisWidthPx();
+            EXPECT_LE(column, b.last().size() * .61 * px + 20) << "no room beyond the text and its inset";
+            return column;
         };
         b.hover(QEvent::HoverMove, {200, 40});
         const int cold = draw(0);
-        EXPECT_GT(b.last().size(), 13u) << "the fixture must print a full pixel price";
         for (const double shift : {.04, -.07, .11}) EXPECT_EQ(draw(0, shift * c.span), cold) << "a pan";
         b.hover(QEvent::HoverMove, {220, 260});
         EXPECT_EQ(draw(0), cold) << "another pointer row";
         if (!c.tick) continue;
         b.axis.setProperty("tickSize", c.tick);
         const int warm = axes.priceAxisWidthPx();
-        EXPECT_LT(warm, cold - 40) << "as soon as the tick arrives";
+        EXPECT_LT(warm, cold - 10) << "as soon as the tick arrives";
         EXPECT_EQ(draw(c.tick), warm);
     }
+}
+
+// Whatever the instrument, a price without a tick keeps its useful digits at every zoom, and a
+// tiny one never reads as zero.
+TEST(PriceBadges, APriceWithoutATickKeepsItsUsefulDigitsAtEveryZoom) {
+    CrosshairApp app;
+    PriceUnits::instance().clearForTest();
+    struct Case { const char* symbol; double price; const char* text; };
+    for (const auto& c : {Case{"FARTCOIN-USD", .0715, "0.071500"}, Case{"BTC-USD", 101'234.56, "101,234.56"},
+                          Case{"TICK:BTC-USD", 101'234.56, "101,234.56"}, Case{"ETH-USD", 3.45678, "3.4568"},
+                          Case{"PEPE-USD", .00000504, "0.0000050400"}, Case{"DUST-USD", 1.2345e-9, "0.000000001235"}}) {
+        SCOPED_TRACE(c.symbol);
+        PriceBadges b;
+        b.show(c.symbol);
+        for (const double share : {.0007, .0113, .31, .9}) {
+            b.draw(badgeFrame(c.price, c.price * share));
+            EXPECT_EQ(b.last(), c.text) << share;
+        }
+        EXPECT_EQ(b.layers.lastPriceLabel.formats(), 1u) << "a zoom does not write the same price again";
+    }
+    PriceUnits::instance().observe("PEPE-USD", .00000504);
+    PriceBadges b;
+    b.show("PEPE-USD");
+    b.draw(badgeFrame(.00000504, .000001));
+    EXPECT_EQ(b.last(), "5.0400") << "in its unit";
+    PriceUnits::instance().clearForTest();
 }
 
 TEST(PriceBadges, APennyStocksPointerStillReadsItsPriceAtTheClosestZoom) {
@@ -7511,7 +7542,7 @@ TEST(PriceBadges, AStocksPointerReadsToTheDecimalPlaceAPixelResolves) {
     EXPECT_EQ(b.layers.crosshair.priceBadge().capacityBytes(), capacity) << "nothing allocated";
 }
 
-TEST(PriceBadges, ASuppliedTickAndEveryOtherInstrumentReadAsBefore) {
+TEST(PriceBadges, ASuppliedTickDecidesAndWithoutOneEveryInstrumentReadsAlike) {
     CrosshairApp app;
     PriceBadges b;
     b.hover(QEvent::HoverMove, {200, 100});
@@ -7526,17 +7557,15 @@ TEST(PriceBadges, ASuppliedTickAndEveryOtherInstrumentReadAsBefore) {
             EXPECT_EQ(b.pointed(), withDecimalsOf(pointer(), tick));
         }
     }
-    // No tick yet: the crypto badges and the tick chart's last price keep the row's decimals.
+    // No tick: a row is 0.0384... here, which is no price's precision.
     const auto frame = badgeFrame(345.67001342773, 11.53);
-    const double row = frame.context.raster.tick;
-    b.show("BTC-USD");
-    b.draw(frame);
-    EXPECT_EQ(b.last(), withDecimalsOf(345.67001342773, row));
-    EXPECT_EQ(b.pointed(), withDecimalsOf(pointer(), row));
-    b.show("TICK:BTC-USD");
-    b.draw(frame);
-    EXPECT_EQ(b.last(), withDecimalsOf(345.67001342773, row));
-    EXPECT_EQ(b.pointed(), withDecimalsOf(pointer(), 0.01));
+    for (const char* symbol : {"EQ:AAPL", "BTC-USD", "TICK:BTC-USD"}) {
+        SCOPED_TRACE(symbol);
+        b.show(symbol);
+        b.draw(frame);
+        EXPECT_EQ(b.last(), "345.67");
+        EXPECT_EQ(b.pointed(), withDecimalsOf(pointer(), 0.01));
+    }
     // A scaled pair keeps its unit.
     PriceUnits::instance().clearForTest();
     PriceUnits::instance().observe("PEPE-USD", 0.00000504);
@@ -7549,28 +7578,31 @@ TEST(PriceBadges, ASuppliedTickAndEveryOtherInstrumentReadAsBefore) {
 // The pointer, the camera and the price all stay: only the instrument changes.
 TEST(PriceBadges, SwitchingTheInstrumentRereadsBothBadgesUnderAStillPointer) {
     CrosshairApp app;
+    PriceUnits::instance().clearForTest();
+    PriceUnits::instance().observe("TINY-USD", 0.00504); // shown in thousandths
     PriceBadges b;
-    b.show("BTC-USD");
+    b.show("TINY-USD");
     b.hover(QEvent::HoverMove, {200, 100}); // the only pointer event
-    const auto frame = badgeFrame(345.67001342773, 11.53);
+    const auto frame = badgeFrame(0.00504, 0.001);
     b.draw(frame);
-    const auto last = b.last(), pointed = b.pointed();
-    ASSERT_GT(last.size(), 8u);
-    ASSERT_GT(pointed.size(), 8u);
-    const auto shortPointed = withDecimalsOf(b.layers.crosshair.drawn().price, 0.01);
+    const auto pointed = b.pointed();
+    EXPECT_EQ(b.last(), "5.0400");
+    EXPECT_TRUE(QString::fromStdString(pointed).startsWith("5.")) << pointed;
+    const auto plain = withDecimalsOf(b.layers.crosshair.drawn().price, 1e-6);
     for (int round = 0; round < 2; ++round) {
         SCOPED_TRACE(round);
         for (const char* stock : {"EQ:AAPL", "EQ:DLTR"}) {
             b.show(stock);
             b.draw(frame);
-            EXPECT_EQ(b.last(), "345.67") << stock;
-            EXPECT_EQ(b.pointed(), shortPointed) << stock;
+            EXPECT_EQ(b.last(), "0.0050400") << stock;
+            EXPECT_EQ(b.pointed(), plain) << stock;
         }
-        b.show("BTC-USD");
+        b.show("TINY-USD");
         b.draw(frame);
-        EXPECT_EQ(b.last(), last) << "back to the pair's own rows";
+        EXPECT_EQ(b.last(), "5.0400") << "back to the pair's own unit";
         EXPECT_EQ(b.pointed(), pointed);
     }
+    PriceUnits::instance().clearForTest();
 }
 
 namespace {

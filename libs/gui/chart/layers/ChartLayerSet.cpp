@@ -2,7 +2,6 @@
 #include "chart/core/ChartViewController.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
 #include "chart/shell/LayerVisibility.hpp"
-#include "models/ChartInstrument.hpp"
 #include "models/PriceUnits.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include <QQuickItem>
@@ -48,9 +47,7 @@ void ChartLayers::bindAxisLabels(ChartViewController& view, LayerVisibility& vis
     const auto redraw = [this, &view, &item] {
         lastPriceLabel.setCountdown(barCountdown.text());
         const auto& symbol = view.session().symbol;
-        // Live BTC candles have no heatmap tick either: a close reads to the cent at every zoom.
-        lastPriceLabel.setFormat({PriceUnits::instance().unitFor(symbol),
-                                  instrument::calendarBars(symbol) || instrument::liveSeries(symbol)});
+        lastPriceLabel.setFormat({PriceUnits::instance().unitFor(symbol)});
         item.update();
     };
     barCountdown.bind(view, redraw);

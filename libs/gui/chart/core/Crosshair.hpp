@@ -43,9 +43,8 @@ struct ZoneTable {
     bool covers(int64_t from, int64_t to) const { return !fromMs.empty() && from >= coverFromMs && to <= coverToMs; }
 };
 
-// What the GUI thread hands the render thread to format the price: the symbol's display unit,
-// and whether it is an equity (EQ:). An equity has no heatmap to supply a price tick, so its
-// camera's tick is one pixel of the span: a position's resolution, never a price's precision.
+// What the GUI thread hands the render thread about the symbol: its prices' display unit, and
+// whether it is an equity (EQ:), whose candles can end before their interval does.
 struct Format {
     sentinel::PriceDisplayUnit unit;
     bool equity = false;

@@ -4,7 +4,6 @@
 #include "SentinelLogging.hpp"
 #include "servermodel/PriceLadder.hpp"
 #include "PriceUnits.hpp"
-#include "ChartInstrument.hpp"
 #include "chart/core/CandleReadout.hpp"
 #include <algorithm>
 #include <cmath>
@@ -71,7 +70,6 @@ void PriceAxisModel::setSymbol(const QString& symbol) {
 // The unit tag reserves a column of its own. Ask for it before the labels shorten and release it
 // after they lengthen, so a switch takes one step and never passes through a narrower column.
 void PriceAxisModel::applyUnit() {
-    m_pixelDecimals = 0;
     const bool tagged = !unitLabel().isEmpty();
     if (tagged) emit unitChanged();
     recalculateTicks();
@@ -86,7 +84,6 @@ void PriceAxisModel::setTickSize(double size) {
     if (!std::isfinite(size) || size < 0.0) size = 0.0;
     if (size == m_tickSize) return;
     m_tickSize = size;
-    m_pixelDecimals = 0;
     emit tickSizeChanged();
     recalculateTicks();
 }
@@ -125,40 +122,22 @@ void PriceAxisModel::recalculateTicks() {
     if (m_columnChars != before) emit columnCharsChanged();
 }
 
-// Without a tick or a precision of its own the last price prints one pixel's price in full
-// (LastPriceLabel), usually an endless fraction: a pair until the heatmap supplies its tick, and
-// an offline replay always. The pointer prints the same or fewer decimals (CrosshairLayer).
-bool PriceAxisModel::printsPixelPrice() const {
-    return m_tickSize <= 0 && !hasOwnPrecision();
-}
-
-// A stock's and a live execution chart's last price, as ChartLayers::bindAxisLabels sets it.
-bool PriceAxisModel::hasOwnPrecision() const {
-    return instrument::calendarBars(m_symbol) || instrument::liveSeries(m_symbol);
-}
-
-int PriceAxisModel::badgeDecimals(double resolution) const {
-    // A stock or a live execution chart: its pointer reads to the decimal place one pixel resolves.
-    const double step = m_tickSize > 0 ? m_tickSize
-                      : printsPixelPrice() ? resolution : std::pow(10.0, std::floor(std::log10(resolution)));
-    return sentinel::displayDecimals(PriceUnits::instance().unitFor(m_symbol).toDisplay(step));
-}
-
 // The longest text at either end of the view, as the badges write it. Whether the pointer or the
 // last price is shown does not matter, so neither moves the plot.
-int PriceAxisModel::priceLength(double lo, double hi, int decimals) const {
+int PriceAxisModel::priceLength(double lo, double hi, double resolution) const {
     const auto unit = PriceUnits::instance().unitFor(m_symbol);
-    const auto length = [&unit](double price, int places) {
-        return int(groupedPrice(unit.toDisplay(price), places).size());
+    const auto length = [&unit](double price, double step) {
+        return int(groupedPrice(unit.toDisplay(price), sentinel::displayDecimals(unit.toDisplay(step))).size());
     };
-    if (std::abs(unit.toDisplay(lo)) < std::pow(10.0, -decimals) * 1e-6) lo = 0; // no sign for a rounding error
-    int longest = std::max(length(lo, decimals), length(hi, decimals));
-    if (m_tickSize > 0 || !hasOwnPrecision() || hi <= 0) return longest;
-    // LastPriceLabel's precision there: significant digits, so a lower price can be the longer one.
-    for (const double price : {std::clamp(hi / 10, lo, hi), hi}) {
-        const double own = chart::candle_readout::priceStep(0.01, price, unit);
-        longest = std::max(longest, length(price, sentinel::displayDecimals(unit.toDisplay(own))));
-    }
+    // Without a tick the pointer reads to the decimal place one pixel resolves (CrosshairLayer).
+    const double step = m_tickSize > 0 ? m_tickSize : std::pow(10.0, std::floor(std::log10(resolution)));
+    if (std::abs(lo) < step * 1e-6) lo = 0; // no sign for a rounding error
+    int longest = std::max(length(lo, step), length(hi, step));
+    if (m_tickSize > 0 || hi <= 0) return longest;
+    // And the last price to its own precision (LastPriceLabel): significant digits, so a lower
+    // price can be the longer one.
+    for (const double price : {std::clamp(hi / 10, lo, hi), hi})
+        longest = std::max(longest, length(price, chart::candle_readout::priceStep(0.01, price, unit)));
     return longest;
 }
 
@@ -167,14 +146,9 @@ int PriceAxisModel::priceLength(double lo, double hi, int decimals) const {
 // The labels in view always fit, whatever the badges need.
 void PriceAxisModel::updateColumnChars(double lo, double hi, double resolution) {
     const double room = 0.1 * std::max({std::abs(lo), std::abs(hi), hi - lo});
-    int decimals = badgeDecimals(resolution), roomyDecimals = decimals;
-    // Some spans divide evenly into the pixels and most do not. Keep the most decimals seen until
-    // a tick arrives, or each refit without one could take another width.
-    if (printsPixelPrice()) decimals = roomyDecimals = m_pixelDecimals = std::max(m_pixelDecimals, decimals);
-    else roomyDecimals = badgeDecimals(resolution / 1.5);
-    int needed = priceLength(lo, hi, decimals);
+    int needed = priceLength(lo, hi, resolution);
     for (const auto& tick : m_ticks) needed = std::max(needed, int(tick.label.size()));
-    const int roomy = std::max(needed, priceLength(lo - room, hi + room, roomyDecimals));
+    const int roomy = std::max(needed, priceLength(lo - room, hi + room, resolution / 1.5));
     m_columnChars = std::clamp(m_columnChars, needed, roomy);
 }
 

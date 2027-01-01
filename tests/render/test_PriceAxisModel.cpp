@@ -302,9 +302,10 @@ TEST(PriceAxisModel, ColumnHoldsTheLongestPriceInView) {
     EXPECT_EQ(ColumnAxis(0, "EQ:BRK-A").chars(4985, 5884), 8) << "5,432.10";
     EXPECT_EQ(ColumnAxis(0, "EQ:LOW").chars(.113, .134), 7) << "0.12345";
     EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(345, 345.1), 8) << "345.0667";
-    for (const char* live : {"TICK:VOLUME:BTC-USD", "TICK:LIVE:BTC-USD"})
-        EXPECT_EQ(ColumnAxis(0, live).chars(100'000, 100'400), 10) << "100,123.45";
-    EXPECT_EQ(ColumnAxis(0, "TICK:BTC-USD").chars(100'000, 100'400), 20) << "100,123.450000000000, a replay";
+    for (const char* btc : {"TICK:VOLUME:BTC-USD", "TICK:LIVE:BTC-USD", "TICK:BTC-USD", "BTC-USD"})
+        EXPECT_EQ(ColumnAxis(0, btc).chars(100'000, 100'400), 10) << btc << " 100,123.45";
+    EXPECT_EQ(ColumnAxis(0, "FARTCOIN-USD").chars(.0265, .1157), 8) << "0.071500";
+    EXPECT_EQ(ColumnAxis(0, "PEPE-USD").chars(.000003, .000007), 12) << "0.0000050400";
 }
 
 // Far past the last price's own digits, and past the 1e-9 where a step once read as whole, the
@@ -313,7 +314,6 @@ TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
     PriceUnits::instance().clearForTest();
     for (const QString& symbol : {QString("EQ:PENNY"), QString("FARTCOIN-USD")}) {
         SCOPED_TRACE(symbol.toStdString());
-        const bool stock = symbol.startsWith("EQ:");
         ColumnAxis penny(0, symbol);
         const int wide = penny.chars(.0715 - .032175, .0715 + .032175);
         int previous = 0;
@@ -328,12 +328,10 @@ TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
                 EXPECT_TRUE(ticks[i].label.startsWith("0.071")) << ticks[i].label.toStdString();
                 if (i > 0) EXPECT_NE(ticks[i].label, ticks[i - 1].label);
             }
-            if (stock) EXPECT_GT(chars, previous);
+            EXPECT_GT(chars, previous);
             previous = chars;
         }
-        // A pair still without its tick keeps its twelve decimals.
-        EXPECT_EQ(penny.chars(.0715 - .032175, .0715 + .032175), stock ? wide : 14);
-        if (!stock) continue;
+        EXPECT_EQ(penny.chars(.0715 - .032175, .0715 + .032175), wide);
         // One decimal place of the pixel, back and forth.
         EXPECT_EQ(penny.chars(.0715, .0715 + 9.1e-9), 13);
         for (int i = 0; i < 3; ++i) {
@@ -343,22 +341,23 @@ TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
     }
 }
 
-// Before its tick arrives a pair's badges print a pixel's price in full. The column holds that
-// through pans and refits, and gives the room back with the tick.
-TEST(PriceAxisModel, ColumnHoldsAPairsFullPricesUntilItsTickArrives) {
+// Before its tick arrives a pair's column holds its last price's own digits, not the fraction a
+// pixel covers. Pans and refits keep that width, and the tick narrows it at once.
+TEST(PriceAxisModel, ColumnIsSnugAndSteadyBeforeAPairsTickArrives) {
     PriceUnits::instance().clearForTest();
-    EXPECT_EQ(ColumnAxis(0, "FARTCOIN-USD").chars(.02, .11), 6) << "0.0001 a pixel: no decimals it does not show";
     ColumnAxis pair(0, "FARTCOIN-USD");
-    EXPECT_EQ(pair.chars(.0265, .1157), 14) << "0.115700000000";
-    for (const double shift : {.0003, .0041, -.0072}) EXPECT_EQ(pair.chars(.0265 + shift, .1157 + shift), 14);
-    EXPECT_EQ(pair.chars(.02, .11), 14) << "a refit whose span divides evenly";
-    EXPECT_EQ(pair.chars(.0265, .1157), 14);
+    EXPECT_EQ(pair.chars(.0265, .1157), 8) << "0.071500";
+    for (const double shift : {.0003, .0041, -.0072}) EXPECT_EQ(pair.chars(.0265 + shift, .1157 + shift), 8);
+    for (const double hi : {.11, .1134, .1171}) EXPECT_EQ(pair.chars(.02, hi), 8) << "a refit";
+    EXPECT_EQ(pair.chars(.0265, .1157), 8);
     pair.axis.setProperty("tickSize", .0002);
-    EXPECT_EQ(pair.axis.columnChars(), 6) << "0.1157, at once";
+    EXPECT_EQ(pair.axis.columnChars(), 6) << "0.1157";
     pair.axis.setProperty("tickSize", 0.0);
-    EXPECT_EQ(pair.axis.columnChars(), 14);
-    pair.axis.setProperty("symbol", "EQ:SCHG");
-    EXPECT_EQ(pair.chars(30, 36), 6) << "a stock keeps its own rule";
+    EXPECT_EQ(pair.axis.columnChars(), 8);
+
+    ColumnAxis replay(0, "TICK:BTC-USD");
+    for (const double shift : {0., 3.3, 17.9, -41.7})
+        EXPECT_EQ(replay.chars(100'980.1 + shift, 101'492.4 + shift), 10) << "101,234.56";
 }
 
 // Trades that swing the view across a digit, a sign or a decimal place must not slide the
