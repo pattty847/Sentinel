@@ -27,6 +27,12 @@ bool isTickMultiple(double step, double tick) {
     return std::abs(quotient - std::round(quotient)) <= 1e-8;
 }
 
+// Without a supplied tick the labels may use any round price: one decade below their spacing
+// keeps every ladder step (2.5 too) available, at any magnitude.
+double resolutionForSpacing(double spacing) {
+    return std::pow(10.0, std::floor(std::log10(spacing)) - 1.0);
+}
+
 } // namespace
 
 PriceAxisModel::PriceAxisModel(QObject* parent)
@@ -56,12 +62,13 @@ void PriceAxisModel::setSymbol(const QString& symbol) {
 QString PriceAxisModel::unitLabel() const { return PriceUnits::instance().label(m_symbol); }
 double PriceAxisModel::unitFactor() const { return PriceUnits::instance().unitFor(m_symbol).factor(); }
 
+// The heatmap reports 0 while it has no tick (a symbol switch, an equity): forget the old one.
 void PriceAxisModel::setTickSize(double size) {
-    if (size > 0.0 && size != m_tickSize) {
-        m_tickSize = size;
-        emit tickSizeChanged();
-        recalculateTicks();
-    }
+    if (!std::isfinite(size) || size < 0.0) size = 0.0;
+    if (size == m_tickSize) return;
+    m_tickSize = size;
+    emit tickSizeChanged();
+    recalculateTicks();
 }
 
 bool PriceAxisModel::updateEffectiveViewport() {
@@ -115,9 +122,7 @@ void PriceAxisModel::calculateTicks() {
     maxLabelCount = std::max(2, maxLabelCount);
 
     const double rawSpacing = priceRange / static_cast<double>(maxLabelCount - 1);
-    const double tickSize = (m_tickSize > 0.0)
-        ? m_tickSize
-        : (m_viewState ? m_viewState->calculateOptimalPriceResolution() : 1.0);
+    const double tickSize = m_tickSize > 0.0 ? m_tickSize : resolutionForSpacing(rawSpacing);
     if (!std::isfinite(tickSize) || tickSize <= 0.0 || !std::isfinite(rawSpacing)) {
         return;
     }

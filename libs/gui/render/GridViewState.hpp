@@ -117,8 +117,6 @@ public:
     void panDown();
     
     void enableAutoScroll(bool enabled);
-    
-    double calculateOptimalPriceResolution() const;
 
 signals:
     void viewportChanged();
