@@ -565,7 +565,8 @@ symbol's bound before the new price seeds or carries the view. `setViewport` kee
 represent and applies the rest of the request, so every zoom, pan and fit still works from there;
 a drag preview stops at the same bound. A view already past a newly known bound moves inside it. After a symbol switch the previous
 symbol's window instead stays, withheld from the heatmap, until the new price seeds or carries it
-in one change.
+in one change. A seeded or carried window the rows cannot hold is clipped to what they can, the
+price included (`nearestPrices`), so a first price always places the view.
 
 `HeatmapResolution.hpp` holds the pure policy in integer price units: the preset
 ladder `{1, 2, 2.5, 5} x 10^k`, Manual preset offering (any preset some

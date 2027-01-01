@@ -124,7 +124,8 @@ void LivePlacement::seedPrice(double bestBid, double bestAsk) {
   const double full = kSeedBandTick * kSeedBandRows;
   const double span = pct > 0 && pct < 100 ? full * pct / 100.0 : full;
   const double mid = (bestBid + bestAsk) * 0.5;
-  const double lo = mid - span * 0.5, hi = mid + span * 0.5;
+  // The band is a default, not a request: a tiny symbol's rows may hold only part of it.
+  const auto [lo, hi] = controller_.viewPtr()->nearestPrices(mid - span * 0.5, mid + span * 0.5, mid);
   const bool carry = controller_.priceFitter().priceCarry() && timeValid && controller_.flags().reseedPrice;
   if (!carry) controller_.priceFitter().priceCarry().reset();
   controller_.flags().markPriceKnown();

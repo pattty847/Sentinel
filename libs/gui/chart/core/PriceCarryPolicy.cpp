@@ -5,6 +5,7 @@
 #include "chart/core/PolicyTimer.hpp"
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace chart {
 namespace {
@@ -59,11 +60,13 @@ bool PriceCarryPolicy::apply(double now, bool liveOnly) {
     auto* view = controller_.viewPtr();
     if (!carry || !view || !(now > 0) || !std::isfinite(now)) return false;
     const double span = carry->spanRatio * now;
-    const double lo = now - carry->heightFrac * span, hi = lo + span;
+    double lo = now - carry->heightFrac * span, hi = lo + span;
     if (!std::isfinite(span) || !(span > 0) || !std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo)) {
         carry.reset();
         return false;
     }
+    // Zoomed far out on the previous symbol, the same share of this price can pass what its rows hold.
+    std::tie(lo, hi) = view->nearestPrices(lo, hi, now);
     // Consumed once the layer's price scale (and so its limits) is the new symbol's;
     // before that the limits are unknown and the carry is applied again
     // from the then current price when they arrive (limitsChanged). A live-only symbol

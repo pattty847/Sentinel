@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <cmath>
 #include <functional>
+#include <optional>
 #include <utility>
 
 class GridViewState : public QObject {
@@ -55,6 +56,11 @@ public:
     // A view past a new bound moves inside it, unless keepView: it waits for a price of its own.
     void setMaxPriceMagnitude(double magnitude, bool keepView = false);
     bool representsPrices(double priceMin, double priceMax) const;
+    // The window itself when it is representable, else the part of it that is, else every
+    // representable price. With `price`, a clipped window that misses it gives way to the last
+    // too. For windows the chart chooses (a seed, a carry), which must replace the stored one.
+    std::pair<double, double> nearestPrices(double priceMin, double priceMax,
+                                            std::optional<double> price = std::nullopt) const;
     // Zoom-in floors (<= 0: none; the legacy renderer sets none). Only the zoom
     // handlers apply them: a zoom-in step stops at the minimum span, a direct
     // viewport is not widened. Setting them does not change the viewport.

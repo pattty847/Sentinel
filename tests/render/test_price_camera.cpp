@@ -524,6 +524,91 @@ TEST_F(PriceCameraTest, ASymbolSwitchIsNeverBoundedByThePreviousSymbolsRows) {
     EXPECT_GT(unheld, 0) << "a switch to much finer rows is among them";
 }
 
+// The first price of a symbol always replaces the previous symbol's window (or the startup
+// placeholder), also when the default band or the carried window passes what its rows hold.
+TEST_F(PriceCameraTest, AFirstPriceAlwaysPlacesTheView) {
+    struct Product { const char* symbol; double price, scale, native; };
+    const Product pepe{"PEPE-USD", 1e-5, 1e8, 1e-8}, btc{"BTC-USD", 100'000, 100, 1};
+    c.priceCarry().setTimerFactoryForTest([](std::function<void()>) { return std::make_unique<IdleTimer>(); });
+    const auto hold = [&](const Product& p) {
+        env.scale = p.scale;
+        env.native = p.native;
+        env.tick = p.native;
+        env.current = true;
+    };
+    // As the shell: every viewport change reaches the heatmap.
+    QObject::connect(&v, &GridViewState::viewportChanged, &c, [this] { c.syncGpuView(); });
+    const auto placed = [&](const GridViewState& view, double price) {
+        EXPECT_TRUE(view.representsPrices(view.getMinPrice(), view.getMaxPrice()));
+        EXPECT_LE(view.getMinPrice(), price);
+        EXPECT_GE(view.getMaxPrice(), price);
+        EXPECT_TRUE(env.heatmapPriceKnown);
+    };
+    enum Mode { Manual, Auto, CancelledCarry };
+    struct Case { const Product &from, &to; double lo, hi; Mode mode; };
+    const Case cases[] = {
+        {btc, pepe, 97'500, 102'500, Auto},
+        {btc, pepe, 97'500, 102'500, CancelledCarry},
+        {pepe, btc, -.12, .12, Manual},  // 12,000 prices each way
+        {pepe, btc, .03, .3, Manual},    // the price off screen, the carried window partly past the rows
+        {pepe, btc, .1, .3, Manual},     // and wholly past them
+    };
+    for (const auto& test : cases) for (const bool priceFirst : {true, false}) for (const bool withCandles : {false, true}) {
+        if (withCandles && test.mode != Auto) continue;
+        SCOPED_TRACE(testing::Message() << test.from.symbol << " [" << test.lo << ", " << test.hi << "] mode=" << test.mode
+                                        << " priceFirst=" << priceFirst << " candles=" << withCandles);
+        c.priceFitter().setCandleSource(nullptr);
+        hold(test.from);
+        c.session().setSymbol(test.from.symbol);
+        c.session().bookMid = test.from.price;
+        c.flags().markPriceKnown();
+        c.applyGpuLimits();
+        reset(test.lo, test.hi);
+        ASSERT_DOUBLE_EQ(v.getMaxPrice(), test.hi);
+        v.setAutoPriceScale(test.mode == Auto);
+        c.leaveSymbol();
+        c.priceCarry().capture();
+        c.session().setSymbol(test.to.symbol);
+        c.priceCarry().stop();
+        c.flags().reseedPrice = true;
+        env.current = false;
+        env.tick = 0;
+        c.symbolSwitched();
+        if (withCandles) c.priceFitter().setCandleSource(&candles);
+        const auto grid = [&] {
+            hold(test.to);
+            c.commands().onHeatmapLimits();
+        };
+        if (!priceFirst) grid();
+        if (test.mode == CancelledCarry) c.priceCarry().priceInteracted();
+        c.livePlacement().setLiveBookTop(test.to.price * .9999, test.to.price * 1.0001);
+        if (priceFirst) grid(); // until then no row bounds the exact carry
+        placed(v, test.to.price);
+        if (withCandles) EXPECT_LT(v.getMaxPrice(), 2 * candles.high) << "the candles are fitted, not the band";
+        settle();
+        const double before = span();
+        c.zoom().zoomPriceClicks(1, 200);
+        EXPECT_LT(span(), before) << "the view works from here";
+        if (&test.to != &pepe) continue;
+        env.scale = 1e10; // finer rows than the placed band fits
+        env.native = 1e-10;
+        c.applyGpuLimits();
+        placed(v, test.to.price);
+    }
+    // A cold start on a tiny symbol, its grid known before its price.
+    hold(pepe);
+    env.heatmapPriceKnown = false;
+    chart::ChartViewController cold{env, env, env, published};
+    cold.session().setSymbol(pepe.symbol);
+    cold.session().timeframeMs = 1000;
+    cold.session().lastTradeMs = 99999;
+    cold.commands().onHeatmapLimits();
+    cold.livePlacement().setLiveBookTop(pepe.price * .9999, pepe.price * 1.0001);
+    EXPECT_TRUE(cold.viewPtr()->isTimeWindowValid());
+    placed(*cold.viewPtr(), pepe.price);
+    c.priceFitter().setCandleSource(&candles);
+}
+
 TEST_F(PriceCameraTest, DelayedTickInteractionFuzzBoundsEachStepAcrossZero) {
     int clampedSteps = 0;
     for (uint32_t seed = 0; seed < 32; ++seed) {

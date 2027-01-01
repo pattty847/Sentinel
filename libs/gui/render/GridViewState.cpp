@@ -107,14 +107,22 @@ void GridViewState::setMaxPriceMagnitude(double magnitude, bool keepView) {
     if (magnitude == m_maxPriceMagnitude) return;
     m_maxPriceMagnitude = magnitude;
     if (keepView || !m_timeWindowValid || !(m_maxPrice > m_minPrice) || representsPrices(m_minPrice, m_maxPrice)) return;
-    // Only a view past the new prices moves: to the part of it inside them, else all of them.
-    double lo = std::clamp(m_minPrice, -magnitude, magnitude), hi = std::clamp(m_maxPrice, -magnitude, magnitude);
-    if (!representsPrices(lo, hi)) lo = -magnitude, hi = magnitude;
+    // Only a view past the new prices moves.
+    const auto [lo, hi] = nearestPrices(m_minPrice, m_maxPrice);
     setViewport(m_visibleTimeStart_ms, m_visibleTimeEnd_ms, lo, hi, true);
 }
 
 bool GridViewState::representsPrices(double priceMin, double priceMax) const {
     return chart::representablePriceWindow(priceMin, priceMax, m_maxPriceMagnitude);
+}
+
+std::pair<double, double> GridViewState::nearestPrices(double priceMin, double priceMax,
+                                                       std::optional<double> price) const {
+    if (representsPrices(priceMin, priceMax)) return {priceMin, priceMax};
+    const double most = m_maxPriceMagnitude;
+    const double lo = std::clamp(priceMin, -most, most), hi = std::clamp(priceMax, -most, most);
+    const bool shown = !price || (*price >= lo && *price <= hi);
+    return shown && representsPrices(lo, hi) ? std::pair{lo, hi} : std::pair{-most, most};
 }
 
 qint64 GridViewState::dragShiftMs(qint64 spanMs) const {
