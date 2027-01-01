@@ -144,7 +144,7 @@ TEST_F(RecentFit, ShowsEveryCandleOfAShortSeries) {
 
 TEST_F(RecentFit, KeepsTheNewestCandlesWithinTheCameraLimit) {
     for (int i = 0; i < 300; ++i) candles.add(i * 1000, (i + 1) * 1000, 90, 110);
-    view.setMaxSpans(50000, 0);
+    view.setMaxTimeSpan(50000);
     ASSERT_TRUE(commands.fitRecentCandles());
     EXPECT_EQ(view.getVisibleTimeEnd() - view.getVisibleTimeStart(), 50000);
     expectPaddingAfter(300000);
@@ -387,15 +387,17 @@ TEST_F(Pan, AnExecutionAxisAndAMouseDragKeepTheirOwnMovement) {
     EXPECT_FALSE(pan.moving());
 }
 
-TEST_F(Pan, TheZeroPriceFloorHoldsTheSpan) {
+TEST_F(Pan, AHeldKeyPassesZeroAndReversesAtOnce) {
     view.setViewport(0, 100000, 2, 102); // $2 is 8 px, less than one step
     press(Qt::Key_Down);
+    EXPECT_NEAR(view.getMinPrice(), -3, 1e-9);
     run(600);
-    EXPECT_NEAR(view.getMinPrice(), 0, 1e-9);
-    EXPECT_NEAR(view.getMaxPrice(), 100, 1e-9);
+    EXPECT_LT(view.getMinPrice(), -4);
+    EXPECT_NEAR(view.getMaxPrice() - view.getMinPrice(), 100, 1e-9);
     release(Qt::Key_Down);
+    const double low = view.getMinPrice();
     press(Qt::Key_Up);
-    EXPECT_NEAR(view.getMinPrice(), 5, 1e-9) << "no debt from the floor";
+    EXPECT_NEAR(view.getMinPrice(), low + 5, 1e-9);
 }
 
 TEST_F(Pan, WithoutAKnownPriceOnlyTimeMoves) {

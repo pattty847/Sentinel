@@ -44,16 +44,6 @@ int maxColumnPixels(double tfMs) {
 }
 
 namespace {
-// The origin is measured in device pixels from price zero. Constrain the origin,
-// not just the reported bounds: mappings and shaders must also put zero at the bottom.
-void floorPriceCamera(RasterCamera& cam) {
-    if (cam.topF > double(cam.heightDev) && cam.drawnMinPrice >= 0) return;
-    cam.topF = double(cam.heightDev);
-    cam.topRowIndex = cam.heightDev;
-    cam.drawnMinPrice = 0.0;
-    cam.drawnMaxPrice = double(cam.heightDev) * cam.tick / cam.rowPxF;
-}
-
 // The drawn window and validity of a free camera from its continuous form.
 void finishFree(RasterCamera &cam) {
     cam.free = true;
@@ -67,7 +57,6 @@ void finishFree(RasterCamera &cam) {
     cam.drawnEndMs = cam.drawnStartMs + double(cam.widthDev) * cam.tfMs / cam.colPxF;
     cam.drawnMaxPrice = cam.topF * cam.tick / cam.rowPxF;
     cam.drawnMinPrice = cam.drawnMaxPrice - double(cam.heightDev) * cam.tick / cam.rowPxF;
-    floorPriceCamera(cam);
     cam.valid = std::isfinite(cam.drawnStartMs) && std::isfinite(cam.drawnEndMs) && std::isfinite(cam.drawnMinPrice) &&
                 std::isfinite(cam.drawnMaxPrice) && cam.drawnEndMs > cam.drawnStartMs &&
                 cam.drawnMaxPrice > cam.drawnMinPrice && cam.rowPxF > 0 && cam.colPxF > 0;
@@ -120,7 +109,6 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     cam.colPxF = C;
     cam.topF = double(cam.topRowIndex);
     cam.leftF = double(cam.leftColIndex);
-    floorPriceCamera(cam);
     const double minCol = double(cam.widthDev) * in.tfMs / cam.maxTimeSpanMs;
     const bool freeTime = beyondDensity || rCol < 1 || C < minCol || (timeSpan >= cam.maxTimeSpanMs && C != minCol);
     if (freeTime) {
@@ -134,8 +122,7 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     if (freePrice) {
         // Not a whole-row view: the price axis rests on exactly the stored window.
         cam.rowPxF = rRow;
-        cam.topF = (in.minPrice == 0 ? double(cam.heightDev)
-                                    : fracY * double(cam.heightDev) + anchorPrice * rRow / tick) + double(std::llround(dragY));
+        cam.topF = fracY * double(cam.heightDev) + anchorPrice * rRow / tick + double(std::llround(dragY));
     }
     if (freeTime || freePrice) { finishFree(cam); return cam; }
     cam.valid = std::isfinite(cam.drawnStartMs) && std::isfinite(cam.drawnEndMs) && std::isfinite(cam.drawnMinPrice) &&
@@ -157,8 +144,7 @@ RasterCamera continuousRaster(const RasterInputs &in) {
     const double dragX = std::isfinite(in.dragLogicalPx.x()) ? double(std::llround(in.dragLogicalPx.x() * cam.dpr)) : 0;
     const double dragY = std::isfinite(in.dragLogicalPx.y()) ? double(std::llround(in.dragLogicalPx.y() * cam.dpr)) : 0;
     cam.leftF = anchorTime * cam.colPxF / in.tfMs - fracX * double(cam.widthDev) - dragX;
-    cam.topF = (in.minPrice == 0 ? double(cam.heightDev)
-                                : fracY * double(cam.heightDev) + anchorPrice * cam.rowPxF / cam.tick) + dragY;
+    cam.topF = fracY * double(cam.heightDev) + anchorPrice * cam.rowPxF / cam.tick + dragY;
     finishFree(cam);
     return cam;
 }
@@ -229,12 +215,7 @@ RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, doub
     const double sx = std::exp(std::log(sx0) * (1.0 - e) + std::log(sx1) * e);
     const double sy = std::exp(std::log(sy0) * (1.0 - e) + std::log(sy1) * e);
     const double ax = from.xDev(anchorTimeMs) + (to.xDev(anchorTimeMs) - from.xDev(anchorTimeMs)) * e;
-    // Yield the cursor only if its target would cross zero. A target rounded down
-    // to zero still needs the ordinary subpixel anchor interpolation, or its last
-    // frame would jump from just above zero to the rounded resting origin.
-    const double ay0 = from.yDev(anchorPrice);
-    const bool yieldsToFloor = to.drawnMinPrice == 0 && ay0 + anchorPrice * sy1 <= to.heightDev;
-    const double ay = yieldsToFloor ? ay0 : ay0 + (to.yDev(anchorPrice) - ay0) * e;
+    const double ay = from.yDev(anchorPrice) + (to.yDev(anchorPrice) - from.yDev(anchorPrice)) * e;
     cam.colPxF = sx * to.tfMs;
     cam.rowPxF = sy * to.tick;
     cam.leftF = anchorTimeMs * sx - ax;
@@ -245,9 +226,6 @@ RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, doub
 
 RasterCamera withMinRows(RasterCamera cam, double minRowPx, double anchorPrice) {
     if (!cam.valid || !(cam.rowPxF < minRowPx) || !(minRowPx > 0) || !std::isfinite(anchorPrice)) return cam;
-    // Coverage may hold the scale while a coarser tick is pending. At the floor,
-    // zero stays at the bottom; the cursor anchor has already yielded.
-    if (cam.drawnMinPrice == 0) anchorPrice = 0;
     const double y = cam.yDev(anchorPrice);
     cam.rowPxF = minRowPx;
     cam.topF = y + anchorPrice * minRowPx / cam.tick;
@@ -270,7 +248,6 @@ RasterCamera shiftedRaster(RasterCamera cam, double dxDev, double dyDev) {
         cam.drawnEndMs = cam.drawnStartMs + double(cam.widthDev) * cam.tfMs / cam.colPx;
         cam.drawnMaxPrice = double(cam.topRowIndex) * cam.tick / cam.rowPx;
         cam.drawnMinPrice = cam.drawnMaxPrice - double(cam.heightDev) * cam.tick / cam.rowPx;
-        floorPriceCamera(cam);
     }
     return cam;
 }

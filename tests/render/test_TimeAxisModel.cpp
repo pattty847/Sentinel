@@ -505,7 +505,7 @@ TEST_F(TimeAxisModelZone, ClippedJanuaryDoesNotCountAsTheYear) {
 // Past the 100-year step the series continues (200, 500, 1000 ... years) on
 // anchored years, so even 4,000 years fit without the leftmost-32 cut.
 TEST_F(TimeAxisModelZone, MillenniaStayWithinCapacityAndAnchored) {
-    view.setMaxSpans(4100.0 * 365.25 * kDay, 1e9);
+    view.setMaxTimeSpan(4100.0 * 365.25 * kDay);
     const auto list = freshTicks(view, utcMs(2000, 1, 1, 0), utcMs(6000, 1, 1, 0), 1200);
     SCOPED_TRACE(labels(list).join(' ').toStdString());
     EXPECT_LE(list.size(), 15u);

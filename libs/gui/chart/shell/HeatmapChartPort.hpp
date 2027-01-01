@@ -4,11 +4,16 @@
 
 class UnifiedGridRenderer;
 
-namespace heatmap::gpu {
-class HeatmapGpuLayer;
+namespace heatmap {
+struct SpanSet;
+namespace gpu { class HeatmapGpuLayer; }
 }
 
 namespace chart {
+
+// The finest row of the symbol's grids a snapshot carries, in price: its columns' native ticks
+// and the grids the recorder uses now (0: none known).
+double finestNativeTick(const heatmap::SpanSet& snapshot);
 
 class HeatmapChartPort final : public IChartEnvironment, public ITickOracle, public IHeatmapViewSink, public ITickAuthority {
 public:
@@ -43,6 +48,11 @@ public:
 private:
     UnifiedGridRenderer& item_;
     heatmap::gpu::HeatmapGpuLayer* layer_;
+    double nativeTick() const;
+    // finestNativeTick of the snapshot it was last read for: limits() is asked every frame.
+    mutable const heatmap::SpanSet* nativeOf_ = nullptr;
+    mutable uint64_t nativeVersion_ = 0;
+    mutable double nativeTick_ = 0;
 };
 
 } // namespace chart

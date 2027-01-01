@@ -119,11 +119,9 @@ public:
     FrameInputs frameInputs(const QRectF& bounds, double dpr, int64_t activeTimeframeMs,
                             const std::function<int64_t()>& clock, FrameContext::OverlayActivationSet overlays) const;
 
-    // Installs the zoom limits and gives the heatmap the reference price they use
+    // Installs the view limits and gives the heatmap the reference price
     // (IHeatmapViewSink::setReferencePrice).
     void applyGpuLimits();
-    // The price zoom limits now (PriceCameraLimits): the data's finest preset and the price.
-    PriceSpanLimits priceLimits();
     // The reference price now (PriceCameraLimits referencePrice; 0 = unknown).
     double referencePriceNow();
     void syncGpuView();
@@ -141,6 +139,7 @@ signals:
     void candlesChanged(const QString& symbol, int64_t timeframeMs);
 
 private:
+    void installPriceRange(const SpanLimits& limits);
     IChartEnvironment& environment_;
     IHeatmapViewSink& sink_;
     std::unique_ptr<GridViewState> view_;

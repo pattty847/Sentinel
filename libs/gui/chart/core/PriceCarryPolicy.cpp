@@ -5,6 +5,7 @@
 #include "chart/core/PolicyTimer.hpp"
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace chart {
 namespace {
@@ -59,17 +60,19 @@ bool PriceCarryPolicy::apply(double now, bool liveOnly) {
     auto* view = controller_.viewPtr();
     if (!carry || !view || !(now > 0) || !std::isfinite(now)) return false;
     const double span = carry->spanRatio * now;
-    const double lo = now - carry->heightFrac * span, hi = lo + span;
+    double lo = now - carry->heightFrac * span, hi = lo + span;
     if (!std::isfinite(span) || !(span > 0) || !std::isfinite(lo) || !std::isfinite(hi) || !(hi > lo)) {
         carry.reset();
         return false;
     }
+    // Zoomed far out on the previous symbol, the same share of this price can pass what its rows hold.
+    std::tie(lo, hi) = view->nearestPrices(lo, hi, now);
     // Consumed once the layer's price scale (and so its limits) is the new symbol's;
-    // before that the limits are unknown (no clamp) and the carry is applied again
+    // before that the limits are unknown and the carry is applied again
     // from the then current price when they arrive (limitsChanged). A live-only symbol
     // (no recorded availability) never gets one: kCarryLiveOnlyWaitMs after the first
-    // pending apply, the carry is applied from the live price and consumed, with no
-    // Manual max span (the limits stay unknown).
+    // pending apply, the carry is applied from the live price and consumed (the limits
+    // stay unknown).
     const bool confirmed = liveOnly || (environment_.attached() && environment_.priceScaleCurrent());
     sLog_Render("price carry applied: now=" << now << " price=[" << lo << ".." << hi << "] confirmed=" << confirmed
                 << " liveOnly=" << liveOnly);
@@ -80,7 +83,7 @@ bool PriceCarryPolicy::apply(double now, bool liveOnly) {
         waitForScale();
     }
     controller_.setGpuViewportSelf(view->getVisibleTimeStart(), view->getVisibleTimeEnd(), lo, hi, true);
-    if (confirmed) controller_.applyGpuLimits(); // the window is this symbol's now: its price limit
+    if (confirmed) controller_.applyGpuLimits(); // the window is this symbol's now: its reference price
     return true;
 }
 

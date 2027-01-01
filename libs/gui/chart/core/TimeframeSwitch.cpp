@@ -175,11 +175,10 @@ void TimeframeSwitch::apply(const TimeframeSwitchInputs& in, const TimeframeSwit
     auto& padding = controller_.livePlacement().followPadding();
     if (in.following) padding = plan.followPadding;
     const auto limits = environment_.limits();
-    const auto price = controller_.priceLimits();
-    view->setMinSpans(limits.minTimeMs, price.minSpan);
+    view->setMinSpans(limits.minTimeMs, minPriceSpan(limits.finestTick));
     view->setRasterAnchor(plan.anchorFracX, view->rasterAnchor().fracY);
-    view->setViewportAndMaxSpans(plan.start, plan.end, view->getMinPrice(), view->getMaxPrice(),
-                                 heatmap::cameraTimeSpanMs(in.nextTfMs, limits.maxTimeMs), price.maxSpan);
+    view->setViewportAndMaxTimeSpan(plan.start, plan.end, view->getMinPrice(), view->getMaxPrice(),
+                                    heatmap::cameraTimeSpanMs(in.nextTfMs, limits.maxTimeMs));
     if (in.following && padding) padding->placement = view->placementVersion();
 }
 } // namespace chart

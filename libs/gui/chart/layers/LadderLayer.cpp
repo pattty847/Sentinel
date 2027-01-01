@@ -187,7 +187,8 @@ void LadderLayer::sync(const ChartFrame& frame) {
     drawing_ = drawable(frame);
     if (frame.context.overlays.ladderPx <= 0 || !cam.valid || !(cam.tick > 0)) return;
     // Built for another frame (tick, rows or drag): ask the feed once per snapshot.
-    const auto window = ladderWindow(cam.drawnMinPrice, cam.drawnMaxPrice, cam.tick);
+    const auto window = marketWindow(cam.drawnMinPrice, cam.drawnMaxPrice, cam.tick);
+    if (window.hi < 0) return; // no row can be in view
     const auto& s = *current_;
     if (drawing_ && window.lo >= s.binLo && window.hi < s.binLo + s.rowCount) return;
     const bool sameFrame = s.evalTick == cam.tick && s.evalLo == window.lo && s.evalHi == window.hi;

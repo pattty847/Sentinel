@@ -77,14 +77,13 @@ private:
     double height() const;
     std::pair<double, double> zoomFrac(double x, double y) const;
     std::pair<double, double> columnLimits(double W, double tf) const;
-    static double zoomOutLimit(double maximum, double current);
     double storedPriceSpan() const;
+    Axes joinFromPicture(const chart_raster::RasterCamera& cam, double factor, Axes joins) const;
     bool keepsDirection(chart_raster::RowRung row, int clicks, double heightDev) const;
     chart_raster::RowRung releasePriceRung(const chart_raster::RasterCamera& from,
                                            const chart_raster::TickAt& tickAt, int clicks) const;
     static double clampTimeSpan(double span, double current, double maximum, double minimum);
     double clampPriceSpan(double span, double current) const;
-    static double clampSpan(double span, double current, double maximum, double minimum, int clicks);
     void postZoom(bool price);
     chart_raster::RowRung clickPriceFallback(chart_raster::RowRung row,
                                             chart_raster::RowRung baseRow, int clicks, bool price) const;

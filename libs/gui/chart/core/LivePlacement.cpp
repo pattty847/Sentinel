@@ -124,7 +124,8 @@ void LivePlacement::seedPrice(double bestBid, double bestAsk) {
   const double full = kSeedBandTick * kSeedBandRows;
   const double span = pct > 0 && pct < 100 ? full * pct / 100.0 : full;
   const double mid = (bestBid + bestAsk) * 0.5;
-  const double lo = mid - span * 0.5, hi = mid + span * 0.5;
+  // The band is a default, not a request: a tiny symbol's rows may hold only part of it.
+  const auto [lo, hi] = controller_.viewPtr()->nearestPrices(mid - span * 0.5, mid + span * 0.5, mid);
   const bool carry = controller_.priceFitter().priceCarry() && timeValid && controller_.flags().reseedPrice;
   if (!carry) controller_.priceFitter().priceCarry().reset();
   controller_.flags().markPriceKnown();
@@ -279,7 +280,7 @@ void LivePlacement::setLiveBookTop(double bestBid, double bestAsk) {
   session.bookMidValid = std::isfinite(bestBid) && std::isfinite(bestAsk) && bestBid > 0 && bestAsk >= bestBid;
   if (session.bookMidValid) session.bookMid = (bestBid + bestAsk) * 0.5;
   seedGpuViewport(bestBid, bestAsk);
-  controller_.applyGpuLimits(); // the zoom-out limit follows the price
+  controller_.applyGpuLimits(); // keeps the reference price current
   controller_.midLock().targetChanged();
   if (!hadPrice && session.bookMidValid) emit priceSourceChanged();
 }
@@ -309,7 +310,7 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
     emit lineMayMove();
     followTrade(previousTradeMs);
   }
-  controller_.applyGpuLimits(); // the zoom-out limit follows the price
+  controller_.applyGpuLimits(); // keeps the reference price current
   controller_.midLock().targetChanged(); // the lock's target while the book is one-sided
   if (!hadPrice && controller_.session().lastTrade > 0) emit priceSourceChanged();
 }

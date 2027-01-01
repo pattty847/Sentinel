@@ -67,6 +67,7 @@ private:
         double lo, hi;
         bool follow;
     };
+    bool hasPriceWindow(const ViewportRequest& request) const;
     bool resolveFlags(const ViewportRequest& request);
     RequestWindow resolveWindow(const ViewportRequest& request, qint64 start0, qint64 end0, bool follow);
     void commit(const RequestWindow& window);

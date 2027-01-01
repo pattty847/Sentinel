@@ -1383,7 +1383,7 @@ TEST(FootprintFixed, MixedWholeNativeBinsStayOnTenWhateverTheCameraTick) {
     for (double tick : {1., 2., 5., 3., 20., 0.}) {
         SCOPED_TRACE(tick);
         frame.raster = chart_raster::computeRaster({0, 3000, 0, 40, {}, 1000, tick, 300, 119, 1.25}, {});
-        // Exercise signed prices in the grouper independently of the chart's zero price floor.
+        // A window on both sides of zero.
         frame.raster.drawnMinPrice = -20; frame.raster.drawnMaxPrice = 20;
         ASSERT_TRUE(chart::FlowFeed::binFixed(*out, series, frame, {10, 1}));
         EXPECT_EQ(out->tick, frame.raster.tick);

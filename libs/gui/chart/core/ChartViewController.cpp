@@ -49,7 +49,6 @@ ChartViewController::ChartViewController(IChartEnvironment& environment, IHeatma
       priceCarry_(*this, environment), timeframeSwitch_(*this, environment, published), commands_(*this, environment),
       midLock_(*this, environment), keyboardPan_(*this, environment), timeAxis_(*this, published) {
     livePlacement_.setApplyPriceCarry([this](double mid) { return priceCarry_.apply(mid); });
-    view_->setPanFloor([this] { return camera_.panFloor(); });
 }
 
 void ChartViewController::setTimeframe(int64_t next) {
@@ -76,6 +75,8 @@ void ChartViewController::leaveSymbol() {
 
 void ChartViewController::symbolSwitched() {
     timeAxis_.enter();
+    // Before the new price seeds or carries the view: the previous symbol's rows do not bound it.
+    if (environment_.attached()) installPriceRange(environment_.limits());
     livePlacement_.symbolSwitched();
     emit livePlacement_.lineMayMove();
     syncGpuView(); // the layer plans the inherited view for the new symbol
@@ -86,10 +87,21 @@ void ChartViewController::applyGpuLimits() {
     if (!environment_.attached() || flags().limitsDeferred) return;
     const auto limits = environment_.limits();
     const double reference = referencePriceNow();
-    const auto price = priceSpanLimits(limits.finestTick, reference);
-    view_->setMinSpans(limits.minTimeMs, price.minSpan);
-    view_->setMaxSpans(heatmap::cameraTimeSpanMs(session_.timeframeMs, limits.maxTimeMs), price.maxSpan);
+    view_->setMinSpans(limits.minTimeMs, minPriceSpan(limits.finestTick));
+    view_->setMaxTimeSpan(heatmap::cameraTimeSpanMs(session_.timeframeMs, limits.maxTimeMs));
+    installPriceRange(limits);
     sink_.setReferencePrice(reference);
+}
+
+// Until the symbol's own scale arrives the environment still holds the previous symbol's.
+// Until its price does, the stored window is the previous symbol's: the seed or carry replaces
+// it in one change, so a bound it does not fit leaves it and only withholds it from the heatmap.
+void ChartViewController::installPriceRange(const SpanLimits& limits) {
+    const bool pending = flags().reseedPrice;
+    view_->setMaxPriceMagnitude(maxPriceMagnitude(limits.finestNativeTick,
+                                                  environment_.priceScaleCurrent() ? environment_.priceScale() : 0),
+                                pending);
+    if (pending && !view_->representsPrices(view_->getMinPrice(), view_->getMaxPrice())) syncGpuView();
 }
 
 double ChartViewController::referencePriceNow() {
@@ -101,17 +113,13 @@ double ChartViewController::referencePriceNow() {
         [this] { return priceFitter_.newestClose(); });
 }
 
-PriceSpanLimits ChartViewController::priceLimits() {
-    return priceSpanLimits(environment_.attached() ? environment_.limits().finestTick : 0.0, referencePriceNow());
-}
-
 void ChartViewController::syncGpuView() {
     if (!environment_.attached() || !view_->isTimeWindowValid()) return;
     const auto [start, end] = realWindow({view_->getVisibleTimeStart(), view_->getVisibleTimeEnd()});
     heatmap::gpu::ViewWindow view{static_cast<double>(start), static_cast<double>(end), view_->getMinPrice(),
                                   view_->getMaxPrice()};
     // Source admission uses the stored integer-ms span, never a rounded rest/glide.
-    sink_.setView(view, flags().priceKnown);
+    sink_.setView(view, flags().priceKnown && view_->representsPrices(view.priceLo, view.priceHi));
 }
 
 void ChartViewController::setGpuViewportSelf(qint64 start, qint64 end, double priceMin, double priceMax,

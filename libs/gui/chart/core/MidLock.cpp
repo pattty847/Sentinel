@@ -77,8 +77,7 @@ void MidLock::targetChanged() {
     const auto goal = target();
     if (!goal) return;
     const double lo = view->getMinPrice(), hi = view->getMaxPrice();
-    const double flooredCentre = std::max(*goal, (hi - lo) * 0.5);
-    if (std::abs(flooredCentre - (lo + hi) * 0.5) <= deadBand(hi - lo)) return;
+    if (std::abs(*goal - (lo + hi) * 0.5) <= deadBand(hi - lo)) return;
     wake();
 }
 
@@ -123,7 +122,6 @@ void MidLock::advance(qint64 nowMs) {
 }
 
 void MidLock::step(double goal, qint64 dtMs) {
-    goal = std::max(goal, span_ * 0.5); // a lower mid has the same zero-bottomed target window
     const double eps = deadBand(span_);
     double x = centre_ - goal, v = velocity_;
     if (std::abs(x) > eps && dtMs > 0) {
@@ -152,7 +150,7 @@ void MidLock::write() {
     writtenLo_ = lo; // the change this write emits is the lock's own (no wake)
     writtenHi_ = hi;
     controller_.setGpuViewportSelf(view->getVisibleTimeStart(), view->getVisibleTimeEnd(), lo, hi, true);
-    writtenLo_ = view->getMinPrice(); // after any span clamp
+    writtenLo_ = view->getMinPrice(); // as stored
     writtenHi_ = view->getMaxPrice();
 }
 

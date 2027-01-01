@@ -882,6 +882,34 @@ TEST(ChartRasterZoom, TheContinuousCameraDrawsTheStoredViewExactly) {
     EXPECT_NEAR(cam.drawnMinPrice, in.minPrice, 1e-6);
 }
 
+// Zero is an ordinary price: windows across it, ending at it and wholly below it are drawn
+// as stored at rest, in a pinch, under a drag, on another surface and with the scale held.
+TEST(ChartRaster, WindowsOnEitherSideOfZeroDrawAsStored) {
+    for (const double dpr : {1.0, 2.0}) for (const double top : {0.05, 0.0, -0.02}) {
+        SCOPED_TRACE(testing::Message() << "dpr " << dpr << " top " << top);
+        auto in = viewOf(4, 8, 0.001, double(kMinute), 640, 320, dpr, top, kEpoch);
+        for (const RasterCamera& cam : {computeRaster(in, {}), continuousRaster(in),
+                                        onSurface(computeRaster(in, {}), 2 * dpr, int(1280 * dpr), int(640 * dpr))}) {
+            ASSERT_TRUE(cam.valid);
+            EXPECT_NEAR(cam.drawnMaxPrice, top, 1e-12);
+            EXPECT_NEAR(cam.drawnMinPrice, in.minPrice, 1e-12);
+            EXPECT_NEAR(cam.yDev(0), top * cam.pxPerPrice(), 1e-6);
+            const auto mapping = toMapping(cam);
+            EXPECT_NEAR(mapping.viewMinPrice, in.minPrice, 1e-12);
+            EXPECT_NEAR(mapping.priceToScreenY(0) * cam.dpr, cam.yDev(0), 1e-6);
+        }
+        const RasterCamera rest = computeRaster(in, {});
+        const RasterCamera held = withMinRows(rest, 8, 0.01);
+        EXPECT_NEAR(held.pxPerPrice(), 2 * rest.pxPerPrice(), 1e-6);
+        EXPECT_NEAR(held.yDev(0.01), rest.yDev(0.01), 1e-6);
+        in.dragLogicalPx = {0, -30};
+        for (const RasterCamera& dragged : {computeRaster(in, {}), continuousRaster(in), shiftedRaster(rest, 0, -30 * dpr)}) {
+            EXPECT_NEAR(dragged.yDev(0), rest.yDev(0) - 30 * dpr, 1e-6);
+            EXPECT_NEAR(dragged.drawnMinPrice, in.minPrice - 30 * dpr / rest.pxPerPrice(), 1e-12);
+        }
+    }
+}
+
 // Follow-live: no shift within one drawn pixel of the target (or past it), else whole
 // buckets.
 TEST(ChartRasterZoom, FollowShiftsByWholeBucketsOutsideOneDrawnPixel) {

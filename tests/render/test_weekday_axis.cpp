@@ -409,7 +409,7 @@ TEST_F(DailyStock, AFollowingViewStaysAtTheLiveEdgeThroughAToggle) {
     c.timeAxis().setSkipWeekends(true);
     EXPECT_EQ(dates(), window);
     // The widest weekday view covers more dates than an elapsed one can. The live edge stays.
-    view.setMaxSpans(200.0 * kDay, 0);
+    view.setMaxTimeSpan(200.0 * kDay);
     c.commands().setViewport(newYork(2026, 4, 1), window.second, 50, 150);
     view.enableAutoScroll(true);
     ASSERT_GT(dates().second - dates().first, 200 * kDay);
@@ -488,7 +488,7 @@ TEST_F(DailyStock, TheRecentFitReachesAsFarBackAsTheWidestWeekdayView) {
     select("EQ:AAPL");
     page();
     c.commands().setViewport(newYork(2026, 12, 7), newYork(2027, 1, 1), 50, 150);
-    view.setMaxSpans(110.0 * kDay, 0); // 154 elapsed days
+    view.setMaxTimeSpan(110.0 * kDay); // 154 elapsed days
     ASSERT_TRUE(c.commands().fitRecentCandles());
     EXPECT_NEAR(candlesInView(), 100, 1);
 }
