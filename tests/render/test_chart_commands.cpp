@@ -1,5 +1,6 @@
 // Real chart scene and event delivery, with no network, recording or system clipboard.
 #include "../support/TestPaths.hpp"
+#include "GoldenFlowSource.hpp"
 #include "MainWindowGpu.h"
 #include "UnifiedGridRenderer.h"
 #include "config/GuiConfigStore.hpp"
@@ -11,6 +12,7 @@
 #include "models/ChartInstrument.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "models/TimeAxisModel.hpp"
+#include "render/ChartPaneItem.hpp"
 #include "render/PaneRenderSource.hpp"
 #include "render/PaperTradeOverlayModel.hpp"
 #include "themes/FontManager.hpp"
@@ -20,6 +22,7 @@
 #include "widgets/HeaderStripModel.hpp"
 #include <QApplication>
 #include <QClipboard>
+#include <QDateTime>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -33,8 +36,11 @@
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QWheelEvent>
 #include <gtest/gtest.h>
+#include <cmath>
 #include <memory>
+#include <optional>
 #include <vector>
 
 struct MainWindowSymbolLifecyclePeer {
@@ -138,6 +144,23 @@ protected:
         QKeyEvent event(type, code, mods, QString(), repeat);
         QCoreApplication::sendEvent(view, &event);
     }
+    // The shared time cursor reads the column of scene point `at`: the move has arrived.
+    bool pointsAt(QPoint at) const {
+        const auto read = camera->readout().pointedPosition();
+        const auto cam = canvas->rasterCameraNow();
+        return read && std::abs(cam.xDev(*read) / cam.dpr - canvas->mapFromScene(at).x()) <= 3;
+    }
+    // One real move each, from the price plot to the CVD title, each awaited and never repeated:
+    // the pointer then rests. Returns where, or nothing when a move did not arrive.
+    std::optional<QPoint> restOnCvdTitle(const QQuickItem* pane, const QObject* tip) {
+        const auto over = [tip] { return tip->property("pointerItem").value<QQuickItem*>() != nullptr; };
+        const auto outside = canvas->mapToScene({200, 120}).toPoint(), at = pane->mapToScene({20, 12}).toPoint();
+        QTest::mouseMove(view, outside);
+        if (!QTest::qWaitFor([&] { return pointsAt(outside) && !over(); })) return std::nullopt;
+        QTest::mouseMove(view, at);
+        if (!QTest::qWaitFor([&] { return pointsAt(at) && over(); })) return std::nullopt;
+        return at;
+    }
     // The view keys do nothing, whatever owns the keyboard now.
     void expectNoViewKeys(const char* owner) {
         SCOPED_TRACE(owner);
@@ -181,6 +204,50 @@ TEST_F(ChartNavigation, TheTimeGuideReadsTheHoveredCandlesStartWhileCandlesAreDr
     EXPECT_TRUE(QTest::qWaitFor(free)) << "a line has no wick";
     canvas->candles()->setCandleStyle(0);
     EXPECT_TRUE(QTest::qWaitFor(onCandle));
+}
+
+// The axis as QML binds it: a switch to a small price on the daily chart, with no heatmap tick.
+TEST_F(ChartNavigation, TheBoundPriceAxisLabelsASmallPriceAfterASwitchAndAZoom) {
+    constexpr qint64 day = 86'400'000, first = origin / day * day;
+    CandleSeriesBuffer daily;
+    for (const auto& [symbol, price] : {std::pair<QString, double>{"ETH-USD", 1614}, {"FARTCOIN-USD", .0715}}) {
+        std::vector<CandleSeriesBuffer::CandleBar> bars;
+        for (int i = 0; i < 120; ++i)
+            bars.push_back({first + i * day, first + (i + 1) * day, price * .98, price * 1.03, price * .96, price, 780});
+        daily.applyHistory(symbol, day, bars);
+    }
+    const auto detach = qScopeGuard([&] { canvas->setCandleBuffer(nullptr); });
+    canvas->setCandleBuffer(&daily);
+    const auto show = [&](const QString& symbol, double lo, double hi) {
+        root->setProperty("symbol", symbol);
+        canvas->setActiveSymbol(symbol);
+        camera->setTimeframe(day);
+        camera->setAutoPriceScale(false);
+        camera->enableAutoScroll(false);
+        camera->setViewport(first, first + 130 * day, lo, hi);
+        frame(0);
+    };
+    const auto labels = [&] {
+        std::vector<AxisModel::TickSnapshot> ticks;
+        qobject_cast<PriceAxisModel*>(canvas->priceAxisSource())->copyTicks(ticks);
+        return ticks;
+    };
+    ASSERT_TRUE(qobject_cast<PriceAxisModel*>(canvas->priceAxisSource()));
+    show("ETH-USD", 1150, 2120);
+    EXPECT_GE(labels().size(), 2u);
+    for (const auto& [lo, hi] : {std::pair{.0265, .1157}, {.0337504, .096495}, {.069, .073}}) {
+        SCOPED_TRACE(testing::Message() << lo << " to " << hi);
+        show("FARTCOIN-USD", lo, hi);
+        ASSERT_EQ(camera->heatmapTickSize(), 0) << "nothing supplies a tick here";
+        const auto ticks = labels();
+        ASSERT_GE(ticks.size(), 2u);
+        const auto cam = canvas->rasterCameraNow();
+        for (const auto& tick : ticks) {
+            EXPECT_GE(tick.value, cam.drawnMinPrice - cam.tick);
+            EXPECT_LE(tick.value, cam.drawnMaxPrice + cam.tick);
+            EXPECT_NEAR(tick.position, cam.yDev(tick.value) / cam.dpr, 1) << "the shared camera's row";
+        }
+    }
 }
 
 TEST_F(ChartNavigation, FFramesTheRecentCandlesOnBothAxes) {
@@ -787,6 +854,249 @@ TEST_F(ChartKeys, CandleReadoutPassesHoverAndClicksThroughToThePlot) {
         EXPECT_EQ(view->mouseGrabberItem(), canvas);
         QTest::mouseRelease(view, Qt::LeftButton, {}, at(26, 11));
     }
+}
+
+// Time to come has the symbol and interval alone. A hole between candles still says so, and a
+// candle's values return, in the drawn legend of a pair and of a stock.
+TEST_F(ChartKeys, TheLegendIsQuietInTheFutureAndStillNamesAGap) {
+    auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+    auto* drawn = root->findChild<QQuickItem*>("candleReadoutFirst");
+    ASSERT_TRUE(canvas && drawn);
+    auto& readout = canvas->view()->readout();
+    CandleSeriesBuffer buffer;
+    const auto detach = qScopeGuard([&] { canvas->setCandleBuffer(nullptr); });
+    for (const QString symbol : {"BTC-USD", "EQ:AAPL"}) {
+        SCOPED_TRACE(symbol.toStdString());
+        const qint64 tf = symbol.startsWith("EQ:") ? 14'400'000 : 86'400'000;
+        const qint64 open = QDateTime::currentMSecsSinceEpoch() / tf * tf; // the forming candle
+        std::vector<CandleSeriesBuffer::CandleBar> older, newer;
+        for (int i = 30; i > 0; --i)
+            if (i != 12) (i > 12 ? older : newer).push_back({open - i * tf, open - (i - 1) * tf, 100, 105, 95, 101, 2});
+        const CandleSeriesBuffer::CandleBar forming{open, open + tf, 101, 104, 99, 102, 1};
+        if (symbol.startsWith("EQ:")) {
+            auto page = older;
+            page.insert(page.end(), newer.begin(), newer.end());
+            page.push_back(forming);
+            buffer.replaceObserved(symbol, tf, page);
+        } else {
+            buffer.applyHistory(symbol, tf, older);
+            buffer.applyHistory(symbol, tf, newer);
+            buffer.applyUpdate(symbol, tf, forming, 1, false);
+        }
+        root->setProperty("symbol", symbol);
+        canvas->setActiveSymbol(symbol);
+        canvas->view()->setTimeframe(tf);
+        canvas->setCandleBuffer(&buffer);
+        canvas->view()->setAutoPriceScale(false);
+        canvas->view()->enableAutoScroll(false);
+        canvas->view()->setViewport(open - 25 * tf, open + 15 * tf, 90, 110);
+        const auto reads = [&](double bars, const QString& expected) {
+            return QTest::qWaitFor([&] {
+                const auto cam = canvas->currentFrameContext().raster;
+                if (!cam.valid) return false;
+                const double x = cam.xDev(double(open) + bars * double(tf)) / cam.dpr;
+                QTest::mouseMove(view, canvas->mapToScene({x, 150}).toPoint());
+                return expected == "bar" ? readout.hasBar() : !readout.hasBar() && readout.note() == expected;
+            });
+        };
+        ASSERT_TRUE(reads(-5.5, "bar")) << readout.line().toStdString();
+        ASSERT_TRUE(reads(-11.5, "No candle data")) << readout.line().toStdString();
+        EXPECT_TRUE(drawn->property("text").toString().endsWith("No candle data"));
+        ASSERT_TRUE(reads(4.5, "")) << readout.line().toStdString();
+        EXPECT_EQ(readout.line(), readout.title());
+        EXPECT_EQ(drawn->property("text").toString(), readout.title());
+        EXPECT_TRUE(readout.title().endsWith(tf == 86'400'000 ? "1D" : "4h"));
+        ASSERT_TRUE(reads(-5.5, "bar")) << "and back to a candle";
+    }
+}
+
+TEST_F(ChartKeys, AStocksFeedIsTwoMarksWithItsDetailOnHoverAndOnlyProblemsInText) {
+    auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+    auto* marks = root->findChild<QQuickItem*>("feedMarks");
+    auto* line = root->findChild<QQuickItem*>("equityFeedStatus");
+    auto* legend = root->findChild<QQuickItem*>("candleReadoutFirst");
+    auto* tip = root->findChild<QObject*>("chartDetailToolTip");
+    ASSERT_TRUE(canvas && marks && line && legend && tip);
+    const double plain = legend->x();
+    root->setProperty("symbol", "EQ:AAPL");
+    const auto icon = [&](const char* name) {
+        auto* mark = marks->findChild<QQuickItem*>(name);
+        return mark && mark->isVisible() ? mark->property("name").toString() : QString();
+    };
+    const auto text = [&] { return line->isVisible() ? line->property("text").toString() : QString(); };
+    const QString when = "source 2026-12-31 21:00 UTC · checked 2026-12-31 21:16 UTC";
+    const QString extended = " · 60d · close and volume may differ from daily · extended volume may be missing or zero";
+    const QString quote = "Yahoo · Last 271.34 · 2026-12-31 20:59 UTC";
+    struct Case { QString status, hours, feed, shown; };
+    const std::vector<Case> cases{
+        {"Yahoo · Regular snapshot · " + when + " · available since 1970 or listing · Last 271.34 · 2026-12-31 20:59 UTC",
+         "hoursRegular", "feedQuoted", ""},
+        {"Yahoo · 15m extended snapshot · " + when + extended + " · Waiting for first quote", "hoursExtended", "feedWaiting", ""},
+        {"Yahoo · Loading… · Waiting for first quote", "", "feedWaiting", "Loading…"},
+        {"Yahoo · Cached snapshot · " + when + " · limited history · Waiting for first quote",
+         "hoursRegular", "feedWarn", "Cached · Limited history"},
+        {"Yahoo · 15m extended snapshot · " + when + " · gaps / unknown hours" + extended + " · stale / refresh failed · Quotes offline",
+         "hoursExtended", "feedWarn", "Gaps or unknown hours · Stale, refresh failed · Quotes offline"},
+        {quote.left(5) + " · Waiting for Yahoo’s 09:30 ET candle. Check again in a bit." + quote.mid(5) + " · 15m extended snapshot · "
+             + when + extended, "hoursExtended", "feedWarn", "09:30 ET candle missing"},
+        {"Yahoo · No supported history · stale / refresh failed · Waiting for first quote", "", "feedWarn",
+         "No supported history · Stale, refresh failed"},
+        {"Yahoo · Regular snapshot · " + when + " · a new kind of problem", "hoursRegular", "feedWarn", "a new kind of problem"},
+        // Not Yahoo's format: shown whole, as an execution notice is.
+        {"Equity feed stopped. Check the GUI log", "", "", "Equity feed stopped. Check the GUI log"},
+        {"Offline replay · GAP: executions 4 to 9 are missing", "", "", "Offline replay · GAP: executions 4 to 9 are missing"},
+        {"", "", "", ""},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.status.toStdString());
+        model->setEquityStatus(c.status);
+        EXPECT_EQ(icon("feedHoursMark"), c.hours);
+        EXPECT_EQ(icon("feedStateMark"), c.feed);
+        EXPECT_EQ(text(), c.shown);
+        EXPECT_TRUE(marks->property("detail").toString().endsWith(c.status)) << "nothing is lost";
+        if (c.feed.isEmpty()) EXPECT_EQ(legend->x(), plain);
+        else EXPECT_GE(legend->x(), marks->x() + marks->width()) << "the marks sit before the title";
+    }
+
+    // Healthy: the detail on hover, with the plot below still in charge of the pointer.
+    model->setEquityStatus(cases.front().status);
+    canvas->view()->setTimeframe(86'400'000);
+    canvas->view()->setViewport(1'700'000'000'000, 1'710'000'000'000, 90, 110);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return canvas->currentTimeAxisMapping().valid; }));
+    const auto at = marks->mapToScene({marks->width() / 2, marks->height() / 2}).toPoint();
+    const QPoint away = at + QPoint(300, 120);
+    const auto shown = [&] { return tip->property("visible").toBool(); };
+    auto& readout = canvas->view()->readout();
+    // The time the plot reads at the pointer itself, not a position left from before.
+    const auto follows = [&](QPoint to) {
+        const auto cam = canvas->rasterCameraNow();
+        const auto read = readout.pointedPosition();
+        return read && std::abs(cam.xDev(*read) / cam.dpr - canvas->mapFromScene(to).x()) <= 1;
+    };
+    for (const bool guides : {false, true}) {
+        SCOPED_TRACE(guides ? "crosshair" : "arrow");
+        heatmap::HeatmapChartSettings settings;
+        settings.crosshair = guides;
+        canvas->candles()->setCrosshair(settings);
+        model->setCrosshair(guides);
+        QTest::mouseMove(view, away);
+        EXPECT_TRUE(follows(away));
+        EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
+        QTest::mouseMove(view, at);
+        EXPECT_TRUE(follows(at)) << "the plot keeps its hover under the marks";
+        ASSERT_TRUE(QTest::qWaitFor(shown));
+        EXPECT_TRUE(follows(at)) << "and while the detail is open";
+        EXPECT_TRUE(tip->property("text").toString().contains("checked 2026-12-31 21:16 UTC"));
+        EXPECT_TRUE(tip->property("text").toString().startsWith("Regular hours candles"));
+        model->setEquityStatus(cases[4].status); // the feed goes stale under a still pointer
+        EXPECT_TRUE(tip->property("text").toString().contains("stale / refresh failed"));
+        model->setEquityStatus(cases.front().status);
+        QTest::mouseMove(view, at + QPoint(0, -40)); // out of the plot, over the header
+        EXPECT_FALSE(readout.pointedPosition());
+        EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); })) << "no detail stays behind";
+    }
+    QTest::mouseMove(view, at);
+    ASSERT_TRUE(QTest::qWaitFor(shown));
+    capture("stock-feed-marks", view->grabWindow());
+    QTest::mousePress(view, Qt::LeftButton, {}, at);
+    EXPECT_EQ(view->mouseGrabberItem(), canvas);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, at);
+    const auto version = canvas->getViewState()->getViewportVersion();
+    QWheelEvent wheel(at, view->mapToGlobal(at), {}, {0, 120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(view, &wheel);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return canvas->getViewState()->getViewportVersion() != version; })) << "the wheel zooms";
+    QTest::mouseMove(view, away);
+    EXPECT_TRUE(follows(away));
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
+
+    // A warning's own text opens the same detail. A pair has neither.
+    model->setEquityStatus(cases[4].status);
+    const auto warning = line->mapToScene({20, line->height() / 2}).toPoint();
+    QTest::mouseMove(view, warning);
+    ASSERT_TRUE(QTest::qWaitFor(shown));
+    EXPECT_TRUE(follows(warning));
+    EXPECT_TRUE(tip->property("text").toString().contains("extended volume may be missing or zero"));
+    capture("stock-feed-warning", view->grabWindow());
+    root->setProperty("symbol", "BTC-USD");
+    model->setEquityStatus({});
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); })) << "nor under a pointer that did not move";
+    EXPECT_EQ(icon("feedStateMark"), "");
+    EXPECT_EQ(legend->x(), plain);
+}
+
+// The same passive hover over the CVD title: since when, without taking the pane's gestures.
+TEST_F(ChartNavigation, TheCvdTitleTellsItsCoverageOnHoverAndLeavesThePaneItsInput) {
+    GoldenFlowSource source;
+    canvas->agentPort().bindFlowSource(source);
+    canvas->layers()->setCvdReset("day");
+    canvas->layers()->setCvdStripPx(96);
+    auto* pane = root->findChild<QQuickItem*>("cvdPane");
+    auto* tip = root->findChild<QObject*>("chartDetailToolTip");
+    ASSERT_TRUE(pane && tip && QTest::qWaitFor([&] { return pane->isVisible() && pane->height() > 60; }));
+    const auto rest = restOnCvdTitle(pane, tip);
+    ASSERT_TRUE(rest);
+    const QPoint at = *rest;
+    EXPECT_FALSE(tip->property("visible").toBool()) << "no data, nothing to tell";
+    EXPECT_EQ(tip->property("text").toString(), "");
+    source.deliver(origin + 100 * minute, 10, 900, 1);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return tip->property("visible").toBool(); }));
+    EXPECT_TRUE(tip->property("text").toString().startsWith("CVD day since "));
+    EXPECT_TRUE(tip->property("text").toString().contains("Partial"));
+    EXPECT_TRUE(pointsAt(at)) << "the pane still moves the shared time cursor, to where the pointer is";
+    QTest::mouseMove(view, at + QPoint(0, 40)); // the same pane, off its title
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !tip->property("visible").toBool(); }));
+    EXPECT_TRUE(pointsAt(at)) << "the same column";
+    QTest::mouseMove(view, at);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return tip->property("pointerItem").value<QQuickItem*>() != nullptr; }));
+    const auto start = camera->getVisibleTimeStart();
+    QTest::mousePress(view, Qt::LeftButton, {}, at);
+    QTest::mouseMove(view, at + QPoint(60, 0));
+    QTest::mouseRelease(view, Qt::LeftButton, {}, at + QPoint(60, 0));
+    EXPECT_NE(camera->getVisibleTimeStart(), start) << "a drag from the title pans";
+    const auto span = camera->getVisibleTimeEnd() - camera->getVisibleTimeStart();
+    QWheelEvent wheel(at, view->mapToGlobal(at), {}, {0, 120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(view, &wheel);
+    frames(400);
+    EXPECT_NE(camera->getVisibleTimeEnd() - camera->getVisibleTimeStart(), span) << "and the wheel zooms time";
+}
+
+// History that loads, a new reset rule and another symbol all reach an open detail. The flow goes
+// through the chart's real feed, and the pointer never moves once it rests on the title.
+TEST_F(ChartNavigation, TheCvdDetailFollowsPublishedCoverageUnderAStillPointer) {
+    GoldenFlowSource source;
+    canvas->agentPort().bindFlowSource(source);
+    canvas->layers()->setCvdReset("day");
+    canvas->layers()->setCvdStripPx(96);
+    auto* pane = root->findChild<ChartPaneItem*>("cvdPane");
+    auto* tip = root->findChild<QObject*>("chartDetailToolTip");
+    ASSERT_TRUE(pane && tip && QTest::qWaitFor([&] { return pane->isVisible() && pane->height() > 60; }));
+    const auto text = [&] { return tip->property("text").toString(); };
+    const auto shown = [&] { return tip->property("visible").toBool(); };
+    const auto rest = restOnCvdTitle(pane, tip);
+    ASSERT_TRUE(rest);
+    EXPECT_EQ(text(), "") << "nothing is loaded";
+
+    source.deliver(origin + 100 * minute, 10, 900, 1);
+    ASSERT_TRUE(QTest::qWaitFor(shown)) << "the first data opens the detail";
+    const auto late = text();
+    EXPECT_TRUE(late.startsWith("CVD day since ")) << late.toStdString();
+    EXPECT_TRUE(late.contains("Partial")) << late.toStdString();
+
+    source.deliver(origin + 60 * minute, 40, 900, 1); // older history arrives
+    ASSERT_TRUE(QTest::qWaitFor([&] { return pane->coverageDetail() != late; }));
+    EXPECT_EQ(text(), pane->coverageDetail()) << "the published start, at once";
+    EXPECT_TRUE(text().startsWith("CVD day since ")) << text().toStdString();
+    EXPECT_TRUE(shown());
+
+    canvas->layers()->setCvdReset("week");
+    EXPECT_EQ(text(), "") << "the posted total still has the other rule";
+    ASSERT_TRUE(QTest::qWaitFor([&] { return text().startsWith("CVD week since "); }));
+    ASSERT_TRUE(QTest::qWaitFor(shown));
+
+    canvas->setActiveSymbol("ETH-USD");
+    EXPECT_EQ(text(), "") << "the old symbol's start never stays";
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
+    EXPECT_TRUE(pointsAt(*rest)) << "the pane kept its hover throughout";
 }
 
 TEST_F(ChartKeys, ScaleShowsOnlyEnabledDepthAndLeavesThePlotInteractive) {

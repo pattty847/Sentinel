@@ -29,6 +29,7 @@ public:
     // GUI thread, on a trade of the chart's symbol: true when a frame would move, show or
     // hide the line (on, a price the last frame did not draw, and the line drawn or the
     // price inside the last frame's drawable prices, the price pane). Repeats of one price ask once.
+    // A price that is gone (0) asks for the frame that hides a drawn line.
     bool needsFrame(double price);
     // Observers (tests).
     const price_line::Style& style() const { return style_; }

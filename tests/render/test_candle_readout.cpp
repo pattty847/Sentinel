@@ -69,6 +69,22 @@ TEST_F(Candles, ATimeWithoutACandleNeverBorrowsANeighbour) {
     EXPECT_EQ(candle_readout::read(nullptr, kBtc, kMin, double(kT0), scratch, kT0 + 8 * kMin + 200).state, State::Unknown);
 }
 
+// A stock's snapshot has no live run: only the clock tells time to come from a missing candle.
+TEST_F(Candles, AStocksFutureIsPastItsNewestCandleAndTheClock) {
+    const QString stock = "EQ:AAPL";
+    const int64_t now = kT0 + 4 * kMin + 10;
+    buffer.replaceObserved(stock, kMin, {bar(kT0, 3, 4, 2, 3, 1), bar(kT0 + 2 * kMin, 3, 4, 2, 3, 1)});
+    const auto state = [&](int64_t t) { return candle_readout::read(&source, stock, kMin, double(t), scratch, now).state; };
+    EXPECT_EQ(state(kT0 + 2 * kMin), State::Bar);
+    EXPECT_EQ(state(kT0 + kMin), State::Unknown) << "a hole between two candles";
+    EXPECT_EQ(state(kT0 + 3 * kMin), State::Unknown) << "a candle that should be there by now";
+    EXPECT_EQ(state(now), State::Unknown);
+    EXPECT_EQ(state(kT0 + 5 * kMin), State::Future);
+    EXPECT_EQ(state(kT0 - kMin), State::Unknown);
+    EXPECT_EQ(candle_readout::read(&source, "EQ:NONE", kMin, double(now + kMin), scratch, now).state, State::Unknown)
+        << "nothing is loaded";
+}
+
 TEST_F(Candles, AFormingCandleIsReadAgainAtTheSameTime) {
     const double still = double(kT0 + 8 * kMin + 100);
     EXPECT_EQ(at(still).bar.close, 9);
@@ -358,6 +374,34 @@ TEST_F(LiveReadout, MissingIdsHaveNoPriceClockOrQuietHistory) {
     EXPECT_FALSE(buffer.nearestObservedId(hundred, {1100, 1199}));
 }
 
+// The newest slot alone gives the close, and only while the stream is verified to it.
+TEST_F(LiveReadout, TheLiveCloseIsTheNewestSlotsOwnOrNothing) {
+    const auto close = [&](int64_t step = hundred) { return source.liveClose(key, step); };
+    auto newer = priced(13, 0, 39);
+    newer.coverage = Coverage::Forming;
+    newer.prices->close = 10000;
+    window.extent = Range{1000, 1339};
+    window.stream = "live";
+    ASSERT_TRUE(publish({priced(10), priced(12), newer}, true));
+    EXPECT_EQ(close(), 100.0) << "the open candle's, over a gap before it";
+    EXPECT_FALSE(close(10'000)) << "another interval";
+    EXPECT_FALSE(source.liveClose(instrument::liveBtcVolume, chart::LiveVolumeMap::unit)) << "another series";
+    EXPECT_FALSE(source.liveClose(kBtc, kMin)) << "a clock series keeps its own rule";
+    window.stream = "syncing";
+    ASSERT_TRUE(publish({}));
+    EXPECT_FALSE(close()) << "not verified to the live edge";
+    window.stream = "live";
+    newer.observed = 0; newer.conflicts = 1; newer.prices.reset(); newer.volume = 0;
+    newer.firstPresent = newer.lastPresent = false;
+    newer.coverage = Coverage::Conflict;
+    ASSERT_TRUE(publish({newer}));
+    EXPECT_FALSE(close()) << "a disputed newest slot has no price, and slot 12 is not its stand-in";
+    CandleBar older;
+    EXPECT_TRUE(buffer.newestBar(key, hundred, older)) << "which is still drawn";
+    buffer.clearObservedTicks();
+    EXPECT_FALSE(close());
+}
+
 TEST_F(LiveReadout, PublicationIsAtomicAndAnOlderConflictWithdrawsThePrice) {
     ASSERT_TRUE(publish({priced(10), priced(11), priced(12), priced(13)}, true));
     const auto at = 11 * hundred;
@@ -594,6 +638,21 @@ TEST_F(VolumeReadout, AStateOnlyCorrectionChangesWhatAStationaryPointerReads) {
     EXPECT_EQ(candle_readout::volumeNote(at(slot + 2)), "");
     EXPECT_EQ(candle_readout::volumeTimes(at(slot + 2)), "");
     EXPECT_EQ(at(slot - 1).state, State::Unknown);
+}
+
+TEST_F(VolumeReadout, TheLiveCloseIsTheOpenGroupsUntilItsHourIsUnconfirmed) {
+    const auto close = [&] { return source.liveClose(key, Map::unit); };
+    EXPECT_FALSE(close());
+    std::vector<Map::Group> groups{volumeGroup(before, 0, 10, 1, kBtcSat),
+                                   volumeGroup(before, 1, 11, 1, 99'999'999, VolumeState::Forming)};
+    groups[1].close = 7'000'015;
+    ASSERT_TRUE(publish({{volumeHour(before, HourState::Live, 10, 11, 2, 11), false, 0, 0, groups}}, true));
+    EXPECT_EQ(close(), 70'000.15);
+    ASSERT_TRUE(publish({{volumeHour(before, HourState::Broken, 10, 11, 1, 11), false, 0, 1, {}}}));
+    ASSERT_TRUE(buffer.volumeMap()->newest());
+    EXPECT_FALSE(close()) << "the closed group before the withdrawn one is not the newest price";
+    buffer.clearVolume();
+    EXPECT_FALSE(close());
 }
 
 TEST_F(VolumeReadout, AWithdrawnGroupLeavesNoPriceAmountOrTimeAndASeparatorSaysWhy) {

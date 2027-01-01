@@ -84,6 +84,9 @@ public:
     const Group* oldest() const;
     const Group* newest() const;
     std::optional<int64_t> pricedEnd() const; // one past the newest group's slot
+    // The newest group while nothing later is known: no gap, unpriced trade or undelivered
+    // group follows it. Its close is then the newest verified price.
+    const Group* confirmedNewest() const;
     std::optional<Gap> gapIn(int64_t from, int64_t to) const; // first separator in [from, to)
 
     size_t positions() const { return total_ - hidden_; }

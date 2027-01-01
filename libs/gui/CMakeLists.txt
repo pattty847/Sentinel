@@ -483,6 +483,7 @@ qt6_add_qml_module(sentinel_gui_lib
         render/HeaderSvgIcon.cpp
     QML_FILES
         qml/CandleReadout.qml
+        qml/FeedMarks.qml
         qml/LayerReadout.qml
         qml/ChartToolTip.qml
         qml/DepthChartView.qml

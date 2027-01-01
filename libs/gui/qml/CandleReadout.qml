@@ -9,7 +9,8 @@ Rectangle {
     property color upColor: HeaderTokens.text
     property color downColor: HeaderTokens.text
     required property real plotWidth
-    readonly property real usable: Math.max(0, plotWidth - 2 * HeaderTokens.sidePad)
+    property real leadPx: 0 // room before the title for the feed's marks
+    readonly property real usable: Math.max(0, plotWidth - 2 * HeaderTokens.sidePad - leadPx)
     readonly property int maxPx: 12
     readonly property int minPx: 9
     readonly property bool coverage: !!readout && readout.hasBar && readout.note.length > 0
@@ -21,7 +22,7 @@ Rectangle {
     readonly property string sep: " · "
     readonly property int maxHeight: (narrow ? (threeRows ? 3 : 2) : 1) * rowH + 4
     width: Math.min(plotWidth, Math.ceil(Math.max(first.contentWidth, twoRows ? second.contentWidth : 0,
-                                                  threeRows ? third.contentWidth : 0)) + 2 * HeaderTokens.sidePad)
+                                                  threeRows ? third.contentWidth : 0)) + 2 * HeaderTokens.sidePad + leadPx)
     implicitHeight: (threeRows ? 3 : twoRows ? 2 : 1) * rowH + 4
     clip: true
     Accessible.role: Accessible.StaticText
@@ -39,7 +40,7 @@ Rectangle {
 
     component Row1: Text {
         property int chars: 0
-        x: HeaderTokens.sidePad
+        x: HeaderTokens.sidePad + root.leadPx
         width: root.usable
         height: root.rowH
         verticalAlignment: Text.AlignVCenter

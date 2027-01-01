@@ -165,6 +165,7 @@ void CvdLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
 // What the cursor reads: the bar that holds its time, or nothing. A gap is never bridged.
 void CvdLayer::readCursor() {
     hovered_ = -1; readout_.clear();
+    if (cursor_.shown && cursor_.ahead) return; // time to come: the title alone
     char value[24] = {};
     if (!drawing_) {
         if (cursor_.shown && cursor_.timeframeMs > 0) readout_.at(cursor_, cursor_.timeframeMs, value, "");
@@ -187,9 +188,14 @@ void CvdLayer::submitLabels(const ChartFrame&, LayerNodeContext& context) {
     const auto* mode = footerResetLabel(captured_.reset);
     char detail[80], compact[32];
     std::snprintf(detail, sizeof(detail), "%s", std::strncmp(full, "CVD ", 4) == 0 ? full + 4 : mode);
-    if (std::strncmp(detail, "since", 5) == 0) detail[0] = 'S';
-    std::snprintf(compact, sizeof(compact), "%s%s", mode, std::strstr(detail, "loaded") ? " partial" : "");
-    furniture_.addTitle({"CVD", detail, compact, cursor_.shown ? readout_.c_str() : readout_.value(),
+    const bool routine = std::strncmp(detail, "since", 5) == 0;
+    if (routine) detail[0] = 'S';
+    // A partial period says so, and over time to come the mode alone names the total. Since when
+    // is on hover (ChartPaneItem::coverageDetail). A warning is always written out.
+    const bool partial = std::strstr(detail, "loaded");
+    std::snprintf(compact, sizeof(compact), "%s%s", mode, partial ? " partial" : "");
+    const bool brief = partial || (routine && cursor_.shown && cursor_.ahead);
+    furniture_.addTitle({"CVD", brief ? compact : detail, compact, cursor_.shown ? readout_.c_str() : readout_.value(),
                          cursor_.shown, axis_ && !axis_->automatic()}, context.atlas);
     furniture_.addAxisLabels(context.atlas);
     furniture_.submit(context.text);

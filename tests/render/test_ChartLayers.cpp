@@ -23,6 +23,7 @@
 #include "render/FrameContextBuilder.hpp"
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <set>
 #include <map>
@@ -42,6 +43,7 @@
 #include "render/ChartTextRenderer.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "heatmap/HeatmapChartSettings.hpp"
+#include "models/ChartInstrument.hpp"
 #include "models/PriceUnits.hpp"
 #include <QHoverEvent>
 #include <QMouseEvent>
@@ -4131,6 +4133,91 @@ TEST_F(EmptyFlowPane, CvdColorsFollowTheSampleWhileTheBadgeKeepsTheLastValue) {
     EXPECT_EQ(footprintAllocations.load(), 0u);
 }
 
+// Time to come is not a gap: the title stays and the pane says nothing else. The same bucket
+// without that proof, and every missing one before it, keeps its "no data".
+TEST_F(EmptyFlowPane, AnEmptyFutureLeavesOnlyTheStudyNameInCvdAndRsi) {
+    chart::CvdLayer cvd;
+    cvd.presentation().stripPx = 130;
+    cvd.presentation().reset = chart::CvdReset::Visible;
+    auto frame = paneFrame(footprintFrame(), {0, 0, 400, 130}, 72);
+    frame.context.raster.drawnEndMs = 6000;
+    auto& snapshot = cvd.mailbox().back();
+    snapshot.timeframeMs = 1000;
+    snapshot.reset = chart::CvdReset::Visible;
+    std::strcpy(snapshot.unit.data(), "BTC");
+    std::strcpy(snapshot.label.data(), "CVD since view start");
+    snapshot.series.push(0, 1, 0, true);
+    snapshot.series.push(2000, 3, 0, true); // no bucket at 1000
+    cvd.mailbox().post();
+    auto state = std::make_shared<chart::RsiState>();
+    chart::RsiLayer rsi(state);
+    auto values = std::make_shared<std::vector<chart::RsiSample>>();
+    values->push_back({0, 52});
+    values->push_back({2000, 70});
+    state->publish({values, 1000});
+    cvd.sync(frame);
+    std::unique_ptr<QSGNode> cvdRoot(cvd.createContainer()), rsiRoot(rsi.createContainer());
+    const auto draw = [&](auto& layer, QSGNode& root, double ms, bool ahead) {
+        chart::LayerNodeContext context{nullptr, &root, text, atlas, true};
+        layer.setInteraction({true, 0, ms, 1000, 0, 0, false, ahead}, nullptr);
+        layer.sync(frame);
+        text.beginFrame(&root, nullptr, atlas);
+        layer.updateNodes(frame, context);
+        layer.submitLabels(frame, context);
+        text.endFrame();
+        return std::string(layer.readout());
+    };
+    const auto both = [&](auto& layer, QSGNode& root) {
+        EXPECT_TRUE(draw(layer, root, 1100, false).ends_with(" no data")) << "a real gap";
+        EXPECT_TRUE(draw(layer, root, 4100, false).ends_with(" no data")) << "a bucket that is due";
+        const auto due = layer.labelGlyphs().size();
+        EXPECT_EQ(draw(layer, root, 4100, true), "");
+        EXPECT_EQ(layer.hoveredSample(), -1);
+        EXPECT_LT(layer.labelGlyphs().size(), due);
+        EXPECT_GT(layer.labelGlyphs().size(), 0u) << "the study's name stays";
+        EXPECT_FALSE(draw(layer, root, 2100, false).empty());
+        EXPECT_EQ(layer.readout().find("no data"), std::string_view::npos) << "and a value returns";
+    };
+    { SCOPED_TRACE("cvd"); both(cvd, *cvdRoot); }
+    { SCOPED_TRACE("rsi"); both(rsi, *rsiRoot); }
+}
+
+// Partial coverage is named in the title, and time to come leaves the mode alone. Since when is
+// the hover's (ChartPaneItem::coverageDetail). Elsewhere a whole period keeps its words.
+TEST_F(EmptyFlowPane, TheCvdTitleNamesItsPeriodWithoutTheLoadTimeAndIsBriefInTheFuture) {
+    const auto title = [&](const char* label, bool ahead) {
+        chart::CvdLayer layer;
+        layer.presentation().stripPx = 130;
+        auto frame = paneFrame(footprintFrame(), {0, 0, 400, 130}, 72);
+        auto& snapshot = layer.mailbox().back();
+        snapshot.timeframeMs = 1000;
+        std::strcpy(snapshot.label.data(), label);
+        snapshot.reset = layer.presentation().reset = chart::CvdReset::Day;
+        snapshot.series.push(0, 1, 0, true);
+        layer.mailbox().post();
+        layer.setInteraction({true, 0, ahead ? 9000. : 100., 1000, 0, 0, false, ahead}, nullptr);
+        layer.sync(frame);
+        std::unique_ptr<QSGNode> root(layer.createContainer());
+        chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+        text.beginFrame(root.get(), nullptr, atlas);
+        layer.updateNodes(frame, context);
+        layer.submitLabels(frame, context);
+        text.endFrame();
+        EXPECT_EQ(layer.readout().empty(), ahead);
+        // The title row without its reading, and without the axis labels and the badge.
+        const auto reading = std::count_if(layer.readout().begin(), layer.readout().end(), [](char c) { return c != ' '; });
+        return std::count_if(layer.labelGlyphs().begin(), layer.labelGlyphs().end(),
+                             [&](const auto& glyph) { return glyph.rect.right() < layer.gutter().left(); }) - reading;
+    };
+    const auto letters = [](std::string_view text) { return std::ssize(text); };
+    for (const bool ahead : {true, false}) {
+        SCOPED_TRACE(ahead ? "time to come" : "over a bucket");
+        EXPECT_EQ(title("CVD day since 2026-09-30 20:00 loaded", ahead), letters("CVDdaypartial"));
+        EXPECT_EQ(title("CVD since day start", ahead), letters(ahead ? "CVDday" : "CVDSincedaystart"));
+        EXPECT_EQ(title("CVD session calendar unavailable", ahead), letters("CVDsessioncalendarunavailable"));
+    }
+}
+
 TEST_F(EmptyFlowPane, RsiLevelsSurviveTickBadgeCollisionAndHeldScalesClipTheBand) {
     auto state = std::make_shared<chart::RsiState>();
     chart::RsiLayer layer(state);
@@ -4249,6 +4336,12 @@ TEST_F(EmptyFlowPane, ColoredFooterHeaderAndHoverReuseGeometryAndDiscloseOneSeco
     EXPECT_EQ(layer.readout(), first);
     draw(2100);
     EXPECT_TRUE(layer.readout().find("no data") != std::string_view::npos);
+    text.beginFrame(root.get(), nullptr, atlas);
+    layer.submitReadout({true, 0, 2100, 100, 0, 0, false, true}, atlas, text);
+    text.endFrame();
+    EXPECT_EQ(layer.readout(), "Order flow  BTC  1s totals") << "time to come: the pane's own title";
+    draw(1050);
+    EXPECT_EQ(layer.readout(), first) << "and back";
     footprintAllocations = 0; footprintCounting = true;
     for (int i = 0; i < 30; ++i) draw(i % 3 * 1000 + 30);
     footprintCounting = false;
@@ -5471,6 +5564,12 @@ TEST(PriceLineLayer, AsksForAFrameOnlyForANewPriceTheLineCanShow) {
     ASSERT_FALSE(h.layer.shown());
     EXPECT_FALSE(h.layer.needsFrame(160)) << "hidden and still off-screen";
     EXPECT_TRUE(h.layer.needsFrame(80)) << "back inside the drawn prices";
+    h.draw(priceLineFrame(90));
+    EXPECT_TRUE(h.layer.needsFrame(0)) << "a withdrawn price must hide the drawn line";
+    h.draw(priceLineFrame(0));
+    ASSERT_FALSE(h.layer.shown());
+    EXPECT_FALSE(h.layer.needsFrame(0));
+    EXPECT_TRUE(h.layer.needsFrame(90)) << "the same price returns";
     h.layer.setEnabled(false);
     EXPECT_FALSE(h.layer.needsFrame(85)) << "off";
 }
@@ -5712,6 +5811,44 @@ TEST(PaneFrames, IdleSyncReusesAllPaneTextAndGeometryUntilAnInputChanges) {
     }
 }
 
+TEST(PaneFrames, CvdCoverageIsReadOnHoverFromTheShownPublication) {
+    int argc = 1;
+    char name[] = "pane-coverage";
+    char* argv[] = {name, nullptr};
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    QQuickWindow window;
+    PaneProvider provider;
+    provider.source->mapping = footprintFrame();
+    PaneTestItem item;
+    item.setParentItem(window.contentItem());
+    item.setKind(ChartPaneItem::Cvd);
+    item.setMappingProvider(&provider);
+    EXPECT_EQ(item.coverageDetail(), "") << "nothing published";
+    auto& cvd = *provider.source->cvd;
+    const auto publish = [&](const char* label, bool data) {
+        auto& next = cvd.mailbox().back();
+        std::strcpy(next.label.data(), label);
+        next.reset = chart::CvdReset::Day;
+        next.series.clear();
+        if (data) next.series.push(0, 1, 0, true);
+        cvd.mailbox().post();
+    };
+    publish("CVD day since 2026-09-30 20:00 loaded", true);
+    EXPECT_TRUE(item.coverageDetail().startsWith("CVD day since 2026-09-30 20:00 loaded\n")) << "when, and that it is partial";
+    EXPECT_TRUE(item.coverageDetail().contains("Partial"));
+    publish("CVD since day start", true);
+    EXPECT_EQ(item.coverageDetail(), "CVD since day start");
+    cvd.presentation().reset = chart::CvdReset::Week;
+    EXPECT_EQ(item.coverageDetail(), "") << "the shown total still has the other rule";
+    cvd.presentation().reset = chart::CvdReset::Day;
+    publish("CVD since day start", false);
+    EXPECT_EQ(item.coverageDetail(), "") << "another symbol's start never stays";
+    item.setKind(ChartPaneItem::Footer);
+    EXPECT_EQ(item.coverageDetail(), "");
+    item.setParentItem(nullptr);
+}
+
 // ---------------------------------------------------------------- crosshair
 namespace {
 // Rest camera, dpr 1, 100 x 80 px: tick 1 at 2 px per row (price = (200 - y) / 2), 1 s
@@ -5810,6 +5947,100 @@ TEST(CrosshairLayer, PriceBadgeSharesTheRightEdgeAcrossDigitCounts) {
         EXPECT_FALSE(pill.isEmpty());
         EXPECT_NEAR(pill.right(), 174, 0.5);
     }
+}
+
+// The lower panes learn whether their bucket under the guide has begun on the frame's clock.
+TEST(CrosshairLayer, ThePaneBucketIsAheadOnlyOnceItsStartIsPastTheFramesClock) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    h.layer.setPointer({true, 30.5, 41.2}); // 3050 after the camera's left edge, in the bucket at 3000
+    auto frame = crosshairFrame();
+    const auto ahead = [&](int64_t now) {
+        frame.context.presentationTimeMs = now;
+        h.draw(frame);
+        EXPECT_TRUE(h.panes.crosshairTime.shown);
+        return h.panes.crosshairTime.ahead;
+    };
+    constexpr int64_t left = 1'700'000'000'000;
+    EXPECT_TRUE(ahead(left + 2999));
+    EXPECT_FALSE(ahead(left + 3000)) << "begun: a missing bucket is a gap, though the guide is later";
+    EXPECT_FALSE(ahead(left + 9000));
+    EXPECT_FALSE(ahead(0)) << "no clock proves nothing";
+    frame.context.time.activeTimeframeMs = 100; // the panes still count whole seconds
+    EXPECT_FALSE(ahead(left + 3001));
+    EXPECT_TRUE(ahead(left + 2950));
+
+    // The chart's own candle at 3050 starts at 3000, and at 3750 at 3700.
+    const auto candleAhead = [&](int64_t now) { ahead(now); return h.panes.crosshairTime.candleAhead; };
+    EXPECT_TRUE(candleAhead(left + 2999));
+    EXPECT_FALSE(candleAhead(left + 3000));
+    h.layer.setPointer({true, 37.5, 41.2});
+    EXPECT_TRUE(candleAhead(left + 3699));
+    EXPECT_FALSE(h.panes.crosshairTime.ahead) << "its flow bucket began at 3000";
+    EXPECT_FALSE(candleAhead(left + 3700));
+    EXPECT_FALSE(candleAhead(0)) << "no clock";
+    frame.context.time.activeTimeframeMs = 0;
+    EXPECT_FALSE(candleAhead(left + 3600)) << "no interval";
+}
+
+// A 100 ms chart: RSI follows its candles while flow and CVD count whole seconds. From the real
+// crosshair, a candle that has not begun is quiet in RSI inside a second that is already due in CVD.
+TEST_F(EmptyFlowPane, ASubsecondFutureIsQuietInRsiWhileTheCurrentCvdSecondIsStillDue) {
+    constexpr int64_t origin = 1'700'000'000'000;
+    auto frame = crosshairFrame();
+    frame.context.time.activeTimeframeMs = 100;
+    frame.context.raster.tfMs = 100;
+    frame.context.raster.leftF = double(origin) / 100 * 10;
+    frame.context.raster.drawnStartMs = origin;
+    frame.context.raster.drawnEndMs = origin + 1000;
+    CrosshairHarness cursor;
+    auto state = std::make_shared<chart::RsiState>();
+    chart::RsiLayer rsi(state);
+    auto samples = std::make_shared<std::vector<chart::RsiSample>>();
+    samples->push_back({origin, 52});
+    samples->push_back({origin + 100, 70});
+    state->publish({samples, 100});
+    chart::CvdLayer cvd;
+    cvd.presentation().stripPx = 130;
+    auto pane = frame;
+    pane.context.surfaceBounds = {0, 0, 400, 130};
+    pane.context.itemBounds = {0, 0, 328, 130};
+    pane.context.rightGutterPx = 72;
+    cvd.sync(pane);
+    std::unique_ptr<QSGNode> rsiRoot(rsi.createContainer()), cvdRoot(cvd.createContainer());
+    const auto draw = [&](auto& layer, QSGNode& root) {
+        chart::LayerNodeContext context{nullptr, &root, text, atlas, true};
+        layer.setInteraction(cursor.panes.crosshairTime, nullptr);
+        layer.sync(pane);
+        text.beginFrame(&root, nullptr, atlas);
+        layer.updateNodes(pane, context);
+        layer.submitLabels(pane, context);
+        text.endFrame();
+        return std::string(layer.readout());
+    };
+    const auto at = [&](double x, int64_t now) { // x: 10 px per candle
+        cursor.layer.setPointer({true, x, 41.2});
+        frame.context.presentationTimeMs = pane.context.presentationTimeMs = origin + now;
+        cursor.draw(frame);
+        EXPECT_TRUE(cursor.panes.crosshairTime.shown);
+        return std::pair{draw(rsi, *rsiRoot), draw(cvd, *cvdRoot)};
+    };
+    const auto missing = [](const std::string& text) { return text.ends_with(" no data"); };
+
+    auto [rsiText, cvdText] = at(75, 200); // the candle at .700
+    EXPECT_EQ(rsiText, "");
+    EXPECT_GT(rsi.labelGlyphs().size(), 0u) << "the study's name stays";
+    EXPECT_TRUE(missing(cvdText)) << cvdText;
+    std::tie(rsiText, cvdText) = at(75, 700);
+    EXPECT_TRUE(missing(rsiText)) << "due from its first millisecond: " << rsiText;
+    EXPECT_TRUE(missing(cvdText)) << cvdText;
+    std::tie(rsiText, cvdText) = at(35, 800);
+    EXPECT_TRUE(missing(rsiText)) << "an older gap: " << rsiText;
+    std::tie(rsiText, cvdText) = at(15, 800);
+    EXPECT_TRUE(rsiText.ends_with(" 70.0")) << "a value: " << rsiText;
+    std::tie(rsiText, cvdText) = at(75, -1); // the whole second is ahead
+    EXPECT_EQ(rsiText, "");
+    EXPECT_EQ(cvdText, "");
 }
 
 // Tick candles: positions count executions, so the time comes from the candle under the
@@ -7169,6 +7400,25 @@ TEST(PriceBadges, AStocksLastPriceKeepsASmallPricesDigitsAndALargePricesCents) {
             b.draw(badgeFrame(price, price * span));
             EXPECT_EQ(b.last(), text);
         }
+    }
+}
+
+// An execution's price is known to the cent, whatever fraction of a dollar one pixel covers.
+TEST(PriceBadges, ALiveExecutionCloseReadsToTheCentAtEveryZoomAndHidesWithoutAPrice) {
+    CrosshairApp app;
+    PriceBadges b;
+    for (const auto& symbol : {instrument::liveBtc, instrument::liveBtcVolume}) {
+        SCOPED_TRACE(symbol.toStdString());
+        b.show(symbol);
+        for (const double span : {0.73, 47.3, 2110.9}) {
+            b.draw(badgeFrame(70'012.3, span, 0, 1, 1000));
+            EXPECT_EQ(b.last(), "70,012.30");
+        }
+        auto gone = badgeFrame(70'012.3, 47.3, 0, 1, 1000);
+        gone.linePrice = 0;
+        b.draw(gone);
+        EXPECT_EQ(b.last(), "");
+        EXPECT_TRUE(b.layers.lastPriceLabel.reserved().isEmpty());
     }
 }
 

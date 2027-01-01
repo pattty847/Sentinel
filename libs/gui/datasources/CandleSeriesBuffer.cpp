@@ -681,6 +681,21 @@ bool CandleSeriesBuffer::newestBar(const QString& symbol, int64_t timeframeMs, C
     return true;
 }
 
+// A live tick stream ends in an agreed trade (LiveExecutionFeed::Stream::Live), so the slot of
+// the last ID closes at it even when an earlier trade of that slot is missing or disputed.
+std::optional<double> CandleSeriesBuffer::liveClose(const QString& symbol, int64_t step) const {
+    const auto live = [](const auto& window) { return window.stream == QLatin1String("live"); };
+    if (instrument::liveVolume(symbol)) {
+        const auto* group = m_volume && step == VolumeMap::unit && live(m_volume->window)
+            ? m_volume->map.confirmedNewest() : nullptr;
+        return group ? std::optional(double(group->close) / 100) : std::nullopt;
+    }
+    const auto* window = instrument::liveTicks(symbol) ? tickWindow(step) : nullptr;
+    if (!window || !window->extent || !live(*window)) return std::nullopt;
+    const auto newest = m_ticks->prices.find(window->extent->last / m_ticks->ticks);
+    return newest == m_ticks->prices.end() ? std::nullopt : std::optional(newest->second.close);
+}
+
 bool CandleSeriesBuffer::historyCapacityReached(const QString& symbol, int64_t timeframeMs) const {
     const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
     return it != m_series.end() && it->second.count == it->second.capacity;

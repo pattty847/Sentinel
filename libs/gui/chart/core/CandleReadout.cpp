@@ -29,6 +29,13 @@ void readVolume(const ICandleSource& source, int64_t t, Reading& out) {
         out.state = out.gap ? State::Unavailable : *slot >= map->endSlot() && map->positions() ? State::Future : State::Unknown;
 }
 
+// A stock's page carries no live run. Past its newest candle, only a time that has not come is known.
+bool stockFuture(const ICandleSource& source, const QString& symbol, int64_t timeframeMs, int64_t t, int64_t nowMs) {
+    CandleBar newest;
+    return instrument::calendarBars(symbol) && t > nowMs && source.newestBar(symbol, timeframeMs, newest) &&
+           t >= newest.timeEndMs;
+}
+
 State missing(const ICandleSource& source, const QString& symbol, int64_t timeframeMs, int64_t t, int64_t nowMs) {
     if (instrument::liveVolume(symbol)) return State::Unknown; // readVolume decides
     if (instrument::liveTicks(symbol)) {
@@ -44,6 +51,7 @@ State missing(const ICandleSource& source, const QString& symbol, int64_t timefr
     }
     const auto coverage = source.coverageAt(symbol, timeframeMs, t);
     if (coverage == ICandleSource::Coverage::History) return State::Quiet;
+    if (stockFuture(source, symbol, timeframeMs, t, nowMs)) return State::Future;
     CandleBar newest;
     if (coverage != ICandleSource::Coverage::Live || !source.newestBar(symbol, timeframeMs, newest)) return State::Unknown;
     return liveGap(CandleWindow::from(newest), t, nowMs);

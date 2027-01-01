@@ -71,8 +71,13 @@ missing completed slots. Failures back off for 5 seconds, 30 seconds, 5 minutes,
 15 minutes and an hour. After that the feed waits for a quote at least an hour
 later, a reconnect or explicit reselection.
 
+The chart shows a healthy status as two marks with the full text on hover
+(`libs/gui/qml/FeedMarks.qml`). It writes out short problems and any part it does not
+recognize, so add a new routine part there too.
+
 During regular hours Yahoo can be late with the open 15m bar. The status then reads
-`Waiting for Yahoo’s 09:30 ET candle. Check again in a bit.` with the last quote.
+`Waiting for Yahoo’s 09:30 ET candle. Check again in a bit.` with the last quote. The chart
+shortens it to `09:30 ET candle missing`.
 The feed asks once more a minute later, then returns to its normal schedule. The
 quote never becomes a candle. A quiet premarket or postmarket slot is not late.
 

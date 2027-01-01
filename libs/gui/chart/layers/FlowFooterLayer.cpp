@@ -249,6 +249,8 @@ void FlowFooterLayer::readCursor(const ChartTextAtlas& atlas) {
         if (density_ == FooterDensity::Sampled) hovered_ = footerPixelCell(data(), view_.axis, cursor_.xDev);
         else hovered_ = footerCell(data(), view_.axis, int64_t(std::floor(cursor_.timeMs / double(state_->current().timeframeMs))));
     }
+    // Time to come is no gap: the pane's own title. A missing bucket up to now keeps its "no data".
+    if (cursor_.ahead && hovered_ && hovered_->state == FooterCellState::NoData) hovered_.reset();
     const double room = bounds_.width() - 2 * kCellsInset;
     for (const bool brief : {false, true}) {
         composeReadout(brief);

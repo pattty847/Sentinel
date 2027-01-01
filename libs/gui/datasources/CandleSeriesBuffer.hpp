@@ -141,6 +141,9 @@ public:
     qint64 oldestTimeMs(const QString& symbol, int64_t timeframeMs) const;
     // The newest bar by start time; false when the series is empty. Does not allocate.
     bool newestBar(const QString& symbol, int64_t timeframeMs, CandleBar& out) const;
+    // The close of a live BTC series' newest candle, open or closed, while its verified stream
+    // ends in that candle. Nothing otherwise: an older candle never stands in. Does not allocate.
+    std::optional<double> liveClose(const QString& symbol, int64_t step) const;
     bool historyCapacityReached(const QString& symbol, int64_t timeframeMs) const;
 
     bool getVisibleSlice(const QString& symbol,

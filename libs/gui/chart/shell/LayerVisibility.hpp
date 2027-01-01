@@ -319,6 +319,7 @@ signals:
     void paneSettingsRequested(const QString& section);
     void cvdHistoryChanged();
     void footprintSnapshotPosted();
+    void cvdSnapshotPosted(); // what the CVD pane's coverage detail reads may differ
     void indicatorSettingsRequested(const QJsonObject& patch);
     void primaryFieldChanged();
     void layerVisibilityChanged();

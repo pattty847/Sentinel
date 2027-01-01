@@ -1,8 +1,8 @@
 #pragma once
 // The hovered candle's readout, QtCore only: which candle holds a time, and its text.
 // A candle holds [start, end) of its own boundaries. A time without a candle never borrows a
-// neighbour: it is Quiet (proven time with no trades), Future (beyond a forming live bar) or
-// Unknown (time nothing has proven).
+// neighbour: it is Quiet (proven time with no trades), Future (beyond a forming live bar, or
+// past both a stock's newest candle and the clock) or Unknown (time nothing has proven).
 #include "chart/core/ChartPorts.hpp"
 #include "chart/core/CandleLabelPolicy.hpp"
 #include "chart/core/Crosshair.hpp"

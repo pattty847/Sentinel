@@ -109,6 +109,7 @@ void RsiLayer::drawSeries(const ChartFrame& frame, Vertex*& out, std::span<const
 // and the future have none; a bar of a run that is still warming up is known but has no value.
 void RsiLayer::readCursor() {
     hovered_ = -1; readout_.clear();
+    if (cursor_.shown && (cursor_.ahead || cursor_.candleAhead)) return; // time to come: the title alone
     char value[24] = {};
     if (cursor_.shown && cursor_.timeframeMs > 0) {
         int bar = -1;

@@ -62,7 +62,8 @@ void PriceLineLayer::sync(const ChartFrame& frame) {
 }
 
 bool PriceLineLayer::needsFrame(double price) {
-    if (!enabled_ || !std::isfinite(price) || !(price > 0) || price == requested_) return false;
+    if (!enabled_ || !std::isfinite(price) || price == requested_) return false;
+    if (!(price > 0) && !shown()) return false; // no price, and no drawn line to hide
     requested_ = price;
     return shown() || (price > viewMin_ && price <= viewMax_);
 }

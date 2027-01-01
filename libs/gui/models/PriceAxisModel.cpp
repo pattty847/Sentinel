@@ -27,6 +27,14 @@ bool isTickMultiple(double step, double tick) {
     return std::abs(quotient - std::round(quotient)) <= 1e-8;
 }
 
+// Without a supplied tick: the view's ordinary resolution while it gives the range a few rows.
+// Its steady decimals keep the axis, and so the plot, one width through small refits. A smaller
+// range takes the decade of its own label spacing, which also holds the decimals (1, 2, 5).
+double resolutionWithoutTick(double ordinary, double range, double spacing) {
+    constexpr double kMinRows = 3;
+    return ordinary * kMinRows <= range ? ordinary : std::pow(10.0, std::floor(std::log10(spacing)));
+}
+
 } // namespace
 
 PriceAxisModel::PriceAxisModel(QObject* parent)
@@ -56,12 +64,13 @@ void PriceAxisModel::setSymbol(const QString& symbol) {
 QString PriceAxisModel::unitLabel() const { return PriceUnits::instance().label(m_symbol); }
 double PriceAxisModel::unitFactor() const { return PriceUnits::instance().unitFor(m_symbol).factor(); }
 
+// The heatmap reports 0 while it has no tick (a symbol switch, an equity): forget the old one.
 void PriceAxisModel::setTickSize(double size) {
-    if (size > 0.0 && size != m_tickSize) {
-        m_tickSize = size;
-        emit tickSizeChanged();
-        recalculateTicks();
-    }
+    if (!std::isfinite(size) || size < 0.0) size = 0.0;
+    if (size == m_tickSize) return;
+    m_tickSize = size;
+    emit tickSizeChanged();
+    recalculateTicks();
 }
 
 bool PriceAxisModel::updateEffectiveViewport() {
@@ -115,9 +124,9 @@ void PriceAxisModel::calculateTicks() {
     maxLabelCount = std::max(2, maxLabelCount);
 
     const double rawSpacing = priceRange / static_cast<double>(maxLabelCount - 1);
-    const double tickSize = (m_tickSize > 0.0)
+    const double tickSize = m_tickSize > 0.0
         ? m_tickSize
-        : (m_viewState ? m_viewState->calculateOptimalPriceResolution() : 1.0);
+        : resolutionWithoutTick(m_viewState->calculateOptimalPriceResolution(), priceRange, rawSpacing);
     if (!std::isfinite(tickSize) || tickSize <= 0.0 || !std::isfinite(rawSpacing)) {
         return;
     }

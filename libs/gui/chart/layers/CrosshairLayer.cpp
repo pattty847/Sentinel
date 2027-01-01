@@ -104,7 +104,13 @@ crosshair::TimeReadout CrosshairLayer::timeReadout(const ChartFrame& frame) cons
     // An axis of New York weekdays names New York dates, whatever the chart's zone is.
     const auto* weekdays = frame.context.raster.weekdays;
     const int offset = weekdays ? int(weekdays->offsetAt(timeMs) / 1000) : zone_.offsetAt(timeMs);
-    return {true, (next_.xDev + 0.5) / frame.context.raster.dpr, timeMs, precisionMs, offset, next_.xDev, next_.onBar};
+    // Without a clock or an interval nothing is known to lie ahead.
+    const auto ahead = [timeMs, nowMs = frame.context.presentationTimeMs](int64_t bucketMs) {
+        return nowMs > 0 && bucketMs > 0 && std::floor(timeMs / double(bucketMs)) * double(bucketMs) > double(nowMs);
+    };
+    const int64_t candleMs = frame.context.time.activeTimeframeMs;
+    return {true, (next_.xDev + 0.5) / frame.context.raster.dpr, timeMs, precisionMs, offset, next_.xDev, next_.onBar,
+            ahead(std::max<int64_t>(1000, candleMs)), ahead(candleMs)};
 }
 
 void CrosshairLayer::updateNodes(const ChartFrame&, LayerNodeContext& context) {

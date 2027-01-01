@@ -15,6 +15,9 @@ public:
     bool newestBar(const QString& symbol, int64_t tfMs, CandleBar& out) const override {
         return buffer_ && buffer_->newestBar(symbol, tfMs, out);
     }
+    std::optional<double> liveClose(const QString& symbol, int64_t step) const override {
+        return buffer_ ? buffer_->liveClose(symbol, step) : std::nullopt;
+    }
     Coverage coverageAt(const QString& symbol, int64_t tfMs, int64_t timeMs) const override {
         const auto* coverage = buffer_ ? buffer_->coverage(symbol, tfMs) : nullptr;
         if (!coverage) return Coverage::Unknown;

@@ -48,7 +48,7 @@ private:
     double calculateNicePriceStep(double range, int targetTicks) const;
     int getDecimalPlaces(double step) const;
 
-    double m_tickSize = 0.0;
+    double m_tickSize = 0.0; // 0: none supplied, the visible range decides
     int m_minimumColumnWidth = 0;
     QString m_symbol;
     double m_effectiveMinPrice = 0.0;

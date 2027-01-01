@@ -105,12 +105,22 @@ Rectangle {
             objectName: "candleReadout"
             z: 31
             plotWidth: unifiedGridRenderer.width
+            leadPx: feedMarks.marked ? feedMarks.width + 2 : 0
             height: Math.min(implicitHeight, unifiedGridRenderer.height)
             visible: root.headerModel !== null
             color: Qt.rgba(root.color.r, root.color.g, root.color.b, 1)
             readout: unifiedGridRenderer.view.readout
             upColor: unifiedGridRenderer.candles.candleUpColor
             downColor: unifiedGridRenderer.candles.candleDownColor
+        }
+        FeedMarks {
+            id: feedMarks
+            objectName: "feedMarks"
+            z: 32
+            x: 6
+            y: 2
+            visible: candleReadout.visible
+            status: root.candlesOnly && root.headerModel ? root.headerModel.equityStatus : ""
         }
         LayerReadout {
             objectName: "layerReadout"
@@ -134,13 +144,14 @@ Rectangle {
         }
 
         Text {
+            id: feedText
             objectName: "equityFeedStatus"
             z: 29
             x: 8
             y: 5 + (candleReadout.visible ? candleReadout.maxHeight : 0)
             width: Math.max(0, parent.width - root.priceAxisColumnPx - 16)
             visible: root.candlesOnly && text.length > 0
-            text: root.headerModel ? root.headerModel.equityStatus : ""
+            text: feedMarks.warning
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: "#AAB4C0"
@@ -148,13 +159,47 @@ Rectangle {
             Rectangle {
                 // Match the passive readout behind the text, especially
                 // where a narrow two-line legend puts it near a high wick.
-                visible: root.liveTicks
+                visible: root.liveTicks || feedMarks.marked
                 z: -1
                 x: -4
                 y: -1
                 width: Math.min(parent.width, parent.contentWidth) + 8
                 height: parent.height + 2
                 color: candleReadout.color
+            }
+        }
+        // The marks and texts over the chart never hover themselves: Qt gives hover to the front
+        // item under the pointer and its parents only, even past a non-blocking HoverHandler, so
+        // the plot or pane behind would lose it. Its own pointer tells what it is over instead.
+        property Item cvdTitlePointer: null // the CVD pane's input area, while over the title
+        property int cvdPosts: 0
+        Connections {
+            target: unifiedGridRenderer.layers
+            enabled: chartArea.cvdTitlePointer !== null
+            function onCvdSnapshotPosted() { ++chartArea.cvdPosts }
+        }
+        Item {
+            id: feedPointer
+            anchors.fill: unifiedGridRenderer
+            readonly property real mouseX: plotHover.point.position.x
+            readonly property real mouseY: plotHover.point.position.y
+            readonly property bool over: feedMarks.marked && plotHover.hovered
+                && (holds(feedMarks, feedMarks.width) || (feedText.visible && holds(feedText, feedText.contentWidth)))
+            function holds(item, width) {
+                return mouseX >= item.x && mouseX < item.x + width && mouseY >= item.y && mouseY < item.y + item.height
+            }
+        }
+        ChartToolTip {
+            objectName: "chartDetailToolTip"
+            parent: root
+            pointerItem: feedPointer.over ? feedPointer : chartArea.cvdTitlePointer
+            visible: pointerItem !== null && text.length > 0
+            text: {
+                if (!pointerItem) return ""
+                if (pointerItem === feedPointer) return feedMarks.detail
+                // Read the coverage again as the pointer moves, or new data arrives under a still one.
+                const _pointer = pointerItem.mouseX, _posts = chartArea.cvdPosts
+                return cvdPane.coverageDetail()
             }
         }
 
@@ -413,6 +458,10 @@ Rectangle {
                     onClicked: mouse => paneLayout.openMenu(modelData, mapToGlobal(mouse.x, mouse.y), false)
                 }
                 MouseArea {
+                    id: paneMouse
+                    readonly property bool overTitle: modelData === cvdPane && containsMouse && !pressed
+                                                      && mouseX < 150 && mouseY < 22
+                    onOverTitleChanged: chartArea.cvdTitlePointer = overTitle ? paneMouse : null
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton
                     preventStealing: true
@@ -562,6 +611,11 @@ Rectangle {
             }
 
             onCandleBufferChanged: view.refreshHover()
+            // Sees the pointer in either mode, also when the crosshair accepts the move.
+            HoverHandler {
+                id: plotHover
+                enabled: feedMarks.marked
+            }
             // The crosshair feeds the readout itself. In the arrow mode the item takes no hover.
             HoverHandler {
                 enabled: root.headerModel !== null && !root.headerModel.crosshair

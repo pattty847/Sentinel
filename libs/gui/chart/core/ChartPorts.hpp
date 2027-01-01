@@ -78,6 +78,8 @@ public:
     virtual int64_t oldestTimeMs(const QString& symbol, int64_t tfMs) const = 0;
     // The series' newest bar (the one drawn as forming); false when the series is empty.
     virtual bool newestBar(const QString&, int64_t, CandleBar&) const { return false; }
+    // A live BTC series' newest trustworthy close (CandleSeriesBuffer::liveClose).
+    virtual std::optional<double> liveClose(const QString&, int64_t) const { return std::nullopt; }
     virtual CandleSeriesBuffer::TickIssue tickIssue(int64_t, int64_t) const {
         return CandleSeriesBuffer::TickIssue::Unknown;
     }

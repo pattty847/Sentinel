@@ -57,6 +57,8 @@ public:
     // The chart's shared time cursor under this pane's pointer, item-local px.
     Q_INVOKABLE void hoverAt(double x, double y);
     Q_INVOKABLE void hoverEnd();
+    // The CVD pane: what its total counts and since when. Empty without data and for other panes.
+    Q_INVOKABLE QString coverageDetail() const;
     const chart::PaneValueAxis& valueAxis() const { return *axis_; }
 signals:
     void mappingProviderChanged();

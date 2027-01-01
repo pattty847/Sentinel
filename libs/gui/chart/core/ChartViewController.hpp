@@ -85,6 +85,8 @@ public:
     // else the newest trade. Read, never copied: a reconnect, a removed or replaced buffer
     // or a selection reset is seen at the next read. When candle updates pause while
     // trades continue, the line stays on the drawn close (one value with the candle).
+    // A live tick or 1 BTC series has only its own newest verified close
+    // (ICandleSource::liveClose): 0 without one, never a clock trade, a book or an older candle.
     double linePrice() const;
     // A candle buffer change: the time axis it can be shown on, the price line, then the auto price fit.
     void candlesDirty(const QString& symbol, int64_t timeframeMs, qint64 dirtyStart, qint64 dirtyEnd) {

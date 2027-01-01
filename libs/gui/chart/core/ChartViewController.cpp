@@ -21,8 +21,9 @@ FrameInputs ChartViewController::frameInputs(const QRectF& bounds, double dpr, i
 }
 
 double ChartViewController::linePrice() const {
-    if (instrument::liveSeries(session_.symbol)) return 0;
     const auto* candles = priceFitter_.candleSource();
+    if (instrument::liveSeries(session_.symbol))
+        return candles ? candles->liveClose(session_.symbol, session_.timeframeMs).value_or(0) : 0;
     CandleBar bar;
     if (candles && candles->available() && candles->newestBar(session_.symbol, session_.timeframeMs, bar) &&
         bar.seq > 0 && std::isfinite(bar.close) && bar.close > 0)
