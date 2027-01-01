@@ -311,6 +311,7 @@ TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
     PriceUnits::instance().clearForTest();
     for (const QString& symbol : {QString("EQ:PENNY"), QString("FARTCOIN-USD")}) {
         SCOPED_TRACE(symbol.toStdString());
+        const bool stock = symbol.startsWith("EQ:");
         ColumnAxis penny(0, symbol);
         const int wide = penny.chars(.0715 - .032175, .0715 + .032175);
         int previous = 0;
@@ -325,10 +326,12 @@ TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
                 EXPECT_TRUE(ticks[i].label.startsWith("0.071")) << ticks[i].label.toStdString();
                 if (i > 0) EXPECT_NE(ticks[i].label, ticks[i - 1].label);
             }
-            EXPECT_GT(chars, previous);
+            if (stock) EXPECT_GT(chars, previous);
             previous = chars;
         }
-        EXPECT_EQ(penny.chars(.0715 - .032175, .0715 + .032175), wide);
+        // A pair still without its tick keeps its twelve decimals.
+        EXPECT_EQ(penny.chars(.0715 - .032175, .0715 + .032175), stock ? wide : 14);
+        if (!stock) continue;
         // One decimal place of the pixel, back and forth.
         EXPECT_EQ(penny.chars(.0715, .0715 + 9.1e-9), 13);
         for (int i = 0; i < 3; ++i) {
@@ -336,6 +339,24 @@ TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
             EXPECT_EQ(penny.chars(.0715, .0715 + 9.1e-9), 14);
         }
     }
+}
+
+// Before its tick arrives a pair's badges print a pixel's price in full. The column holds that
+// through pans and refits, and gives the room back with the tick.
+TEST(PriceAxisModel, ColumnHoldsAPairsFullPricesUntilItsTickArrives) {
+    PriceUnits::instance().clearForTest();
+    EXPECT_EQ(ColumnAxis(0, "FARTCOIN-USD").chars(.02, .11), 6) << "0.0001 a pixel: no decimals it does not show";
+    ColumnAxis pair(0, "FARTCOIN-USD");
+    EXPECT_EQ(pair.chars(.0265, .1157), 14) << "0.115700000000";
+    for (const double shift : {.0003, .0041, -.0072}) EXPECT_EQ(pair.chars(.0265 + shift, .1157 + shift), 14);
+    EXPECT_EQ(pair.chars(.02, .11), 14) << "a refit whose span divides evenly";
+    EXPECT_EQ(pair.chars(.0265, .1157), 14);
+    pair.axis.setProperty("tickSize", .0002);
+    EXPECT_EQ(pair.axis.columnChars(), 6) << "0.1157, at once";
+    pair.axis.setProperty("tickSize", 0.0);
+    EXPECT_EQ(pair.axis.columnChars(), 14);
+    pair.axis.setProperty("symbol", "EQ:SCHG");
+    EXPECT_EQ(pair.chars(30, 36), 6) << "a stock keeps its own rule";
 }
 
 // Trades that swing the view across a digit, a sign or a decimal place must not slide the

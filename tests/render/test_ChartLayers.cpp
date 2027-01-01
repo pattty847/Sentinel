@@ -7422,6 +7422,50 @@ TEST(PriceBadges, ALiveExecutionCloseReadsToTheCentAtEveryZoomAndHidesWithoutAPr
     }
 }
 
+// A pair's candles can be drawn before the heatmap supplies its tick. Both badges then print a
+// pixel's price in full, and the column must keep them off the plot.
+TEST(PriceBadges, APairsBadgesStayInTheColumnBeforeItsTickAndNarrowItAfter) {
+    CrosshairApp app;
+    PriceUnits::instance().clearForTest();
+    struct Case { const char* symbol; double price, span, tick; };
+    for (const int px : {13, 15}) for (const auto& c : {Case{"FARTCOIN-USD", .0715, .0387, .0002},
+                                                         Case{"BTC-USD", 101'234.56, 512.3, 10}}) {
+        SCOPED_TRACE(testing::Message() << c.symbol << " at " << px << " px");
+        PriceBadges b;
+        b.show(c.symbol);
+        b.axis.setProperty("symbol", c.symbol);
+        b.axis.setViewportSize(400, 300); // badgeFrame's plot
+        b.axis.setGridViewState(b.view.viewPtr());
+        b.view.viewPtr()->setAutoPriceScale(false);
+        auto& axes = *b.layers.text.axes;
+        axes.setAxisLabelPxOverride(px);
+        const auto draw = [&](double tick, double shift = 0) {
+            const double lo = c.price + shift - .55 * c.span;
+            b.view.viewPtr()->setViewport(1'766'016'000'000, 1'766'102'400'000, lo, lo + c.span);
+            axes.refreshAxisLayout();
+            auto frame = badgeFrame(c.price + shift, c.span, tick);
+            frame.linePrice = c.price;
+            b.draw(frame);
+            EXPECT_TRUE(b.layers.crosshair.priceBadge().shown());
+            const QRectF pointer = b.layers.crosshair.priceBadge().pill(), last = b.layers.lastPriceLabel.reserved();
+            EXPECT_FALSE(pointer.intersects(last)) << "an overlap would move the pointer's aside";
+            EXPECT_GE(pointer.left(), 400) << b.pointed();
+            EXPECT_GE(last.left(), 400) << b.last();
+            return axes.priceAxisWidthPx();
+        };
+        b.hover(QEvent::HoverMove, {200, 40});
+        const int cold = draw(0);
+        EXPECT_GT(b.last().size(), 13u) << "the fixture must print a full pixel price";
+        for (const double shift : {.04, -.07, .11}) EXPECT_EQ(draw(0, shift * c.span), cold) << "a pan";
+        b.hover(QEvent::HoverMove, {220, 260});
+        EXPECT_EQ(draw(0), cold) << "another pointer row";
+        b.axis.setProperty("tickSize", c.tick);
+        const int warm = axes.priceAxisWidthPx();
+        EXPECT_LT(warm, cold - 40) << "as soon as the tick arrives";
+        EXPECT_EQ(draw(c.tick), warm);
+    }
+}
+
 TEST(PriceBadges, APennyStocksPointerStillReadsItsPriceAtTheClosestZoom) {
     CrosshairApp app;
     PriceBadges b;

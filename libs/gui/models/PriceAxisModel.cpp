@@ -71,6 +71,7 @@ void PriceAxisModel::setSymbol(const QString& symbol) {
 // The unit tag reserves a column of its own. Ask for it before the labels shorten and release it
 // after they lengthen, so a switch takes one step and never passes through a narrower column.
 void PriceAxisModel::applyUnit() {
+    m_awaitedDecimals = 0;
     const bool tagged = !unitLabel().isEmpty();
     if (tagged) emit unitChanged();
     recalculateTicks();
@@ -85,6 +86,7 @@ void PriceAxisModel::setTickSize(double size) {
     if (!std::isfinite(size) || size < 0.0) size = 0.0;
     if (size == m_tickSize) return;
     m_tickSize = size;
+    m_awaitedDecimals = 0;
     emit tickSizeChanged();
     recalculateTicks();
 }
@@ -123,17 +125,27 @@ void PriceAxisModel::recalculateTicks() {
     if (m_columnChars != before) emit columnCharsChanged();
 }
 
+// A chart that gets its tick from the heatmap. Until that arrives both badges print the price of
+// one pixel in full (CrosshairLayer, LastPriceLabel), usually an endless fraction.
+bool PriceAxisModel::awaitsTick() const {
+    return m_tickSize <= 0 && !instrument::candlesOnly(m_symbol);
+}
+
+int PriceAxisModel::badgeDecimals(double resolution) const {
+    // A stock or an execution chart has no tick: its pointer reads to the decimal place one pixel resolves.
+    const double step = m_tickSize > 0 ? m_tickSize
+                      : awaitsTick() ? resolution : std::pow(10.0, std::floor(std::log10(resolution)));
+    return sentinel::displayDecimals(PriceUnits::instance().unitFor(m_symbol).toDisplay(step));
+}
+
 // The longest text at either end of the view, as the badges write it. Whether the pointer or the
 // last price is shown does not matter, so neither moves the plot.
-int PriceAxisModel::priceLength(double lo, double hi, double resolution) const {
+int PriceAxisModel::priceLength(double lo, double hi, int decimals) const {
     const auto unit = PriceUnits::instance().unitFor(m_symbol);
-    const auto length = [&unit](double price, int decimals) {
-        return int(groupedPrice(unit.toDisplay(price), decimals).size());
+    const auto length = [&unit](double price, int places) {
+        return int(groupedPrice(unit.toDisplay(price), places).size());
     };
-    // Without a tick the pointer reads to the decimal place one pixel resolves.
-    const double step = m_tickSize > 0 ? m_tickSize : std::pow(10.0, std::floor(std::log10(resolution)));
-    const int decimals = sentinel::displayDecimals(unit.toDisplay(step));
-    if (std::abs(lo) < step * 1e-6) lo = 0; // no sign for a rounding error
+    if (std::abs(unit.toDisplay(lo)) < std::pow(10.0, -decimals) * 1e-6) lo = 0; // no sign for a rounding error
     int longest = std::max(length(lo, decimals), length(hi, decimals));
     const bool ownPrecision = instrument::calendarBars(m_symbol) || instrument::liveSeries(m_symbol);
     if (m_tickSize > 0 || !ownPrecision || hi <= 0) return longest;
@@ -150,9 +162,14 @@ int PriceAxisModel::priceLength(double lo, double hi, double resolution) const {
 // The labels in view always fit, whatever the badges need.
 void PriceAxisModel::updateColumnChars(double lo, double hi, double resolution) {
     const double room = 0.1 * std::max({std::abs(lo), std::abs(hi), hi - lo});
-    int needed = priceLength(lo, hi, resolution);
+    int decimals = badgeDecimals(resolution), roomyDecimals = decimals;
+    // Some spans divide evenly into the pixels and most do not. Keep the most decimals seen until
+    // the tick arrives, or each refit before it could take another width.
+    if (awaitsTick()) decimals = roomyDecimals = m_awaitedDecimals = std::max(m_awaitedDecimals, decimals);
+    else roomyDecimals = badgeDecimals(resolution / 1.5);
+    int needed = priceLength(lo, hi, decimals);
     for (const auto& tick : m_ticks) needed = std::max(needed, int(tick.label.size()));
-    const int roomy = std::max(needed, priceLength(lo - room, hi + room, resolution / 1.5));
+    const int roomy = std::max(needed, priceLength(lo - room, hi + room, roomyDecimals));
     m_columnChars = std::clamp(m_columnChars, needed, roomy);
 }
 

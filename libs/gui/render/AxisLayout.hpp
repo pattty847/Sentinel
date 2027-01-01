@@ -15,8 +15,9 @@ constexpr int kAutoAxisLabelMaxPx = 15;
 constexpr int kPriceAxisMinWidthPx = 56;
 // The bar countdown ("12:34:56") keeps its size in a column this many digits wide.
 constexpr int kPriceAxisMinChars = 6;
-// Room for the closest zoom a price allows (17 characters) at the largest label size.
-constexpr int kPriceAxisMaxWidthPx = 180;
+// Room at the largest label size for a six-digit price with all twelve decimals (a chart whose
+// tick has not arrived).
+constexpr int kPriceAxisMaxWidthPx = 210;
 constexpr int kTimeAxisMinHeightPx = 24;
 constexpr int kTimeAxisMaxHeightPx = 40;
 constexpr int kAxisDimensionHysteresisPx = 4;
