@@ -1030,6 +1030,28 @@ visible coverage. A normal forming prefix, future padding or a repaired hole lea
 no gap warning. A partial history page alone cannot classify a slot. Only complete
 slots are closed, and the chart keeps studies and trading disabled throughout tick mode.
 
+### Live BTC 1 BTC candles
+
+The 1 BTC chart is a second selection of the same `LiveExecutionFeed`: the same lease,
+live tap, `TRD1` requests and limits, and no new wire message. The worker groups whole
+fills in ID order and closes a group at or above 100,000,000 satoshis at its full sum,
+so one 2.4 BTC fill is one 2.4 BTC candle. Each UTC exchange hour starts again from a
+proved origin. The worker publishes groups only for what it has proved and withholds the
+rest. See `LiveExecutionFeed.hpp` and `ExecutionVolumeGroups.hpp` for those rules.
+
+The chart draws one ordinary candle of equal width per delivered group and nothing for
+an unpriced range: one empty slot stands for the whole range, with no price, exchange
+time, hit target or implied number of missing candles. The worker delivers at most
+32,768 groups. Groups it retains outside that window are simply not shown. A forming
+group at the live edge is normal. It is withdrawn when the hour changes without a
+witness and returns as a short close when the next hour's first fill and its proof
+arrive. Hover shows the exact amount in BTC to the satoshi when it matters, every
+trade of the group, whether it is forming, complete or a short close, and the exchange
+times of its first and last trade in ID order in UTC. One chart notice appears for a
+stream problem or an unpriced range in view and clears on recovery. Delivery does not
+prove exchange-wide completeness, and the chart keeps the book, studies and trading
+disabled as in tick mode.
+
 ## Market profile and footprint data
 
 The market profile is built by the client from sealed `flow.rows` chunks and live

@@ -85,6 +85,8 @@ public:
         return std::nullopt;
     }
     virtual const CandleSeriesBuffer::TickWindow* tickWindow(int64_t) const { return nullptr; }
+    // The live 1 BTC series: groups, slots and gaps of one revision. Null on every other chart.
+    virtual const LiveVolumeMap* volumeMap() const { return nullptr; }
     // A finite page (including empty pages) proves a quiet interval. A live
     // run is open-ended and cannot, by itself, prove the future was quiet.
     enum class Coverage { Unknown, History, Live };

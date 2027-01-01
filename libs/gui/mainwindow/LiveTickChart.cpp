@@ -3,6 +3,7 @@
 #include "chart/core/LiveTickPolicy.hpp"
 #include "datasources/IGridDataSource.hpp"
 #include "widgets/HeaderStripModel.hpp"
+#include "SentinelLogging.hpp"
 
 #include <cmath>
 #include <limits>
@@ -57,18 +58,27 @@ std::optional<grid::Range> visibleIds(chart::ChartViewController& view) {
 } // namespace
 
 LiveTickChart::LiveTickChart(chart::ChartViewController& view, HeaderStripModel& header, Feed::Clock clock)
-    : view_(view), header_(header), clock_(std::move(clock)) {
+    : view_(view), header_(header), clock_(std::move(clock)), groups_(view) {
     demand_.setSingleShot(true);
     connect(&demand_, &QTimer::timeout, this, &LiveTickChart::updateDemand);
     connect(view.viewPtr(), &GridViewState::viewportChanged, this, &LiveTickChart::viewportChanged);
     connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, this, &LiveTickChart::viewportChanged);
     connect(view.viewPtr(), &GridViewState::autoScrollEnabledChanged, this, &LiveTickChart::viewportChanged);
     connect(&view.zoomGlide(), &chart::ZoomGlide::rasterChanged, this, [this] {
-        if (ticks_) refreshStatus();
+        if (active()) refreshStatus();
     });
 }
 
-int64_t LiveTickChart::step() const { return ticks_ * instrument::unitsPerTradeId; }
+int64_t LiveTickChart::step() const {
+    return volume_ ? instrument::unitsPerVolumeSlot : ticks_ * instrument::unitsPerTradeId;
+}
+
+void LiveTickChart::clearSeries() {
+    groups_.reset();
+    if (!buffer_) return;
+    buffer_->clearObservedTicks();
+    buffer_->clearVolume();
+}
 
 void LiveTickChart::bind(IGridDataSource* source, CandleSeriesBuffer* buffer) {
     if (feed_ && source_ == source && buffer_ == buffer) return;
@@ -82,52 +92,61 @@ void LiveTickChart::bind(IGridDataSource* source, CandleSeriesBuffer* buffer) {
     connect(feed_.get(), &Feed::changed, this, [this, sender = feed_.get()](Feed::Publication change) {
         if (feed_.get() == sender) apply(std::move(change));
     });
+    connect(feed_.get(), &Feed::volumeChanged, this, [this, sender = feed_.get()](Feed::VolumePublication change) {
+        if (feed_.get() == sender) applyVolume(std::move(change));
+    });
 }
 
-bool LiveTickChart::select(IGridDataSource* source, CandleSeriesBuffer* buffer, int ticks) {
-    if (!source || !buffer || !ChartInterval::liveSize(ticks) ||
-        generation_ == std::numeric_limits<quint64>::max()) return false;
+bool LiveTickChart::select(IGridDataSource* source, CandleSeriesBuffer* buffer, Selection next) {
+    const bool volume = next.mode == Feed::Mode::Volume;
+    const bool known = volume ? next == Selection::oneBtc()
+                              : next == Selection::everyTicks(next.ticks) && ChartInterval::liveSize(next.ticks);
+    if (!source || !buffer || !known || generation_ == std::numeric_limits<quint64>::max()) return false;
     bind(source, buffer);
     const bool retry = running_ && failed(status_.history) && status_.stream != Stream::Live;
-    if (running_ && !retry && ticks_ == ticks) return true;
+    if (running_ && !retry && active() && selection() == next) return true;
     if (retry) {
         running_ = false;
         feed_->stop();
     }
-    const auto next = generation_ + 1;
-    const bool accepted = running_ ? feed_->retune(next, ticks) : feed_->confirmBtcLease(next, ticks);
+    const auto generation = generation_ + 1;
+    const bool accepted = running_ ? feed_->retune(generation, next) : feed_->confirmBtcLease(generation, next);
     if (!accepted) {
         if (retry) unavailable();
         return false;
     }
-    generation_ = next;
-    ticks_ = ticks;
+    generation_ = generation;
+    ticks_ = volume ? 0 : int(next.ticks);
+    volume_ = volume;
     running_ = true;
     status_ = {};
     status_.stream = Stream::Syncing;
-    if (instrument::liveTicks(view_.session().symbol)) {
+    pin_.reset();
+    if (view_.session().symbol == key()) {
         // Capture the old observed anchor before withdrawing its projection.
         const bool retune = view_.session().timeframeMs != step();
         view_.setTimeframe(step());
-        buffer_->clearObservedTicks();
+        clearSeries();
         // Clearing the old width notifies only its old subscribers.
-        if (retune) view_.candlesDirty(instrument::liveBtc, step(), 0, 0);
+        if (retune) view_.candlesDirty(key(), step(), 0, 0);
         emit received(false);
         updateDemand();
+    } else {
+        clearSeries(); // the other local series is retired before this one is entered
     }
     return true;
 }
 
 void LiveTickChart::enter() {
-    view_.livePlacement().enterLiveTicks(step());
+    view_.livePlacement().enterLiveSeries(step());
     header_.setWaiting(false);
     updateDemand();
 }
 
 void LiveTickChart::reconfirm(IGridDataSource* source, CandleSeriesBuffer* buffer) {
-    if (!ticks_ || running_) return;
+    if (!active() || running_) return;
     if (status_.stream == Stream::Disconnected || status_.stream == Stream::Revoked)
-        select(source, buffer, ticks_);
+        select(source, buffer, selection());
 }
 
 void LiveTickChart::revoke() {
@@ -135,20 +154,21 @@ void LiveTickChart::revoke() {
 }
 
 void LiveTickChart::stop() {
-    if (!ticks_) return;
+    if (!active()) return;
     ticks_ = 0;
+    volume_ = false;
     running_ = false; // stop() can publish synchronously
     demand_.stop();
     pin_.reset();
     feed_->stop();
-    if (buffer_) buffer_->clearObservedTicks();
+    clearSeries();
     header_.setEquityStatus({});
 }
 
 void LiveTickChart::unavailable() {
     running_ = false;
     feed_->stop();
-    if (buffer_) buffer_->clearObservedTicks();
+    clearSeries();
     emit received(false);
     status_ = {};
     status_.stream = Stream::Unavailable;
@@ -156,7 +176,7 @@ void LiveTickChart::unavailable() {
 }
 
 void LiveTickChart::apply(Feed::Publication change) {
-    if (!change || !running_ || change->generation != generation_ ||
+    if (!change || !running_ || volume_ || change->generation != generation_ ||
         change->ticks != uint32_t(ticks_) || change->revision <= revision_) return;
     revision_ = change->revision;
     if (!buffer_) {
@@ -182,14 +202,49 @@ void LiveTickChart::apply(Feed::Publication change) {
     refreshStatus();
 }
 
+// One 1 BTC publication: sender, selection, generation, revision and quantity
+// must all be the current ones. A fresh selection may start above revision one.
+void LiveTickChart::applyVolume(Feed::VolumePublication change) {
+    if (!change || !running_ || !volume_ || change->generation != generation_ ||
+        change->satoshis != Feed::OneBtc || change->revision <= revision_) return;
+    revision_ = change->revision;
+    if (!buffer_) {
+        view_.candlesDirty(key(), step(), 0, 0);
+        return unavailable();
+    }
+    status_ = change->status;
+    running_ = status_.stream == Stream::Live || status_.stream == Stream::Syncing;
+    if (!running_) {
+        demand_.stop();
+        pin_.reset();
+        clearSeries();
+        emit received(false);
+        return refreshStatus();
+    }
+    const bool wasLost = groups_.anchorLost();
+    if (!groups_.apply(*buffer_, *change, streamName(status_.stream))) {
+        // It cannot join what is shown. Withdraw the series: reselecting starts again.
+        sLog_Warning("live 1 BTC update refused: generation=" << change->generation << " revision=" << change->revision
+                     << " hours=" << change->hours.size() << " reset=" << change->reset);
+        return unavailable();
+    }
+    if (!buffer_->volumeMap()->newest()) emit received(false);
+    else if (!change->hours.empty()) emit received(true);
+    // Ask once for an execution that left the delivery under a detached view.
+    if (groups_.anchorLost() != wasLost) return updateDemand();
+    refreshStatus();
+}
+
 void LiveTickChart::viewportChanged() {
+    if (volume_) groups_.viewMoved();
     if (running_ && !demand_.isActive()) demand_.start(0);
 }
 
 void LiveTickChart::updateDemand() {
     if (!running_ || !buffer_) return;
     demand_.stop();
-    if (view_.viewPtr()->isAutoScrollEnabled()) pin_.reset();
+    if (volume_) pin_ = groups_.demand(*buffer_);
+    else if (view_.viewPtr()->isAutoScrollEnabled()) pin_.reset();
     else if (const auto range = visibleIds(view_)) {
         const auto observed = buffer_->nearestObservedId(step(), *range);
         const auto middle = range->first + (range->last - range->first) / 2;
@@ -200,6 +255,7 @@ void LiveTickChart::updateDemand() {
 }
 
 void LiveTickChart::refreshStatus() {
+    if (volume_) return header_.setEquityStatus(groups_.notice(status_, buffer_));
     Issue issue = Issue::None;
     if (buffer_ && status_.extent) {
         if (const auto range = visibleIds(view_)) {

@@ -30,6 +30,7 @@ public:
     const CandleSeriesBuffer::TickWindow* tickWindow(int64_t step) const override {
         return buffer_ ? buffer_->tickWindow(step) : nullptr;
     }
+    const LiveVolumeMap* volumeMap() const override { return buffer_ ? buffer_->volumeMap() : nullptr; }
     bool live(const QString& symbol, int64_t tfMs) const override {
         const auto* coverage = buffer_ ? buffer_->coverage(symbol, tfMs) : nullptr;
         return coverage && coverage->liveFromMs() > 0;

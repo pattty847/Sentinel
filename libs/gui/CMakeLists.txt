@@ -49,6 +49,8 @@ set(GRID_CORE_SOURCES
     mainwindow/AgentApiSnapshots.hpp
     mainwindow/LiveTickChart.cpp
     mainwindow/LiveTickChart.hpp
+    mainwindow/LiveVolumeChart.cpp
+    mainwindow/LiveVolumeChart.hpp
     mainwindow/SymbolSwitchController.cpp
     mainwindow/SymbolSwitchController.hpp
     mainwindow/GuiApiServer.cpp
@@ -306,6 +308,10 @@ add_library(sentinel_chart_core STATIC
     models/ChartInterval.hpp
     chart/core/LiveTickPolicy.hpp
     chart/core/LiveTickPolicy.cpp
+    chart/core/LiveVolumeMap.hpp
+    chart/core/LiveVolumeMap.cpp
+    chart/core/LiveVolumePolicy.hpp
+    chart/core/LiveVolumePolicy.cpp
     chart/core/ExecutionAxis.hpp
     chart/core/ExecutionAxis.cpp
     chart/core/PriceFitter.hpp
@@ -319,6 +325,7 @@ add_library(sentinel_chart_core STATIC
     chart/core/LiveEdge.cpp
     chart/core/LivePlacement.hpp
     chart/core/LivePlacement.cpp
+    chart/core/LiveVolumePlacement.cpp
     chart/core/MidLock.hpp
     chart/core/MidLock.cpp
     chart/core/KeyboardPan.hpp

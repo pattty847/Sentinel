@@ -15,11 +15,14 @@ Rectangle {
     readonly property bool coverage: !!readout && readout.hasBar && readout.note.length > 0
     readonly property bool narrow: plotWidth < (coverage ? 850 : 580)
     readonly property bool twoRows: narrow && !!readout && readout.hasBar
+    // A 1 BTC group's two exchange times take a row of their own when narrow.
+    readonly property bool threeRows: twoRows && readout.detail.length > 0
     readonly property int rowH: 18
     readonly property string sep: " · "
-    readonly property int maxHeight: (narrow ? 2 : 1) * rowH + 4
-    width: Math.min(plotWidth, Math.ceil(Math.max(first.contentWidth, twoRows ? second.contentWidth : 0)) + 2 * HeaderTokens.sidePad)
-    implicitHeight: (twoRows ? 2 : 1) * rowH + 4
+    readonly property int maxHeight: (narrow ? (threeRows ? 3 : 2) : 1) * rowH + 4
+    width: Math.min(plotWidth, Math.ceil(Math.max(first.contentWidth, twoRows ? second.contentWidth : 0,
+                                                  threeRows ? third.contentWidth : 0)) + 2 * HeaderTokens.sidePad)
+    implicitHeight: (threeRows ? 3 : twoRows ? 2 : 1) * rowH + 4
     clip: true
     Accessible.role: Accessible.StaticText
     Accessible.name: readout ? readout.line : ""
@@ -59,8 +62,10 @@ Rectangle {
         readonly property var r: root.readout
         chars: !r ? 0 : !root.twoRows ? r.line.length
              : r.line.length - r.prices.length - 3 - (root.splitDetails ? r.volume.length + 3 : 0)
+               - (root.threeRows ? r.detail.length + 3 : 0)
         text: !r ? "" : root.esc(r.title) + (root.twoRows ? "" : root.tail(r.prices))
                         + root.changeText() + root.tail(r.note) + (root.splitDetails ? "" : root.tail(r.volume))
+                        + (root.threeRows ? "" : root.tail(r.detail))
     }
     Row1 {
         id: second
@@ -70,5 +75,14 @@ Rectangle {
         readonly property var r: root.readout
         chars: r ? r.prices.length + (root.splitDetails ? r.volume.length + 3 : 0) : 0
         text: r ? root.esc(r.prices) + (root.splitDetails ? root.tail(r.volume) : "") : ""
+    }
+    Row1 {
+        id: third
+        objectName: "candleReadoutThird"
+        y: 2 + 2 * root.rowH
+        visible: root.threeRows
+        readonly property var r: root.readout
+        chars: r ? r.detail.length : 0
+        text: r ? root.esc(r.detail) : ""
     }
 }

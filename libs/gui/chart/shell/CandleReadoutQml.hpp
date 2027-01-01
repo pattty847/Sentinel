@@ -19,6 +19,7 @@ class CandleReadoutQml : public QObject {
     Q_PROPERTY(int direction READ direction NOTIFY changed)
     Q_PROPERTY(QString volume READ volume NOTIFY changed) // "Vol 12.84 BTC"
     Q_PROPERTY(QString note READ note NOTIFY changed)     // why there is no candle under the pointer
+    Q_PROPERTY(QString detail READ detail NOTIFY changed) // a 1 BTC group's first and last exchange time
     Q_PROPERTY(QString line READ line NOTIFY changed)     // everything, in the one-row order
 public:
     using QObject::QObject;
@@ -37,19 +38,25 @@ public:
     int direction() const { return text_.direction; }
     QString volume() const { return volume_; }
     QString note() const;
+    QString detail() const { return candle_readout::volumeTimes(reading_); }
     QString line() const;
     candle_readout::State state() const { return state_; }
+    // The chart position under the pointer on the drawn camera. Nothing while it is outside the plot.
+    std::optional<double> pointedPosition() const;
     uint64_t reads() const { return reads_; } // tests and cost
 signals:
     void activeChanged();
     void changed();
 private:
     bool refreshTitle();
+    bool shows(const candle_readout::Reading& reading, double tick) const;
+    void show(const candle_readout::Reading& reading, double tick);
     bool active_ = false;
     int64_t timeframeMs_ = 0;
     sentinel::PriceDisplayUnit displayUnit_;
     double lastTick_ = 0;
     CandleBar lastBar_;
+    candle_readout::Reading reading_; // the group or gap behind the 1 BTC slot
     ChartViewController* view_ = nullptr;
     crosshair::Pointer pointer_;
     candle_readout::State state_ = candle_readout::State::Idle;

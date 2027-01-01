@@ -141,6 +141,14 @@ add_test(NAME LiveExecutionChartTests COMMAND test_live_execution_chart)
 sentinel_test_resources(LiveExecutionChartTests TARGET test_live_execution_chart RESOURCES gpu)
 set_tests_properties(LiveExecutionChartTests PROPERTIES LABELS "render;ui" TIMEOUT 300)
 
+# The live 1 BTC chart in the real window: synthetic source, real feed, adapters and renderer.
+add_executable(test_live_volume_chart test_live_volume_chart.cpp)
+target_include_directories(test_live_volume_chart PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_live_volume_chart PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::Widgets Qt6::Quick Qt6::Test)
+add_test(NAME LiveVolumeChartTests COMMAND test_live_volume_chart)
+sentinel_test_resources(LiveVolumeChartTests TARGET test_live_volume_chart RESOURCES gpu)
+set_tests_properties(LiveVolumeChartTests PROPERTIES LABELS "render;ui" TIMEOUT 300)
+
 add_executable(test_event_replay_chart test_event_replay_chart.cpp)
 target_include_directories(test_event_replay_chart PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_event_replay_chart PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::Widgets Qt6::Quick)
@@ -497,6 +505,13 @@ target_include_directories(test_LiveEdge PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_LiveEdge PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
 add_test(NAME LiveEdgeTests COMMAND test_LiveEdge)
 set_tests_properties(LiveEdgeTests PROPERTIES LABELS "render;fast")
+
+# The 1 BTC position map and its anchor, pin and notice policy. Pure: no Qt GUI, no feed.
+add_executable(test_LiveVolumeMap test_live_volume_map.cpp)
+target_include_directories(test_LiveVolumeMap PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_LiveVolumeMap PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
+add_test(NAME LiveVolumeMapTests COMMAND test_LiveVolumeMap)
+set_tests_properties(LiveVolumeMapTests PROPERTIES LABELS "render;fast" TIMEOUT 120)
 
 add_executable(test_LivePlacement test_live_placement.cpp)
 target_include_directories(test_LivePlacement PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)

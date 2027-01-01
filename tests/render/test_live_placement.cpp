@@ -334,3 +334,189 @@ TEST_F(LivePlacementTest, LiveTenTicksNeverFollowClockBookOrTradeTime) {
     live.followGpuLive();
     window(916'000, 1'116'000);
 }
+
+// A change between two local series of the held BTC lease keeps the clock
+// chart the user came from: the second entry must not save a tick or slot view.
+TEST_F(LivePlacementTest, EnteringASecondLiveSeriesKeepsTheOriginalClockView) {
+    view.setViewport(2'000'000, 2'600'000, 90, 110);
+    view.enableAutoScroll(false);
+    controller.session().timeframeMs = 300'000;
+    live.enterLiveSeries(10'000); // 5m -> 10T
+    EXPECT_EQ(controller.session().timeframeMs, 10'000);
+    EXPECT_TRUE(view.isAutoScrollEnabled());
+    live.enterLiveSeries(1'000); // 10T -> 1 BTC slots
+    EXPECT_EQ(controller.session().timeframeMs, 1'000);
+    view.setViewport(4'294'967'296'000, 4'294'967'396'000, 69'000, 71'000);
+    live.enterLiveSeries(1'000'000); // 1 BTC -> 1000T
+    live.leaveLiveSeries();
+    window(2'000'000, 2'600'000);
+    EXPECT_FALSE(view.isAutoScrollEnabled());
+    EXPECT_DOUBLE_EQ(view.getMinPrice(), 90);
+    EXPECT_DOUBLE_EQ(view.getMaxPrice(), 110);
+    live.leaveLiveSeries(); // nothing left to restore
+    window(2'000'000, 2'600'000);
+}
+
+TEST_F(LivePlacementTest, LiveOneBtcNeverFollowsClockBookOrTradeTime) {
+    controller.session().setSymbol("TICK:VOLUME:BTC-USD");
+    controller.session().timeframeMs = 1'000;
+    env.bookEnd = env.anchor = 1'880'000'010'000;
+    live.bootstrapGpuTimeView();
+    EXPECT_FALSE(view.isTimeWindowValid()) << "no group has arrived";
+    live.setLiveBookTop(95, 105);
+    live.onTrade("BTC-USD", 125, 9'999);
+    EXPECT_FALSE(controller.session().bookMidValid);
+    EXPECT_EQ(controller.gpuLivePrice(), 0);
+    EXPECT_EQ(controller.linePrice(), 0);
+    EXPECT_EQ(controller.session().lastTradeMs, 0);
+    view.setViewport(800'000, 1'000'000, 90, 110);
+    view.enableAutoScroll(true);
+    controller.session().candleEndMs = 1'100'000; // the newest priced slot's end, not a book or clock edge
+    live.followGpuLive();
+    window(916'000, 1'116'000);
+}
+
+// ---- Returning from a local live series, and the first priced 1 BTC groups. ----
+#include "chart/core/LiveVolumeMap.hpp"
+namespace {
+struct VolumeSource final : chart::ICandleSource {
+    chart::LiveVolumeMap map;
+    void visibleBars(const QString&, int64_t, int64_t, int64_t, std::vector<chart::CandleBar>&) const override {}
+    int64_t oldestTimeMs(const QString&, int64_t) const override { return 0; }
+    const chart::LiveVolumeMap* volumeMap() const override { return &map; }
+    // `count` one-fill 1 BTC groups in one proved hour, ids from 500.
+    void show(uint32_t count) {
+        using namespace sentinel::marketdata;
+        constexpr int64_t hour = 1'577'923'200'000;
+        std::vector<VolumeGroup> groups;
+        for (uint32_t i = 0; i < count; ++i) {
+            VolumeGroup g;
+            g.hourMs = hour;
+            g.index = i;
+            g.fills = 1;
+            g.firstId = g.lastId = 500 + i;
+            g.firstMs = g.lastMs = hour + 1 + i;
+            g.open = g.close = 7'000'000;
+            g.high = 7'000'100;
+            g.low = 6'999'900;
+            g.satoshis = 100'000'000;
+            groups.push_back(g);
+        }
+        VolumeHour h;
+        h.hourMs = hour;
+        h.state = count ? VolumeHourState::Live : VolumeHourState::Unproved;
+        h.groups = count;
+        h.firstId = 500;
+        h.lastId = 499 + std::max<uint32_t>(count, 1);
+        const chart::LiveVolumeMap::Delta delta[] = {{h, false, 0, 0, groups}};
+        ASSERT_TRUE(map.apply(delta, true).applied);
+    }
+};
+constexpr int64_t kSlot = chart::LiveVolumeMap::unit;
+const QString kVolumeKey = QStringLiteral("TICK:VOLUME:BTC-USD");
+} // namespace
+
+TEST_F(LivePlacementTest, ADetachedClockWindowComesBackExactlyAndOnlyForTheSameProduct) {
+    controller.session().timeframeMs = 300'000;
+    view.setViewport(2'000'000, 2'600'000, 90, 110);
+    view.enableAutoScroll(false);
+    live.enterLiveSeries(10'000);
+    live.enterLiveSeries(1'000);
+    view.setViewport(4'294'967'296'000, 4'294'967'396'000, 69'000, 71'000);
+    controller.session().timeframeMs = 300'000; // the window returns at the pair's interval
+    live.returnFromLiveSeries(true);
+    EXPECT_EQ(view.getVisibleTimeStart(), 2'000'000); // both ends of the window the user had chosen
+    EXPECT_EQ(view.getVisibleTimeEnd(), 2'600'000);
+    EXPECT_FALSE(view.isAutoScrollEnabled());
+    const qint64 clockEnd = [&] {
+        live.placeAtClock();
+        return view.getVisibleTimeEnd();
+    }();
+    EXPECT_NE(clockEnd, 2'600'000) << "the clock would have put it somewhere else";
+
+    // Another product has no claim on that window: the clock places it.
+    view.setViewport(2'000'000, 2'600'000, 90, 110);
+    live.enterLiveSeries(1'000);
+    controller.session().timeframeMs = 300'000;
+    live.returnFromLiveSeries(false);
+    EXPECT_EQ(view.getVisibleTimeEnd(), clockEnd);
+    EXPECT_EQ(view.getVisibleTimeEnd() - view.getVisibleTimeStart(), 600'000);
+    EXPECT_FALSE(view.isAutoScrollEnabled());
+
+    // A followed clock chart goes to the clock again, still following.
+    view.enableAutoScroll(true);
+    view.setViewport(2'000'000, 2'600'000, 90, 110);
+    live.enterLiveSeries(1'000);
+    controller.session().timeframeMs = 300'000;
+    live.returnFromLiveSeries(true);
+    EXPECT_EQ(view.getVisibleTimeEnd(), clockEnd);
+    EXPECT_TRUE(view.isAutoScrollEnabled());
+    // Nothing saved: the clock places it, as for a pair opened from any other chart.
+    view.setViewport(2'000'000, 2'600'000, 90, 110);
+    live.returnFromLiveSeries(true);
+    EXPECT_EQ(view.getVisibleTimeEnd(), clockEnd);
+}
+
+TEST_F(LivePlacementTest, TheFirstPricedOneBtcGroupsPlaceAViewThatStoppedFollowingWhileEmpty) {
+    VolumeSource source;
+    controller.priceFitter().setCandleSource(&source);
+    controller.session().setSymbol(kVolumeKey);
+    live.enterLiveSeries(kSlot);
+    const qint64 span = view.getVisibleTimeEnd() - view.getVisibleTimeStart();
+    ASSERT_EQ(view.getVisibleTimeStart(), 0); // the placeholder, far from any slot
+    view.enableAutoScroll(false);             // L is turned off before anything is priced
+    source.show(0);
+    live.candlesDirty(kVolumeKey, kSlot);
+    EXPECT_EQ(view.getVisibleTimeStart(), 0);
+    EXPECT_EQ(controller.session().candleEndMs, 0);
+
+    source.show(12);
+    live.candlesDirty(kVolumeKey, kSlot);
+    const qint64 first = source.map.firstSlot() * kSlot, edge = *source.map.pricedEnd() * kSlot;
+    EXPECT_EQ(controller.session().candleEndMs, edge);
+    EXPECT_LT(view.getVisibleTimeStart(), edge) << "the view still shows the zero placeholder";
+    EXPECT_GT(view.getVisibleTimeEnd(), edge - kSlot);
+    EXPECT_GT(view.getVisibleTimeEnd(), first);
+    EXPECT_EQ(view.getVisibleTimeEnd() - view.getVisibleTimeStart(), span);
+    EXPECT_FALSE(view.isAutoScrollEnabled()) << "placing once is not a return to follow";
+
+    // From here the view is the user's. More groups, an empty series and its
+    // recovery all leave a detached window where it is.
+    const qint64 start = view.getVisibleTimeStart() - 7 * kSlot, end = view.getVisibleTimeEnd() - 7 * kSlot;
+    view.setViewport(start, end, view.getMinPrice(), view.getMaxPrice());
+    source.show(40);
+    live.candlesDirty(kVolumeKey, kSlot);
+    window(start, end);
+    source.show(0); // withdrawn: no price now, but the view was positioned
+    live.candlesDirty(kVolumeKey, kSlot);
+    EXPECT_EQ(controller.session().candleEndMs, 0);
+    window(start, end);
+    source.show(41);
+    live.candlesDirty(kVolumeKey, kSlot);
+    window(start, end);
+    EXPECT_FALSE(view.isAutoScrollEnabled());
+    // A new entry starts again from the placeholder and is placed once more.
+    live.enterLiveSeries(kSlot);
+    view.enableAutoScroll(false);
+    live.candlesDirty(kVolumeKey, kSlot);
+    EXPECT_GT(view.getVisibleTimeEnd(), first);
+    controller.priceFitter().setCandleSource(nullptr);
+}
+
+// Pan keys step by a clock bar. On 1 BTC slots the key is left to the chart's fixed steps.
+TEST_F(LivePlacementTest, APanKeyOrAKeyStillHeldNeverMovesOneBtcSlots) {
+    auto& keys = controller.keyboardPan();
+    controller.session().setSymbol("BTC-USD");
+    controller.session().timeframeMs = kSlot;
+    view.setViewport(800'000, 1'000'000, 90, 110);
+    ASSERT_TRUE(keys.press(Qt::Key_Left, Qt::NoModifier, false)) << "the same key pans the clock chart";
+    ASSERT_TRUE(keys.moving());
+    controller.session().setSymbol(kVolumeKey);
+    view.setViewport(800'000, 1'000'000, 90, 110);
+    keys.advance(1'000);
+    EXPECT_FALSE(keys.moving());
+    EXPECT_FALSE(keys.press(Qt::Key_Left, Qt::NoModifier, false));
+    EXPECT_FALSE(keys.press(Qt::Key_D, Qt::ShiftModifier, false));
+    EXPECT_FALSE(keys.moving());
+    window(800'000, 1'000'000);
+}

@@ -142,7 +142,9 @@ public:
     // across QML, menu data and keyboard entry, even on a BTC clock chart.
     QVariantList timeframes() const;
     QString liveInterval() const;
-    void setLiveIntervals(bool confirmed, int64_t activeTicks);
+    // At most one live selection is active: a tick count or the 1 BTC quantity.
+    void setLiveIntervals(bool confirmed, int64_t activeTicks, bool activeVolume = false);
+    static QString volumeIntervalLabel() { return QStringLiteral("1 BTC"); }
     Q_INVOKABLE void selectLiveInterval(const QString& token);
     QVariantMap unavailableTimeframes() const;
     int64_t timeframeMs() const { return m_timeframeMs; }
@@ -397,6 +399,8 @@ private:
     bool m_equity = false;
     bool m_liveConfirmed = false;
     int64_t m_liveTicks = 0;
+    bool m_liveVolume = false;
+    bool liveActive() const { return m_liveTicks || m_liveVolume; }
     bool m_searchOpen = false;
     QString timeframeDisabledReason(int64_t ms) const;
     void rebuildTimeframes();

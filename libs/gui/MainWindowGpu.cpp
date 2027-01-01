@@ -179,7 +179,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
         m_agentApi->fail(symbol, code, message);
     };
     symbolSink.activated = [this](const QString& symbol) {
-        if (instrument::liveTicks(m_currentSymbol) && symbol == instrument::btc) {
+        if (instrument::liveSeries(m_currentSymbol) && symbol == instrument::btc) {
             syncLiveIntervals();
             return;
         }
@@ -188,7 +188,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
         if (m_connected) requestConfiguredHistoryForSymbol(symbol);
     };
     symbolSink.configuredHistory = [this](const QString& symbol) {
-        if (instrument::liveTicks(m_currentSymbol)) syncLiveIntervals();
+        if (instrument::liveSeries(m_currentSymbol)) syncLiveIntervals();
         else requestConfiguredHistoryForSymbol(symbol);
     };
     m_symbolSwitch = std::make_unique<SymbolSwitchController>(std::move(symbolSink), symbolSwitchTimeoutMs);
@@ -209,7 +209,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
     auto* configStore = &GuiConfigStore::instance();
     connect(configStore, &GuiConfigStore::serverConfigUpdated, this, [this](const ServerConfig& config) {
         m_serverConfigReady = true;
-        if (instrument::liveTicks(m_currentSymbol) && m_header)
+        if (instrument::liveSeries(m_currentSymbol) && m_header)
             m_header->setAvailableTimeframes(config.chart.servedTimeframesMs);
         if (instrument::candlesOnly(m_currentSymbol)) return;
         if (m_qmlController) {
@@ -266,6 +266,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
         if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
             if (!m_replay && m_header) {
                 m_liveTicks = std::make_unique<LiveTickChart>(renderer->view()->controller(), *m_header, std::move(clock));
+                m_liveTicks->setPointer([renderer] { return renderer->view()->readout().pointedPosition(); });
                 connect(m_liveTicks.get(), &LiveTickChart::received, this, [this](bool priced) {
                     if (priced) m_agentApi->candlesReceived();
                     else m_agentApi->clearCandleReceipt();
@@ -665,8 +666,8 @@ bool MainWindowGPU::liveTicksAllowed() const {
 void MainWindowGPU::syncLiveIntervals() {
     if (!m_header || !m_liveTicks || m_switchingChart) return;
     const bool held = liveTicksAllowed();
-    const bool active = instrument::liveTicks(m_currentSymbol);
-    m_header->setLiveIntervals(held, active ? m_liveTicks->ticks() : 0);
+    const bool active = instrument::liveSeries(m_currentSymbol);
+    m_header->setLiveIntervals(held, active ? m_liveTicks->ticks() : 0, active && m_liveTicks->volume());
     if (active && m_connected && !m_symbolSwitch->subscribed()) m_liveTicks->revoke();
     if (held && active) {
         auto* renderer = m_qmlController->getUnifiedGridRenderer();
@@ -676,20 +677,26 @@ void MainWindowGPU::syncLiveIntervals() {
 
 void MainWindowGPU::selectInterval(ChartInterval interval) {
     using Kind = ChartInterval::Kind;
-    if (interval.kind == Kind::LiveTicks) {
-        if (!liveTicksAllowed() || !ChartInterval::liveSize(interval.value)) return;
+    if (interval.kind == Kind::LiveTicks || interval.kind == Kind::LiveVolume) {
+        // Both are local views of the one confirmed BTC-USD lease. A change
+        // between them retunes the same feed and never touches a subscription.
+        const bool volume = interval.kind == Kind::LiveVolume;
+        if (!liveTicksAllowed() || !(volume ? interval.value == ChartInterval::oneBtc
+                                            : ChartInterval::liveSize(interval.value))) return;
         auto* renderer = m_qmlController->getUnifiedGridRenderer();
         if (!renderer) return;
         auto* buffer = qobject_cast<CandleSeriesBuffer*>(renderer->candleBuffer());
-        if (!m_liveTicks->select(m_dataSource.get(), buffer, int(interval.value))) return;
-        if (!instrument::liveTicks(m_currentSymbol)) propagateSymbolChange(instrument::liveBtc);
+        const auto selection = volume ? LiveTickChart::Selection::oneBtc()
+                                      : LiveTickChart::Selection::everyTicks(uint32_t(interval.value));
+        if (!m_liveTicks->select(m_dataSource.get(), buffer, selection)) return;
+        if (m_currentSymbol != m_liveTicks->key()) propagateSymbolChange(m_liveTicks->key());
         syncLiveIntervals();
     } else if (interval.kind == Kind::Replay) {
         constexpr auto allowed = chart::ExecutionAxis::kCandleSizes;
         if (m_replay && std::count(allowed.begin(), allowed.end(), interval.value))
             selectTimeframe(chart::ExecutionAxis::interval(interval.value));
     } else if (!m_replay) {
-        if (instrument::liveTicks(m_currentSymbol)) {
+        if (instrument::liveSeries(m_currentSymbol)) {
             if (!std::count(std::begin(chartheader::kTimeframesMs), std::end(chartheader::kTimeframesMs), interval.value) ||
                 !m_header->timeframeAvailable(interval.value)) return;
             propagateSymbolChange(instrument::btc);
@@ -699,7 +706,7 @@ void MainWindowGPU::selectInterval(ChartInterval interval) {
 }
 
 void MainWindowGPU::selectTimeframe(qint64 ms) {
-    if (instrument::liveTicks(m_currentSymbol)) return;
+    if (instrument::liveSeries(m_currentSymbol)) return;
     auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
     if (!renderer) return;
     sLog_App("ui: timeframe selected tfMs=" << ms << " symbol=" << m_currentSymbol);
@@ -720,8 +727,10 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
     }
     const bool wasEquity = instrument::candlesOnly(m_currentSymbol);
     const bool equity = instrument::candlesOnly(symbol);
-    const bool ticks = instrument::liveTicks(symbol);
-    const bool leavingTicks = instrument::liveTicks(m_currentSymbol) && !ticks;
+    const bool ticks = instrument::liveSeries(symbol); // a trade ID grid or the 1 BTC groups
+    const bool wasTicks = instrument::liveSeries(m_currentSymbol);
+    const bool leavingTicks = wasTicks && !ticks;
+    const bool heldProduct = leavingTicks && symbol == instrument::marketSymbol(m_currentSymbol);
     m_switchingChart = true;
     if (leavingTicks) {
         m_liveTicks->stop();
@@ -745,11 +754,12 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
                 auto& view = renderer->view()->controller();
                 const auto& config = GuiConfigStore::instance().serverConfig();
                 if (ticks) {
-                    m_equities->pairInterval = view.session().timeframeMs;
+                    // Between two local series the clock interval to return to is already saved.
+                    if (!wasTicks) m_equities->pairInterval = view.session().timeframeMs;
                     m_liveTicks->enter();
                     m_header->setSymbolText(instrument::btc);
                 } else if (equity) {
-                    if (leavingTicks) view.livePlacement().leaveLiveTicks();
+                    if (leavingTicks) view.livePlacement().leaveLiveSeries();
                     if (!wasEquity) m_equities->pairInterval = view.session().timeframeMs;
                     const auto allowed = m_equities->feed->intervals();
                     const bool daily = std::count(allowed.begin(), allowed.end(), 86400000) > 0;
@@ -759,8 +769,7 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
                 } else {
                     view.setTimeframe(m_equities->pairInterval);
                     if (m_serverConfigReady) renderer->applyServerConfig(config);
-                    if (leavingTicks) view.livePlacement().leaveLiveTicks();
-                    view.livePlacement().placeAtClock(); // at the pair's final timeframe
+                    view.livePlacement().returnFromLiveSeries(heldProduct); // at the pair's final timeframe
                 }
                 if (m_header && !ticks) {
                     if (instrument::executionAxis(symbol)) m_header->setSymbolText(symbol); // names the intervals
@@ -793,7 +802,7 @@ void MainWindowGPU::requestConfiguredHistoryForSymbol(const QString& symbol) {
 
 void MainWindowGPU::requestCandleHistoryForSymbol(const QString& symbol) {
     auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
-    if (m_switchingChart || !renderer || !m_dataSource || instrument::liveTicks(symbol)) return;
+    if (m_switchingChart || !renderer || !m_dataSource || instrument::liveSeries(symbol)) return;
     const int64_t tfMs = renderer->view()->getCurrentTimeframe();
     if (instrument::candlesOnly(symbol)) {
         m_dataSource->setCandleHistoryViewport({}, tfMs, 0, 0);

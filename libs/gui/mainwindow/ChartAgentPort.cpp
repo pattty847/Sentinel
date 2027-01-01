@@ -20,11 +20,12 @@
 
 std::optional<AgentApi::CandleSnapshot> ChartAgentPort::liveCandles(const AgentApi::ValidationResult& query,
                                                                      AgentApi::Metadata meta) const {
-    if (!view_ || !instrument::liveTicks(meta.symbol) || view_->session().symbol != meta.symbol ||
+    if (!view_ || !instrument::liveSeries(meta.symbol) || view_->session().symbol != meta.symbol ||
         query.timeframeMs != view_->session().timeframeMs) return std::nullopt;
     const auto* source = dynamic_cast<const chart::CandleBufferSource*>(view_->priceFitter().candleSource());
     if (!source || !source->buffer()) return std::nullopt;
-    return AgentApi::captureCandles(*source->buffer(), instrument::liveBtc, query.startMs, query.endMs,
+    const QString series = meta.symbol; // the local key, never a provider symbol
+    return AgentApi::captureCandles(*source->buffer(), series, query.startMs, query.endMs,
                                     query.timeframeMs, size_t(query.limit), std::move(meta));
 }
 
@@ -34,7 +35,8 @@ AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) con
     if (!view_) return s;
     const auto view = view_->snapshot();
     const int64_t tf = view.timeframeMs;
-    const bool live = instrument::liveTicks(view_->session().symbol);
+    const bool live = instrument::liveSeries(view_->session().symbol);
+    const bool volume = instrument::liveVolume(view_->session().symbol);
     if (tf > 0) {
         if (!live) s.heatmapTimeframeMs = tf;
         s.candleTimeframeMs = tf; // v1 QML links candle cadence to renderer cadence.
@@ -43,7 +45,17 @@ AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) con
     s.autoScale = view.autoScale;
     s.lockMid = view.lockMid;
     if (view_->timeAxis().dailyStock()) s.skipsWeekends = view_->session().weekdays != nullptr;
-    if (live) {
+    if (volume) {
+        const auto* source = dynamic_cast<const chart::CandleBufferSource*>(view_->priceFitter().candleSource());
+        const auto* buffer = source ? source->buffer() : nullptr;
+        const auto* window = buffer ? buffer->volumeWindow() : nullptr;
+        if (!window) return s;
+        const auto* map = buffer->volumeMap();
+        s.meta.volume = AgentApi::VolumeSource{window->stream, window->generation, window->revision,
+            qint64(map->positions() - map->separators()), qint64(map->separators()),
+            qint64(window->retained), window->cropped};
+        if (!view_->flags().priceKnown || !view_->session().candleEndMs) return s;
+    } else if (live) {
         const auto* source = view_->priceFitter().candleSource();
         const auto* window = source ? source->tickWindow(tf) : nullptr;
         if (!window) return s;
@@ -131,7 +143,7 @@ void ChartAgentPort::bindFlowSource(IGridDataSource& source) const {
     if (cvd_) cvd_->bindSource(source);
 }
 QJsonObject ChartAgentPort::profileSnapshot() const {
-    if (view_ && instrument::liveTicks(view_->session().symbol)) return {{"status", "unavailable"}};
+    if (view_ && instrument::liveSeries(view_->session().symbol)) return {{"status", "unavailable"}};
     return profiles_ ? profiles_->snapshot() : QJsonObject{{"status", "unavailable"}};
 }
 void ChartAgentPort::applyProfileLook(const QJsonObject& patch) const {
@@ -148,7 +160,7 @@ QJsonObject ChartAgentPort::profileLook() const {
 void ChartAgentPort::bindFootprintRows(heatmap::HeatmapSettingsModel* model) const {
     if (!flow_) return;
     flow_->setRowLookup([settings = QPointer(model)](const QString& symbol, int64_t tf) {
-        return settings && !instrument::liveTicks(symbol) ? settings->store().loadFootprintRows(settings->chartId(), symbol, tf) : chart::FootprintStep{};
+        return settings && !instrument::liveSeries(symbol) ? settings->store().loadFootprintRows(settings->chartId(), symbol, tf) : chart::FootprintStep{};
     });
 }
 chart::FootprintSelection ChartAgentPort::footprintRows() const {
@@ -171,7 +183,7 @@ QString ChartAgentPort::selectFootprintStep(heatmap::HeatmapSettingsModel& model
 }
 QString ChartAgentPort::applyFootprintPatch(heatmap::HeatmapSettingsModel& model, QJsonObject patch,
                                            const chart::FootprintSelection* shown) const {
-    if (view_ && instrument::liveTicks(view_->session().symbol))
+    if (view_ && instrument::liveSeries(view_->session().symbol))
         return QStringLiteral("Footprint is unavailable on a trade ID chart");
     const auto mode = patch.take("footprintRowMode");
     if (mode.isUndefined()) return patch.isEmpty() ? QString{} : model.apply(patch);

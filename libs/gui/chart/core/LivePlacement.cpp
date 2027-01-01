@@ -21,7 +21,7 @@ int64_t followDistance(const ChartSession& session, int64_t end, int64_t target,
 }
 
 int64_t followOpenEnd(const ChartSession& session, const IChartEnvironment& environment, int64_t openEnd) {
-  if (instrument::liveTicks(session.symbol)) return session.candleEndMs;
+  if (instrument::liveSeries(session.symbol)) return session.candleEndMs;
   if (session.timeframeMs < LiveEdge::kMinuteMs || instrument::candlesOnly(session.symbol))
     return std::max(LiveEdge::endMs(session, environment, session.timeframeMs), environment.openBookEndMs());
   return openEnd;
@@ -107,7 +107,7 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
 // Seed immediately from book top, then trade or decoded median; do not wait for history.
 // An untouched seed follows layout size while preserving its initial column width.
 void LivePlacement::seedGpuViewport(double bestBid, double bestAsk) {
-  if (!instrument::liveTicks(controller_.session().symbol)) seedPrice(bestBid, bestAsk);
+  if (!instrument::liveSeries(controller_.session().symbol)) seedPrice(bestBid, bestAsk);
 }
 
 void LivePlacement::seedPrice(double bestBid, double bestAsk) {
@@ -150,10 +150,11 @@ int64_t LivePlacement::clockViewEndMs(int64_t span) const {
   return liveEnd + std::max<int64_t>(tf, static_cast<int64_t>(static_cast<double>(span) * kAutoScrollPaddingFrac));
 }
 
-void LivePlacement::enterLiveTicks(int64_t step) {
+void LivePlacement::enterLiveSeries(int64_t step) {
   const auto prior = controller_.snapshot();
-  clockView_ = ClockView{prior.start, prior.end, prior.low, prior.high,
-                         prior.followLive, prior.autoScale, prior.lockMid};
+  if (!clockView_)
+    clockView_ = ClockView{prior.start, prior.end, prior.low, prior.high,
+                           prior.followLive, prior.autoScale, prior.lockMid};
   stopBootstrap();
   followPadding_.reset();
   controller_.midLock().release("live tick chart");
@@ -162,6 +163,7 @@ void LivePlacement::enterLiveTicks(int64_t step) {
   flags_.priceKnown = false;
   flags_.reseedPrice = true;
   flags_.pristine = false;
+  volumePlaced_ = false;
   auto* view = controller_.viewPtr();
   controller_.setTimeframe(step);
   view->enableAutoScroll(true);
@@ -171,8 +173,13 @@ void LivePlacement::enterLiveTicks(int64_t step) {
   controller_.syncGpuView();
 }
 
-void LivePlacement::leaveLiveTicks() {
-  if (!clockView_) return;
+void LivePlacement::returnFromLiveSeries(bool sameProduct) {
+  const bool detached = leaveLiveSeries();
+  if (!detached || !sameProduct) placeAtClock();
+}
+
+bool LivePlacement::leaveLiveSeries() {
+  if (!clockView_) return false;
   const auto prior = *clockView_;
   clockView_.reset();
   followPadding_.reset();
@@ -184,6 +191,7 @@ void LivePlacement::leaveLiveTicks() {
   if (prior.end > prior.start)
     controller_.setGpuViewportSelf(prior.start, prior.end, prior.low, prior.high);
   controller_.midLock().setEnabled(prior.lock);
+  return prior.end > prior.start && !prior.follow;
 }
 
 void LivePlacement::placeAtClock() {
@@ -215,7 +223,7 @@ void LivePlacement::placeAtLive(bool automatic) {
 }
 
 void LivePlacement::bootstrapGpuTimeView() {
-  if (instrument::liveTicks(controller_.session().symbol) || !environment_.attached() ||
+  if (instrument::liveSeries(controller_.session().symbol) || !environment_.attached() ||
       !controller_.viewPtr() || controller_.viewPtr()->isTimeWindowValid()) {
     if (bootstrapTimer_) bootstrapTimer_->stop();
     return;
@@ -264,7 +272,7 @@ void LivePlacement::enableAutoScroll(bool enabled) {
 }
 
 void LivePlacement::setLiveBookTop(double bestBid, double bestAsk) {
-  if (instrument::liveTicks(controller_.session().symbol)) return;
+  if (instrument::liveSeries(controller_.session().symbol)) return;
   // The book top seeds the first viewport (and the price window after a symbol switch).
   auto& session = controller_.session();
   const bool hadPrice = hasSessionPrice(session);
@@ -283,7 +291,7 @@ bool LivePlacement::matchesUtf8Product(QStringView symbol, std::string_view prod
 }
 
 void LivePlacement::onTrade(const std::string& product, double price, int64_t timeMs) {
-  if (instrument::liveTicks(controller_.session().symbol)) return;
+  if (instrument::liveSeries(controller_.session().symbol)) return;
   if (!tradeTimeAllowed(timeMs)) return;
   const bool hadPrice = hasSessionPrice(controller_.session());
   // The live price for auto-fit compares the ASCII product id without conversion.
@@ -315,6 +323,8 @@ void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
   if (symbol != session.symbol || timeframeMs != session.timeframeMs) return;
   if (instrument::liveTicks(symbol)) {
     observedTicksChanged(controller_.priceFitter().candleSource());
+  } else if (instrument::liveVolume(symbol)) {
+    observedVolumeChanged(controller_.priceFitter().candleSource());
   } else if (instrument::candlesOnly(symbol)) {
     const auto* source = controller_.priceFitter().candleSource();
     CandleBar bar;
@@ -343,14 +353,7 @@ void LivePlacement::observedTicksChanged(const ICandleSource* source) {
   const auto step = session.timeframeMs;
   const auto* window = source ? source->tickWindow(step) : nullptr;
   CandleBar bar;
-  if (!window || !window->extent || !source->newestBar(session.symbol, step, bar)) {
-    session.candleEndMs = 0;
-    flags_.priceKnown = false;
-    flags_.reseedPrice = true;
-    controller_.syncGpuView();
-    emit updateRequested();
-    return;
-  }
+  if (!window || !window->extent || !source->newestBar(session.symbol, step, bar)) return unpriced();
   const bool first = !session.candleEndMs;
   // The newest slot may itself be quarantined. Reserve its position,
   // but do not carry the previous close forward as a current price.
@@ -361,6 +364,14 @@ void LivePlacement::observedTicksChanged(const ICandleSource* source) {
   } else {
     followGpuLiveTo(session.candleEndMs);
   }
+}
+
+void LivePlacement::unpriced() {
+  controller_.session().candleEndMs = 0;
+  flags_.priceKnown = false;
+  flags_.reseedPrice = true;
+  controller_.syncGpuView();
+  emit updateRequested();
 }
 
 void LivePlacement::followTrade(int64_t previousTradeMs) {

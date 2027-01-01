@@ -53,8 +53,15 @@ bool CandleReadoutQml::refreshTitle() {
     unit_ = candle_readout::baseUnit(symbol_);
     title_ = instrument::providerSymbol(symbol_);
     if (unit.scaled()) title_ += u' ' + QString::fromLatin1(unit.tag());
-    title_ += QStringLiteral(" · ") + candle_readout::timeframeLabel(timeframeMs_, instrument::executionAxis(symbol_));
+    title_ += QStringLiteral(" · ") + candle_readout::intervalLabel(symbol_, timeframeMs_);
     return true;
+}
+
+std::optional<double> CandleReadoutQml::pointedPosition() const {
+    if (!view_ || !pointer_.inside) return std::nullopt;
+    const auto cam = view_->camera().rasterCameraNow();
+    const auto guides = crosshair::place(cam, pointer_, cam.widthDev, cam.heightDev);
+    return guides.shown ? std::optional(guides.timeMs) : std::nullopt;
 }
 
 void CandleReadoutQml::refresh() {
@@ -72,19 +79,35 @@ void CandleReadoutQml::refresh() {
             tick = rowTick(cam, symbol_);
         }
     }
-    if (!renamed && state_ == reading.state) {
-        if (!hasBar() || (lastTick_ == tick && sameValues(lastBar_, reading.bar))) return;
-    }
-    state_ = reading.state;
-    lastBar_ = reading.bar;
-    lastTick_ = tick;
-    text_ = hasBar() ? candle_readout::format(lastBar_, tick, displayUnit_, unit_) : candle_readout::Text{};
-    prices_ = hasBar() ? QStringLiteral("O %1 H %2 L %3 C %4").arg(text_.open, text_.high, text_.low, text_.close) : QString();
-    volume_ = text_.volume.isEmpty() ? QString() : QStringLiteral("Vol ") + text_.volume;
+    if (!renamed && shows(reading, tick)) return;
+    show(reading, tick);
     emit changed();
 }
 
+// A 1 BTC group can change how it closed, its trade count or its times while
+// price and amount stay the same: those are part of what is shown.
+bool CandleReadoutQml::shows(const candle_readout::Reading& reading, double tick) const {
+    if (state_ != reading.state || reading_.group != reading.group || reading_.gap != reading.gap) return false;
+    return !hasBar() || (lastTick_ == tick && sameValues(lastBar_, reading.bar));
+}
+
+void CandleReadoutQml::show(const candle_readout::Reading& reading, double tick) {
+    state_ = reading.state;
+    lastBar_ = reading.bar;
+    lastTick_ = tick;
+    reading_ = reading;
+    const bool volume = instrument::liveVolume(symbol_);
+    text_ = hasBar() ? candle_readout::format(lastBar_, tick, displayUnit_, unit_, volume) : candle_readout::Text{};
+    if (hasBar() && reading.group) text_.volume = candle_readout::volumeAmount(reading.group->satoshis);
+    prices_ = hasBar() ? QStringLiteral("O %1 H %2 L %3 C %4").arg(text_.open, text_.high, text_.low, text_.close) : QString();
+    volume_ = text_.volume.isEmpty() ? QString() : QStringLiteral("Vol ") + text_.volume;
+}
+
 QString CandleReadoutQml::note() const {
+    if (instrument::liveVolume(symbol_)) {
+        const auto note = candle_readout::volumeNote(reading_);
+        if (!note.isEmpty()) return note;
+    }
     if (instrument::liveTicks(symbol_)) {
         const auto note = candle_readout::tickNote(state_, lastBar_.ticks, timeframeMs_);
         if (!note.isEmpty()) return note;
@@ -99,7 +122,7 @@ QString CandleReadoutQml::note() const {
 
 QString CandleReadoutQml::line() const {
     QString out = title_;
-    for (const auto& part : {prices_, text_.change, volume_, note()})
+    for (const auto& part : {prices_, text_.change, volume_, note(), detail()})
         if (!part.isEmpty()) out += QStringLiteral(" · ") + part;
     return out;
 }

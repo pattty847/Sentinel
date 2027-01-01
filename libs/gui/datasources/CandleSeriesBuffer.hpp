@@ -12,6 +12,7 @@ Threading: GUI thread only.
 #include "../models/ChartInterval.hpp"
 #include "../models/ChartInstrument.hpp"
 #include "../models/StockSession.hpp"
+#include "../chart/core/LiveVolumeMap.hpp"
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -61,6 +62,24 @@ public:
     TickIssue visibleTickIssue(int64_t step, int64_t start, int64_t end) const;
     std::optional<uint64_t> nearestObservedId(int64_t step, IdRange visible) const;
 
+    // The one live 1 BTC series, under its own key. Groups, slots, gaps and
+    // the facts of one revision are replaced together and announced once. A
+    // gap has no CandleBar. A slot is a position, never an id or a time.
+    using VolumeMap = chart::LiveVolumeMap;
+    struct VolumeWindow {
+        quint64 generation = 0, revision = 0;
+        QString stream;
+        size_t hours = 0, retained = 0; // the worker's hours and groups, shown or not
+        bool cropped = false;           // some retained groups are outside the delivered window
+    };
+    // False refuses the update and withdraws the series. `anchor` is the
+    // execution whose slot must not move (LiveVolumeMap::apply).
+    bool updateVolume(VolumeWindow window, std::span<const VolumeMap::Delta> hours, bool reset,
+                      std::optional<uint64_t> anchor = {}, VolumeMap::Outcome* outcome = nullptr);
+    void clearVolume();
+    const VolumeMap* volumeMap() const;
+    const VolumeWindow* volumeWindow() const;
+
     void applyUpdate(const QString& symbol,
                      int64_t timeframeMs,
                      const CandleBar& bar,
@@ -86,7 +105,7 @@ public:
     // `sessions` are the extended hours announced with these bars. They live and die with them.
     void replaceObserved(const QString& symbol, int64_t ms, std::vector<CandleBar> bars,
                          std::vector<StockSession> sessions = {}) {
-        if (instrument::liveTicks(symbol) || bars.size() > maxObservedBars) return;
+        if (instrument::liveSeries(symbol) || bars.size() > maxObservedBars) return;
         discardSeries(symbol, ms);
         if (!bars.empty()) {
             // Snapshots are already sorted and complete. Adopt their storage directly,
@@ -192,5 +211,7 @@ private:
 
     struct TickSeries;
     std::unique_ptr<TickSeries> m_ticks;
+    struct VolumeSeries;
+    std::unique_ptr<VolumeSeries> m_volume;
     std::unordered_map<SeriesKey, Series, SeriesKeyHash> m_series;
 };

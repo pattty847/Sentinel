@@ -134,6 +134,27 @@ Read `meta.symbol` and the `axis` in the viewport and candle replies before inte
   the exact active key. Continue a truncated read at `nextStartMs` with the same end and step.
   The live chart advertises only `10000`, `100000` and `1000000`. Only its active projection can
   be read. The heatmap timeframe and an unpriced or obsolete drawn view are null.
+- The live BTC 1 BTC chart has `meta.symbol` equal to `TICK:VOLUME:BTC-USD`, `axis` equal to
+  `volumeGroups`, `interval` equal to `1 BTC`, `product` equal to `BTC-USD`, `satoshisPerGroup`
+  equal to 100000000 and `unitsPerSlot` equal to 1000. Every priced group owns one equal slot
+  and every unpriced range between or after shown groups owns one empty slot, whatever it hides.
+  A slot is a place on the chart only. It has no trade count, trade ID, rank or duration, so the
+  reply has no `ticks`, `unitsPerTradeId` or `unitsPerExecution`, and a slot's position cannot
+  be computed from an ID. Bounds, `startMs`, `endMs`, `nextStartMs` and `zoom.msPerPx` use slot
+  position units. Use `timeframeMs` equal to the current `candleTimeframeMs` (1000) for candle
+  reads. It is the only advertised step and is not a duration.
+  Each bar adds `state` (`forming`, `threshold` or `short`), `satoshis` (the exact sum of whole
+  fills, including the crossing one), `trades` (every fill, also above 65,535),
+  `firstTradeId` and `lastTradeId` as decimal strings, `firstMs` and `lastMs` (the exchange
+  times of those two trades, so `lastMs` can be the earlier one) and `hourMs` (its UTC hour).
+  `exchangeMs` equals `firstMs`. `volume` is the same amount as a rounded number.
+  The reply also has `stream`, `generation`, `revision`,
+  `groups`, `separators`, `retainedGroups` and `cropped`. One revision owns the bars, their
+  positions and the separators together: compare `generation` and `revision` across pages and
+  with the viewport, and read again when they differ. An unpriced slot returns no bar. Groups
+  outside the delivered window (`cropped`) are omitted and are not gaps. The interval is
+  chosen in the chart. `timeframe`, `layers`, `heatmap/settings` and `lockMid` return
+  `422 candles_only`, and the key cannot be subscribed.
 - An offline BTC replay has `meta.symbol` equal to `TICK:BTC-USD`, `axis` equal to `executions`
   and `unitsPerExecution` equal to 1000. Its positions count verified execution ranks.
   Calendar and ordinary pair charts keep their time coordinates.
@@ -146,15 +167,15 @@ Read `meta.symbol` and the `axis` in the viewport and candle replies before inte
 
 A live projection includes its decimal-string `generation` and `revision`, and `stream` is
 `syncing` or `live`. A syncing projection may already contain observed history. Recheck the
-selection and revision when combining reads. Each priced row includes `exchangeMs` for its
-first observed ID, `observed`, `expected`, `conflicts`, `firstPresent`, `lastPresent` and
+selection and revision when combining reads. On the trade ID chart each priced row includes
+`exchangeMs` for its first observed ID, `observed`, `expected`, `conflicts`, `firstPresent`, `lastPresent` and
 `coverage` (`complete`, `forming`, `partial`, `conflict`, `loading` or `unavailable`).
-Only complete slots have `closed` true. Missing endpoints make the corresponding open or
+Only complete trade ID slots have `closed` true. Missing endpoints make the corresponding open or
 close provisional. An entirely missing or quarantined slot has no row, price or clock.
 An empty response cannot prove there were no trades.
 
-Choose live tick sizes in the chart interval control. These series identities cannot be
-selected with `POST /api/v1/symbol`. In live ticks, numeric timeframe writes, layer and
+Choose live tick sizes and 1 BTC in the chart interval control. These series identities cannot be
+selected with `POST /api/v1/symbol`. On either live chart, numeric timeframe writes, layer and
 heatmap writes and `lockMid:true` are refused. Supported viewport controls use the same
 position units as reads. Returning to a clock interval restores ordinary controls.
 

@@ -62,7 +62,7 @@ HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model,
     m_model->setContextProvider([this] {
         heatmap::HeatmapSettingsModel::Context context;
         if (const auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr) {
-            if (instrument::liveTicks(layer->symbol())) return context;
+            if (instrument::liveSeries(layer->symbol())) return context;
             context.symbol = layer->symbol();
             context.tfMs = layer->tfMs();
         }
@@ -173,7 +173,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
 void HeatmapChartControls::fitVisibleLiquidity(double lo, double hi) {
     if (!m_renderer || !m_renderer->gpuHeatmapLayer()) return;
     const auto *layer = m_renderer->gpuHeatmapLayer();
-    if (instrument::liveTicks(layer->symbol())) return;
+    if (instrument::liveSeries(layer->symbol())) return;
     const bool wasUpdating = m_sensitivityContextUpdating;
     m_sensitivityContextUpdating = true;
     m_model->noteVisibleLiquidity(layer->symbol(), lo, hi);
@@ -183,7 +183,7 @@ void HeatmapChartControls::fitVisibleLiquidity(double lo, double hi) {
 void HeatmapChartControls::updateSensitivityContext() {
     if (!m_renderer || !m_renderer->gpuHeatmapLayer()) return;
     const auto &symbol = m_renderer->gpuHeatmapLayer()->symbol();
-    if (instrument::liveTicks(symbol)) return;
+    if (instrument::liveSeries(symbol)) return;
     // A range drag belongs to the symbol it started on: end it before the context moves, so
     // its values never land on the new symbol (restored, nothing persisted).
     if (m_header && symbol != m_model->activeSymbol()) m_header->liquidityAbort();
@@ -554,7 +554,7 @@ QAction *HeatmapChartControls::addSettingsEntry(QMenu *menu, const QString &text
 }
 
 bool HeatmapChartControls::liveTicks() const {
-    return m_renderer && instrument::liveTicks(m_renderer->view()->controller().session().symbol);
+    return m_renderer && instrument::liveSeries(m_renderer->view()->controller().session().symbol);
 }
 
 bool HeatmapChartControls::orderFlowAvailable() const {

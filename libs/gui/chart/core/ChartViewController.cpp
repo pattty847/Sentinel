@@ -20,7 +20,7 @@ FrameInputs ChartViewController::frameInputs(const QRectF& bounds, double dpr, i
 }
 
 double ChartViewController::linePrice() const {
-    if (instrument::liveTicks(session_.symbol)) return 0;
+    if (instrument::liveSeries(session_.symbol)) return 0;
     const auto* candles = priceFitter_.candleSource();
     CandleBar bar;
     if (candles && candles->available() && candles->newestBar(session_.symbol, session_.timeframeMs, bar) &&
@@ -91,7 +91,7 @@ void ChartViewController::applyGpuLimits() {
 }
 
 double ChartViewController::referencePriceNow() {
-    if (instrument::liveTicks(session_.symbol)) return priceFitter_.newestClose();
+    if (instrument::liveSeries(session_.symbol)) return priceFitter_.newestClose();
     const PriceReferenceInputs inputs{flags().reseedPrice, priceFitter_.priceCarry().has_value(), session_.bookMid,
                                       session_.lastTrade};
     return referencePrice(
@@ -120,7 +120,7 @@ void ChartViewController::setGpuViewportSelf(qint64 start, qint64 end, double pr
 }
 
 double ChartViewController::gpuLivePrice() const {
-    if (instrument::liveTicks(session_.symbol)) return 0;
+    if (instrument::liveSeries(session_.symbol)) return 0;
     return LivePricePolicy::choose(session_, environment_);
 }
 
