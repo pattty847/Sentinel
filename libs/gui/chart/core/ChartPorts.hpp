@@ -17,7 +17,7 @@ struct SurfaceFacts {
 };
 
 // The data's facts behind the zoom limits: time spans, and the finest offered preset in
-// price (0 = unknown). The price limits are PriceCameraLimits'.
+// price (0 = unknown), which PriceCameraLimits reads.
 struct SpanLimits {
     double minTimeMs = 0;
     double maxTimeMs = 0;

@@ -161,17 +161,16 @@ TEST_F(PriceFitterTest, ManualRowRule) {
     EXPECT_EQ(env.tick, 1); // fitting preserves the Manual tick
 }
 
-// The zoom-in floor widens a fit; no maximum span or tick crops it (the drawn tick
+// The zoom-in floor widens a fit; no tick crops it (the drawn tick
 // coarsens instead). Rows of $1 on 100 px.
 TEST_F(PriceFitterTest, SpanLimitsAndClamps) {
     env.tick = 1;
     bar(1000, 90, 110, 101);
     view.setMinSpans(0, 40);
     expectFit(75, 125); // 40 at 2.5 px rows: whole 2 px rows
-    view.setMaxSpans(0, 10);
     controller.session().bookMid = 103;
-    expectFit(75, 125); // no maximum crops, nothing re-centres
-    view.setMinSpans(0, 200); view.setMaxSpans(0, 0);
+    expectFit(75, 125); // the live price neither crops nor re-centres
+    view.setMinSpans(0, 200);
     expectFit(87.5, 112.5); // stale minimum from a different symbol ignored
 }
 
@@ -315,7 +314,7 @@ TEST_F(PriceFitterTest, TimeFitPaddingAndLimits) {
     auto fit = fitter.gpuFitTimeWindow();
     ASSERT_TRUE(fit);
     EXPECT_EQ(*fit, (std::pair<qint64, qint64>{1000, 11000}));
-    view.setMaxSpans(3000, 0);
+    view.setMaxTimeSpan(3000);
     fit = fitter.gpuFitTimeWindow();
     ASSERT_TRUE(fit);
     EXPECT_EQ(fit->second - fit->first, 3000);

@@ -485,12 +485,12 @@ TEST_F(DensityLayer, RetainedScalarsAreInvisibleAfterResumeOrDeactivation) {
 TEST_F(DensityLayer, SuspensionKeepsPriceLimitsAndAcceptsNewSymbolGridMetadata) {
     const double mid = gpu->recentMidPrice(), tick = gpu->finestOfferedTick();
     ASSERT_GT(mid, 0); ASSERT_GT(tick, 0);
-    const auto limits = chart::priceSpanLimits(tick, mid);
+    const double least = chart::minPriceSpan(tick);
     auto wide = narrow; wide.timeHiMs = wide.timeLoMs + 8192 * kMinuteMs;
     gpu->setView(wide, true); sync();
     ASSERT_TRUE(gpu->snapshot()->spans.empty());
     EXPECT_EQ(gpu->recentMidPrice(), mid);
-    EXPECT_EQ(chart::priceSpanLimits(gpu->finestOfferedTick(), gpu->recentMidPrice()), limits);
+    EXPECT_EQ(chart::minPriceSpan(gpu->finestOfferedTick()), least);
     gpu->setTimeframeMs(kHourMs);
     wide.timeHiMs = wide.timeLoMs + 8192.0 * kHourMs;
     gpu->setView(wide, true); sync();

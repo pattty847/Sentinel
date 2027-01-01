@@ -1,11 +1,13 @@
 // S6b: GridViewState clamps (interaction spec rules 1, 2 and 9). The GPU heatmap
-// sets maximum spans; every viewport (the zoom ladder and gestures, the Agent API,
+// sets a maximum time span; every viewport (the zoom ladder and gestures, the Agent API,
 // direct views) goes through setViewport, which clamps about the centre. Without
-// spans nothing is clamped. The zoom input itself (smooth zoom, slice A2) is
+// one nothing is clamped. The zoom input itself (smooth zoom, slice A2) is
 // UnifiedGridRenderer's: its limits are tested in test_ugr_gpu.cpp.
 #include "render/GridViewState.hpp"
 #include <QCoreApplication>
 #include <gtest/gtest.h>
+#include <cmath>
+#include <limits>
 
 namespace {
 constexpr qint64 kMinute = 60'000;
@@ -28,26 +30,73 @@ struct View {
 
 TEST(GridViewStateClamps, DirectViewportsClampAboutTheirCentre) {
     View v;
-    v.state.setMaxSpans(1000 * kMinute, 5000);
+    v.state.setMaxTimeSpan(1000 * kMinute);
     Counter changed(v.state);
     v.state.setViewport(0, 5000 * kMinute, 90'000, 110'000); // e.g. POST /api/v1/viewport
     EXPECT_EQ(changed.count(), 1);
     EXPECT_EQ(v.time(), 1000.0 * kMinute);
     EXPECT_EQ(v.state.getVisibleTimeStart(), 2000 * kMinute);
-    EXPECT_DOUBLE_EQ(v.state.getMinPrice(), 97'500);
-    EXPECT_DOUBLE_EQ(v.state.getMaxPrice(), 102'500);
+    EXPECT_DOUBLE_EQ(v.state.getMinPrice(), 90'000) << "price has no maximum";
+    EXPECT_DOUBLE_EQ(v.state.getMaxPrice(), 110'000);
+}
+
+TEST(GridViewStatePrices, KeepsTheWindowInsteadOfOneItCannotHold) {
+    View v;
+    v.state.setMaxPriceMagnitude(1e9);
+    v.state.setViewport(0, 600 * kMinute, -1e9, 1e9);
+    EXPECT_DOUBLE_EQ(v.price(), 2e9) << "the whole range is a view";
+    v.state.setViewport(0, 600 * kMinute, -40, 80);
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+    for (const auto& [lo, hi] : {std::pair{nan, nan}, {-40.0, inf}, {80.0, -40.0}, {80.0, 80.0}, {-40.0, 1.01e9},
+                                 {100'000.0, std::nextafter(100'000.0, inf)}}) {
+        v.state.setViewport(60 * kMinute, 600 * kMinute, lo, hi);
+        EXPECT_DOUBLE_EQ(v.state.getMinPrice(), -40);
+        EXPECT_DOUBLE_EQ(v.state.getMaxPrice(), 80);
+        EXPECT_EQ(v.state.getVisibleTimeStart(), 60 * kMinute) << "the time applies";
+    }
+}
+
+// A symbol with a finer price scale holds smaller prices: only a view past them moves.
+TEST(GridViewStatePrices, AScaleChangeMovesOnlyAViewPastItsPrices) {
+    View v; // 100,000 to 100,500
+    Counter changed(v.state);
+    v.state.setMaxPriceMagnitude(1e6);
+    EXPECT_EQ(changed.count(), 0);
+    v.state.setMaxPriceMagnitude(100'400);
+    EXPECT_EQ(changed.count(), 1);
+    EXPECT_DOUBLE_EQ(v.state.getMinPrice(), 100'000);
+    EXPECT_DOUBLE_EQ(v.state.getMaxPrice(), 100'400);
+    v.state.setMaxPriceMagnitude(10);
+    EXPECT_DOUBLE_EQ(v.state.getMinPrice(), -10) << "nothing of the view is left: all the prices";
+    EXPECT_DOUBLE_EQ(v.state.getMaxPrice(), 10);
+}
+
+TEST(GridViewStatePrices, ADragStopsWhereItsReleaseCouldNoLongerCommit) {
+    View v;
+    v.state.setMaxPriceMagnitude(1000);
+    v.state.setViewport(0, 600 * kMinute, -100, 400); // one price per pixel
+    v.state.handlePanStart(QPointF(500, 250));
+    v.state.handlePanMove(QPointF(500, 800)); // 550 up: -100 + 550 to 950
+    EXPECT_EQ(v.state.getPanVisualOffset().y(), 550);
+    v.state.handlePanMove(QPointF(500, 900));
+    EXPECT_EQ(v.state.getPanVisualOffset().y(), 550);
+    v.state.handlePanMove(QPointF(500, 890));
+    EXPECT_EQ(v.state.getPanVisualOffset().y(), 540) << "the way back is open at once";
+    v.state.handlePanEnd(true);
+    EXPECT_DOUBLE_EQ(v.state.getMinPrice(), 440);
+    EXPECT_DOUBLE_EQ(v.state.getMaxPrice(), 940);
 }
 
 TEST(GridViewStateClamps, NewLimitsReclampTheCurrentViewOnce) {
     View v; // 600 minutes
     Counter changed(v.state);
     const uint64_t version = v.state.getViewportVersion();
-    v.state.setMaxSpans(300 * kMinute, 0); // e.g. a narrower chart or a finer timeframe
+    v.state.setMaxTimeSpan(300 * kMinute); // e.g. a narrower chart or a finer timeframe
     EXPECT_EQ(changed.count(), 1);
     EXPECT_GT(v.state.getViewportVersion(), version);
     EXPECT_EQ(v.time(), 300.0 * kMinute);
     EXPECT_EQ(v.state.getVisibleTimeStart(), 150 * kMinute);
-    v.state.setMaxSpans(300 * kMinute, 0);
+    v.state.setMaxTimeSpan(300 * kMinute);
     EXPECT_EQ(changed.count(), 1) << "unchanged limits do not touch the view";
 }
 
@@ -195,8 +244,8 @@ TEST(GridViewStateRevision, EveryPathPublishesOneRevisionPerSignal) {
     step("new bounds", 1, [&] { v.state.setViewport(0, 300 * kMinute, 100'000, 100'400); });
     step("same bounds", 0, [&] { v.state.setViewport(0, 300 * kMinute, 100'000, 100'400); });
     step("same bounds, kept placement", 0, [&] { v.state.setViewport(0, 300 * kMinute, 100'000, 100'400, true); });
-    step("limits reclamp", 1, [&] { v.state.setMaxSpans(200 * kMinute, 0); });
-    step("limits and view", 1, [&] { v.state.setViewportAndMaxSpans(0, 100 * kMinute, 100'000, 100'200, 0, 0); });
+    step("limits reclamp", 1, [&] { v.state.setMaxTimeSpan(200 * kMinute); });
+    step("limits and view", 1, [&] { v.state.setViewportAndMaxTimeSpan(0, 100 * kMinute, 100'000, 100'200, 0); });
     step("pan left", 1, [&] { v.state.panLeft(); });
     step("pan right", 1, [&] { v.state.panRight(); });
     step("pan up", 1, [&] { v.state.panUp(); });

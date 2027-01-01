@@ -65,11 +65,11 @@ bool PriceCarryPolicy::apply(double now, bool liveOnly) {
         return false;
     }
     // Consumed once the layer's price scale (and so its limits) is the new symbol's;
-    // before that the limits are unknown (no clamp) and the carry is applied again
+    // before that the limits are unknown and the carry is applied again
     // from the then current price when they arrive (limitsChanged). A live-only symbol
     // (no recorded availability) never gets one: kCarryLiveOnlyWaitMs after the first
-    // pending apply, the carry is applied from the live price and consumed, with no
-    // Manual max span (the limits stay unknown).
+    // pending apply, the carry is applied from the live price and consumed (the limits
+    // stay unknown).
     const bool confirmed = liveOnly || (environment_.attached() && environment_.priceScaleCurrent());
     sLog_Render("price carry applied: now=" << now << " price=[" << lo << ".." << hi << "] confirmed=" << confirmed
                 << " liveOnly=" << liveOnly);
@@ -80,7 +80,7 @@ bool PriceCarryPolicy::apply(double now, bool liveOnly) {
         waitForScale();
     }
     controller_.setGpuViewportSelf(view->getVisibleTimeStart(), view->getVisibleTimeEnd(), lo, hi, true);
-    if (confirmed) controller_.applyGpuLimits(); // the window is this symbol's now: its price limit
+    if (confirmed) controller_.applyGpuLimits(); // the window is this symbol's now: its reference price
     return true;
 }
 

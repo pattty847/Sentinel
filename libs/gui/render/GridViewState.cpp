@@ -1,7 +1,6 @@
 // GridViewState: viewport pan/zoom math; main GUI thread only.
 #include "GridViewState.hpp"
 #include "SentinelLogging.hpp"
-#include "chart/core/PriceCameraLimits.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -14,6 +13,7 @@ constexpr int64_t kSaneTimeSpanMs = 50LL * 365 * 24 * 3600 * 1000;
 int64_t timeSpanLimit(double maxSpan) {
     return maxSpan > 0 ? std::max<int64_t>(1, static_cast<int64_t>(std::floor(maxSpan))) : kSaneTimeSpanMs;
 }
+double positiveOr(double value, double fallback) { return std::isfinite(value) && value > 0 ? value : fallback; }
 }
 
 GridViewState::GridViewState(QObject* parent) 
@@ -32,7 +32,6 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
         timeStart = static_cast<qint64>(std::llround(centre - static_cast<double>(timeLimit) * 0.5));
         timeEnd = timeStart + timeLimit;
     }
-    bool fitted = false;
     if (m_autoPriceScale && m_priceFit) {
         // Auto price scale: the price range follows the new time range, in this change
         // (during a drag, the range on screen).
@@ -42,23 +41,14 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
             hi > lo) {
             priceMin = lo;
             priceMax = hi;
-            fitted = true;
         }
     }
-    // The maximum price span bounds a zoom-out: a new span grows no wider than the maximum
-    // or the current span, whichever is wider (a view already wider stays, zooms in freely).
-    // A fit is never cropped. A window a zoom gesture adopted from the screen counts as current.
-    // A span that only rounding widened (a pan shifting both bounds) is not a zoom-out.
-    const double currentSpan = std::max(m_timeWindowValid ? m_maxPrice - m_minPrice : 0.0, m_shownPriceSpan);
-    m_shownPriceSpan = 0.0;
-    if (const double bound = std::max(m_maxPriceSpan, currentSpan);
-        !fitted && m_maxPriceSpan > 0 && priceMax - priceMin > bound * (1 + 1e-12)) {
-        ++m_priceSpanCrops;
-        const double centre = (priceMin + priceMax) * 0.5;
-        priceMin = centre - bound * 0.5;
-        priceMax = centre + bound * 0.5;
+    // A price window the chart cannot hold leaves the current one, from which every zoom,
+    // pan and fit still works; the time of the same request applies.
+    if (!representsPrices(priceMin, priceMax)) {
+        priceMin = m_minPrice;
+        priceMax = m_maxPrice;
     }
-    chart::floorPriceWindow(priceMin, priceMax);
     bool changed = false;
     if (m_visibleTimeStart_ms != timeStart) {
         m_visibleTimeStart_ms = timeStart;
@@ -92,28 +82,39 @@ void GridViewState::publishCamera() {
     emit viewportChanged();
 }
 
-void GridViewState::setMaxSpans(double maxTimeSpanMs, double maxPriceSpan) {
-    const double time = std::isfinite(maxTimeSpanMs) && maxTimeSpanMs > 0 ? maxTimeSpanMs : 0.0;
-    const double price = std::isfinite(maxPriceSpan) && maxPriceSpan > 0 ? maxPriceSpan : 0.0;
-    if (time == m_maxTimeSpanMs && price == m_maxPriceSpan) return;
+void GridViewState::setMaxTimeSpan(double maxTimeSpanMs) {
+    const double time = positiveOr(maxTimeSpanMs, 0.0);
+    if (time == m_maxTimeSpanMs) return;
     m_maxTimeSpanMs = time;
-    m_maxPriceSpan = price;
-    // A new price limit never moves the resting view; a time span over the new time limit
-    // shrinks (a narrower chart, a finer timeframe).
+    // A time span over the new limit shrinks (a narrower chart, a finer timeframe).
     if (m_timeWindowValid && m_visibleTimeEnd_ms - m_visibleTimeStart_ms > timeSpanLimit(m_maxTimeSpanMs))
         setViewport(m_visibleTimeStart_ms, m_visibleTimeEnd_ms, m_minPrice, m_maxPrice, true);
 }
 
 void GridViewState::setMinSpans(double minTimeSpanMs, double minPriceSpan) {
-    m_minTimeSpanMs = std::isfinite(minTimeSpanMs) && minTimeSpanMs > 0 ? minTimeSpanMs : 0.0;
-    m_minPriceSpan = std::isfinite(minPriceSpan) && minPriceSpan > 0 ? minPriceSpan : 0.0;
+    m_minTimeSpanMs = positiveOr(minTimeSpanMs, 0.0);
+    m_minPriceSpan = positiveOr(minPriceSpan, 0.0);
 }
 
-void GridViewState::setViewportAndMaxSpans(qint64 timeStart, qint64 timeEnd, double priceMin, double priceMax,
-                                           double maxTimeSpanMs, double maxPriceSpan) {
-    m_maxTimeSpanMs = std::isfinite(maxTimeSpanMs) && maxTimeSpanMs > 0 ? maxTimeSpanMs : 0.0;
-    m_maxPriceSpan = std::isfinite(maxPriceSpan) && maxPriceSpan > 0 ? maxPriceSpan : 0.0;
-    setViewport(timeStart, timeEnd, priceMin, priceMax); // clamps to the new limits
+void GridViewState::setViewportAndMaxTimeSpan(qint64 timeStart, qint64 timeEnd, double priceMin, double priceMax,
+                                              double maxTimeSpanMs) {
+    m_maxTimeSpanMs = positiveOr(maxTimeSpanMs, 0.0);
+    setViewport(timeStart, timeEnd, priceMin, priceMax); // clamps to the new limit
+}
+
+void GridViewState::setMaxPriceMagnitude(double magnitude) {
+    magnitude = positiveOr(magnitude, chart::kMaxPrice);
+    if (magnitude == m_maxPriceMagnitude) return;
+    m_maxPriceMagnitude = magnitude;
+    if (!m_timeWindowValid || !(m_maxPrice > m_minPrice) || representsPrices(m_minPrice, m_maxPrice)) return;
+    // Only a view past the new prices moves: to the part of it inside them, else all of them.
+    double lo = std::clamp(m_minPrice, -magnitude, magnitude), hi = std::clamp(m_maxPrice, -magnitude, magnitude);
+    if (!representsPrices(lo, hi)) lo = -magnitude, hi = magnitude;
+    setViewport(m_visibleTimeStart_ms, m_visibleTimeEnd_ms, lo, hi, true);
+}
+
+bool GridViewState::representsPrices(double priceMin, double priceMax) const {
+    return chart::representablePriceWindow(priceMin, priceMax, m_maxPriceMagnitude);
 }
 
 qint64 GridViewState::dragShiftMs(qint64 spanMs) const {
@@ -163,12 +164,11 @@ void GridViewState::handlePanMove(const QPointF& position) {
     
     QPointF delta = position - m_lastMousePos;
     if (m_autoPriceScale || m_priceLocked) delta.setY(0.0); // price owned by a policy: no vertical pan
+    // The preview stops where its release could no longer commit.
+    const double shift = (m_panVisualOffset.y() + delta.y()) * (m_maxPrice - m_minPrice) / m_viewportHeight;
+    if (m_maxPrice > m_minPrice && !representsPrices(m_minPrice + shift, m_maxPrice + shift)) delta.setY(0.0);
     m_panVisualOffset += delta;
     m_lastMousePos = position;
-    if (m_timeWindowValid && m_maxPrice > m_minPrice) {
-        const double floor = m_panFloor ? m_panFloor() : -m_minPrice * m_viewportHeight / (m_maxPrice - m_minPrice);
-        m_panVisualOffset.setY(std::max(m_panVisualOffset.y(), floor));
-    }
     
     emit panVisualOffsetChanged();
     // Auto price scale: the price follows the candles the drag reveals (TradingView),

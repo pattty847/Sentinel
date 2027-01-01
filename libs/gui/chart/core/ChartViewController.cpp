@@ -49,7 +49,6 @@ ChartViewController::ChartViewController(IChartEnvironment& environment, IHeatma
       priceCarry_(*this, environment), timeframeSwitch_(*this, environment, published), commands_(*this, environment),
       midLock_(*this, environment), keyboardPan_(*this, environment), timeAxis_(*this, published) {
     livePlacement_.setApplyPriceCarry([this](double mid) { return priceCarry_.apply(mid); });
-    view_->setPanFloor([this] { return camera_.panFloor(); });
 }
 
 void ChartViewController::setTimeframe(int64_t next) {
@@ -86,9 +85,9 @@ void ChartViewController::applyGpuLimits() {
     if (!environment_.attached() || flags().limitsDeferred) return;
     const auto limits = environment_.limits();
     const double reference = referencePriceNow();
-    const auto price = priceSpanLimits(limits.finestTick, reference);
-    view_->setMinSpans(limits.minTimeMs, price.minSpan);
-    view_->setMaxSpans(heatmap::cameraTimeSpanMs(session_.timeframeMs, limits.maxTimeMs), price.maxSpan);
+    view_->setMinSpans(limits.minTimeMs, minPriceSpan(limits.finestTick));
+    view_->setMaxTimeSpan(heatmap::cameraTimeSpanMs(session_.timeframeMs, limits.maxTimeMs));
+    view_->setMaxPriceMagnitude(maxPriceMagnitude(limits.finestTick, environment_.priceScale()));
     sink_.setReferencePrice(reference);
 }
 
@@ -99,10 +98,6 @@ double ChartViewController::referencePriceNow() {
     return referencePrice(
         inputs, [this] { return environment_.attached() ? environment_.recentMidPrice() : 0.0; },
         [this] { return priceFitter_.newestClose(); });
-}
-
-PriceSpanLimits ChartViewController::priceLimits() {
-    return priceSpanLimits(environment_.attached() ? environment_.limits().finestTick : 0.0, referencePriceNow());
 }
 
 void ChartViewController::syncGpuView() {

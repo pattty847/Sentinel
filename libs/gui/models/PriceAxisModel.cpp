@@ -160,10 +160,12 @@ void PriceAxisModel::calculateTicks() {
 
     int safeCount = 0;
     for (double price = firstTick; price <= lastTick + (tickSize * 0.5); price += niceSpacing) {
-        const double screenY = valueToScreenPosition(price);
+        // Steps that start below zero miss it by a rounding error, which would read "-0.00".
+        const double value = std::abs(price) < niceSpacing * 1e-6 ? 0.0 : price;
+        const double screenY = valueToScreenPosition(value);
         if (screenY >= 0 && screenY <= getViewportHeight()) {
-            const QString label = formatLabel(price);
-            addTick(price, screenY, label);
+            const QString label = formatLabel(value);
+            addTick(value, screenY, label);
         }
         if (++safeCount > 1000) {
             break;

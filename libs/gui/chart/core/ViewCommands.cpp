@@ -101,8 +101,14 @@ QString ViewCommands::applyViewportRequest(const ViewportRequest& request) {
   return {};
 }
 
+// Both price bounds, and a window the chart can hold.
+bool ViewCommands::hasPriceWindow(const ViewportRequest& request) const {
+  return request.priceMin && request.priceMax &&
+         controller_.viewPtr()->representsPrices(*request.priceMin, *request.priceMax);
+}
+
 bool ViewCommands::resolveFlags(const ViewportRequest& request) {
-  const bool explicitPrice = request.priceMin && request.priceMax;
+  const bool explicitPrice = hasPriceWindow(request);
   const bool explicitTime = request.startMs && request.endMs;
   // The flags first (no viewport change of their own), then one commit.
   if (explicitPrice) {
@@ -119,7 +125,7 @@ bool ViewCommands::resolveFlags(const ViewportRequest& request) {
 }
 
 ViewCommands::RequestWindow ViewCommands::resolveWindow(const ViewportRequest& request, qint64 start0, qint64 end0, bool follow) {
-  const bool explicitPrice = request.priceMin && request.priceMax;
+  const bool explicitPrice = hasPriceWindow(request);
   const bool explicitTime = request.startMs && request.endMs;
   const auto* axis = controller_.session().weekdays;
   qint64 start = request.startMs ? axisTime(axis, *request.startMs) : start0;
@@ -145,6 +151,10 @@ ViewCommands::RequestWindow ViewCommands::resolveWindow(const ViewportRequest& r
       std::tie(lo, hi) = *window;
       controller_.flags().markPriceKnown();
     }
+  }
+  if (!controller_.viewPtr()->representsPrices(lo, hi)) { // no price window: the price stays
+    lo = controller_.viewPtr()->getMinPrice();
+    hi = controller_.viewPtr()->getMaxPrice();
   }
   return {start0, end0, start, end, lo, hi, follow};
 }
@@ -198,7 +208,11 @@ bool ViewCommands::resetView() {
 void ViewCommands::setViewport(qint64 timeStart, qint64 timeEnd,
                                       double priceMin, double priceMax) {
   controller_.zoomGlide().land();
-  if (priceMax > priceMin) {
+  if (!controller_.viewPtr()->representsPrices(priceMin, priceMax)) {
+    // Not a price window: the price and who owns it stay, the time applies.
+    priceMin = controller_.viewPtr()->getMinPrice();
+    priceMax = controller_.viewPtr()->getMaxPrice();
+  } else {
     // An explicit viewport (Agent API, QML) is a real price window: no book-top
     // seed replaces it.
     controller_.flags().markPriceKnown();
@@ -307,8 +321,7 @@ bool ViewCommands::panDevicePixels(double dx, double dy) {
   auto* view = controller_.viewPtr();
   if (!environment_.attached() || !view || !view->isTimeWindowValid() || view->isDragging()) return false;
   const double dpr = environment_.surface().dpr;
-  // Before a price is known the stored bounds are a placeholder. At the zero floor only up is left.
-  dy = controller_.flags().priceKnown ? std::max(dy, std::round(controller_.camera().panFloor() * dpr)) : 0.0;
+  if (!controller_.flags().priceKnown) dy = 0.0; // the stored bounds are a placeholder until then
   qint64 timeShift = 0;
   double priceShift = 0;
   if ((dx == 0 && dy == 0) || !controller_.camera().panShift(QPointF(dx / dpr, dy / dpr), timeShift, priceShift))
@@ -357,7 +370,7 @@ void ViewCommands::onHeatmapSnapshot() {
         if ((!controller_.flags().priceKnown || controller_.flags().reseedPrice) && controller_.viewPtr()->isTimeWindowValid()) {
             if (const double mid = environment_.recentMidPrice(); mid > 0) controller_.livePlacement().seedGpuViewport(mid, mid);
         }
-        controller_.applyGpuLimits(); // the price limit follows the price (the decoded data's too)
+        controller_.applyGpuLimits(); // the reference price may be the decoded data's
         emit updateRequested();
 }
 
@@ -395,7 +408,7 @@ void ViewCommands::onHeatmapTick() {
 void ViewCommands::onHeatmapLimits() {
         controller_.applyGpuLimits();
         controller_.priceCarry().limitsChanged();
-        controller_.priceFitter().refitAutoPrice(); // e.g. a new symbol's tick: its min/max price spans
+        controller_.priceFitter().refitAutoPrice(); // e.g. a new symbol's tick: its minimum price span
 }
 
 void ViewCommands::onAutoPriceScaleChanged() {

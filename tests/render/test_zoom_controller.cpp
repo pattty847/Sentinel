@@ -123,13 +123,11 @@ TEST_F(ZoomTest, PriceOnlyPredictionUsesStoredTime) {
 // would hold P = 2. Two batched zoom-in clicks walk {$2, P 1} to {$1, P 1}; every glide
 // frame, drawn at the old tick or the committed one, keeps a pixel footprint the
 // coverage loop covers (ceil(rows per px) + 1 cells <= kCoverageCellsPerAxis).
-// A fine Manual tick no longer caps the zoom-out (it stopped at floor(H / 2) rows of the
-// tick: $200 here). Clicks walk whole-row rungs of the drawn tick (the Manual $1, then
-// coarser presets with rows of at least one device px) out to twice the price rounded up
-// to a power of two ($2048 at $1000); only the last click or two before the limit, with no
-// rung left inside it, land between rungs (resting free, rows still at least one px).
-// Every glide frame stays inside the coverage loop.
-TEST_F(ZoomTest, AFineManualTickZoomsOutPastTheOldCapToTwiceThePrice) {
+// A fine Manual tick does not stop a zoom-out, and neither does the price: clicks walk
+// whole-row rungs of the drawn tick (the Manual $1, then coarser presets with rows of at least
+// one device px), far past the former bound of twice the price rounded up to a power of two
+// ($2048 at $1000), and back. Every glide frame stays inside the coverage loop.
+TEST_F(ZoomTest, AFineManualTickZoomsOutFarPastThePriceAndBack) {
     const double H = 400;
     env.tick = 1;
     env.predict = [&](const heatmap::gpu::ViewWindow& view) {
@@ -140,15 +138,14 @@ TEST_F(ZoomTest, AFineManualTickZoomsOutPastTheOldCapToTwiceThePrice) {
     c.session().bookMid = 1000;
     v.setViewport(0, 100000, 950, 1050);
     c.applyGpuLimits();
-    const double maxSpan = v.maxPriceSpan();
-    ASSERT_DOUBLE_EQ(maxSpan, 2048);
-    double widest = 0;
-    int wholeRungs = 0, coarser = 0;
-    for (int click = 0; click < 40; ++click) {
-        const double from = env.tick, before = v.getMaxPrice() - v.getMinPrice();
+    const auto span = [&] { return v.getMaxPrice() - v.getMinPrice(); };
+    int coarser = 0;
+    for (int click = 0; click < 30; ++click) {
+        SCOPED_TRACE(testing::Message() << "click " << click);
+        const double from = env.tick, before = span();
         timer.now = 0;
         z.zoomPriceClicks(-1, 200);
-        if (v.getMaxPrice() - v.getMinPrice() == before) break; // at the limit
+        ASSERT_GT(span(), before);
         const double to = c.glide().price.active ? c.glide().row.tick : from;
         env.tick = to; // the frame commits the predicted tick
         for (qint64 ms = 0; ms <= chart_raster::kZoomGlideMs; ms += 5) { // every glide frame, at either tick
@@ -158,79 +155,52 @@ TEST_F(ZoomTest, AFineManualTickZoomsOutPastTheOldCapToTwiceThePrice) {
             ASSERT_TRUE(cam.valid);
             for (const double drawnTick : {from, to})
                 EXPECT_LE(std::ceil(1.0 / (cam.pxPerPrice() * drawnTick) - 1e-9) + 1, chart_raster::kCoverageCellsPerAxis)
-                    << "click " << click << " at " << ms << " ms";
+                    << "at " << ms << " ms";
         }
         c.zoomGlide().endZoomGlide();
-        const double span = v.getMaxPrice() - v.getMinPrice();
-        widest = std::max(widest, span);
-        const double rows = H * env.tick / span;
-        EXPECT_GE(rows, 1.0 - 1e-9) << "click " << click;
-        if (std::abs(rows - std::round(rows)) <= 1e-9 * rows) {
-            ++wholeRungs;
-            EXPECT_EQ(env.predict({0, 100000, v.getMinPrice(), v.getMaxPrice()}), int64_t(env.tick))
-                << "click " << click << ": the frame draws the rung's tick";
-        } else {
-            EXPECT_GT(span * chart_raster::kZoomStepRatio * chart_raster::kZoomStepRatio, maxSpan) << "click " << click << ": only near the limit";
-        }
+        const double rows = H * env.tick / span();
+        EXPECT_GE(rows, 1.0 - 1e-9);
+        EXPECT_NEAR(rows, std::round(rows), 1e-9 * rows) << "a whole-row rung";
+        EXPECT_EQ(env.predict({0, 100000, v.getMinPrice(), v.getMaxPrice()}), int64_t(env.tick))
+            << "the frame draws the rung's tick";
         coarser += env.tick > 1;
     }
-    EXPECT_GT(widest, std::floor(H / 2) * 1) << "past the old Manual cap";
-    EXPECT_DOUBLE_EQ(widest, maxSpan) << "out to the new bound";
-    EXPECT_GE(wholeRungs, 5); // 133, 200, 400 at $1, 500 at $2.50, 2000 at $10
     EXPECT_GT(coarser, 0) << "rows of $1 under one pixel drew a coarser tick";
+    EXPECT_GT(span(), 100'000) << "far past the former bound";
+    EXPECT_LT(v.getMinPrice(), 0);
+    for (int click = 0; click < 200 && span() > 100; ++click) {
+        const double before = span();
+        z.zoomPriceClicks(1, 200);
+        ASSERT_LT(span(), before) << "click " << click << " back in";
+        if (c.glide().price.active) env.tick = c.glide().row.tick;
+        c.zoomGlide().endZoomGlide();
+    }
+    EXPECT_LE(span(), 100);
 }
 
-// Continuous and stored-view zoom follow the click rule on a view wider than the maximum
-// (the reviewer's case: a $400 view kept after the limit fell from 512 to 256): a zoom-out
-// keeps it, a zoom-in shrinks it from there (it used to jump to 256 either way).
-TEST_F(ZoomTest, ContinuousZoomOnAViewWiderThanTheLimitKeepsItsDirection) {
+// Continuous and stored-view zoom have no maximum either, and return to where they began.
+TEST_F(ZoomTest, ContinuousZoomPassesZeroAndThePriceAndComesBack) {
     for (const bool stored : {true, false}) {
         SCOPED_TRACE(stored ? "stored view" : "continuous");
-        z.endZoomGesture();
+        c.session().bookMid = 1000;
         v.setViewport(0, 100000, 800, 1200);
-        v.setMaxSpans(0, 256);
-        ASSERT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 400) << "the resting view stays";
+        c.applyGpuLimits();
         auto zoom = [&](double factor) {
             if (stored) z.zoomStoredView(factor, 400, 200, false, true);
             else z.zoomContinuous(factor, 400, 200, false, true);
         };
-        zoom(0.99);
-        EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400, 1e-9) << "a zoom-out does nothing";
-        zoom(1.01);
-        EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 / 1.01, 1e-6) << "a zoom-in shrinks from the current span";
-        v.setMaxSpans(0, 0);
+        for (int i = 1; i <= 12; ++i) {
+            zoom(0.5);
+            EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 * std::ldexp(1.0, i), 1e-6) << i;
+            EXPECT_NEAR((v.getMaxPrice() + v.getMinPrice()) / 2, 1000, 1e-6) << "about the cursor";
+        }
+        EXPECT_LT(v.getMinPrice(), -800'000);
+        for (int i = 0; i < 12; ++i) zoom(2);
+        EXPECT_NEAR(v.getMinPrice(), 800, 1e-6);
+        EXPECT_NEAR(v.getMaxPrice(), 1200, 1e-6);
+        z.endZoomGesture();
+        c.zoomGlide().endZoomGlide();
     }
-}
-
-// A gesture's release settles on a view wider than the maximum as every other zoom route
-// does: $2 rows of 2 px over a $400 view kept after the maximum fell from 512 to 256; an
-// outward gesture keeps 400 and its release stays there (it used to settle on $2 rows of
-// 4 px, $200); an inward one settles on the nearest rung when it lies inside the gesture's
-// view, else keeps that view.
-TEST_F(ZoomTest, AGestureReleaseOnAViewWiderThanTheLimitKeepsItsDirection) {
-    env.tick = 2;
-    env.predict = [](const heatmap::gpu::ViewWindow&) { return int64_t(2); };
-    v.setViewport(0, 100000, 800, 1200);
-    v.setMaxSpans(0, 256);
-    ASSERT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 400);
-    z.zoomContinuous(0.99, 400, 200, false, true);
-    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400, 1e-9) << "the outward gesture keeps the view";
-    z.endZoomGesture();
-    c.zoomGlide().endZoomGlide();
-    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400, 1e-9) << "the release keeps it";
-    // A slight inward gesture: the nearest rung ($400) is outside its view only because of
-    // the maximum, so the release keeps the gesture's view.
-    z.zoomContinuous(1.01, 400, 200, false, true);
-    z.endZoomGesture();
-    c.zoomGlide().endZoomGlide();
-    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 / 1.01, 1e-6) << "not inward past the nearest rung";
-    v.setViewport(0, 100000, 800, 1200);
-    z.zoomContinuous(1.3, 400, 200, false, true);
-    z.endZoomGesture();
-    c.zoomGlide().endZoomGlide();
-    const double span = v.getMaxPrice() - v.getMinPrice();
-    EXPECT_LT(span, 400 / 1.3 + 1e-9) << "the inward release lands inside the gesture's view";
-    EXPECT_NEAR(400 * 2 / span, std::round(400 * 2 / span), 1e-9) << "on whole rows";
 }
 
 // An accumulated Manual zoom-out (the reviewer's case: H 400, Manual $1 rows of one pixel,
@@ -271,12 +241,9 @@ TEST_F(ZoomTest, AnAccumulatedZoomOutNeverDrawsRowsTheCoverageLoopSkips) {
     }
 }
 
-// Price clicks read the maximum against the stored span (a glide's committed target), as
-// the commit applies it, so the commit never crops the span the rung search chose: Manual $2
-// over a $400 view kept after the maximum fell to 256, clicks in and
-// out before and between glide frames (+1, +1, -1 first, then a seeded walk). No commit
-// shrinks the span a click chose.
-TEST_F(ZoomTest, AClickCommitsExactlyTheRungItsSearchChose) {
+// Clicks step on from a glide's committed target: Manual $2 over a $400 view, in and out
+// before and between glide frames (+1, +1, -1 first, then a seeded walk).
+TEST_F(ZoomTest, ClicksMidGlideNeverMoveAgainstTheirDirection) {
     const double H = 400;
     env.tick = 2;
     env.predict = [&](const heatmap::gpu::ViewWindow& view) {
@@ -286,7 +253,6 @@ TEST_F(ZoomTest, AClickCommitsExactlyTheRungItsSearchChose) {
         return heatmap::flooredTickUnitsIf(pick, int64_t(std::llround(env.tick)), upp, all, .25);
     };
     v.setViewport(0, 100000, 800, 1200);
-    v.setMaxSpans(0, 256);
     std::mt19937 rng(20261206);
     std::vector<int> clicks{1, 1, -1};
     for (int i = 0; i < 60; ++i) clicks.push_back(rng() % 2 ? 1 : -1);
@@ -296,8 +262,7 @@ TEST_F(ZoomTest, AClickCommitsExactlyTheRungItsSearchChose) {
         const double before = v.getMaxPrice() - v.getMinPrice();
         z.zoomPriceClicks(clicks[i], 100);
         const double after = v.getMaxPrice() - v.getMinPrice();
-        EXPECT_EQ(v.priceSpanCropsForTest(), 0u) << "the commit kept the chosen span (" << after << ")";
-        EXPECT_LE(after, std::max(256.0, before) * (1 + 1e-12));
+        EXPECT_GE(clicks[i] * (before - after), -1e-12 * before);
         if (i >= 3 && rng() % 3 == 0) { // some glide frames in between, and a commit
             timer.now += 24;
             c.advanceFrame(timer.now);
@@ -306,56 +271,47 @@ TEST_F(ZoomTest, AClickCommitsExactlyTheRungItsSearchChose) {
     }
 }
 
-// A continuous gesture that grabs a price glide in flight adopts the drawn window as its
-// committed target, even when it is wider than the maximum (the reviewer's replay: $2 over
-// a $400 view kept after the maximum fell to 256; two inward clicks commit $200 while the
-// frame still draws $400): an outward step keeps $400 (it used to commit $400, cropped to
-// 256 about its centre, moving the price under the cursor by 56 px), an inward one shrinks
-// from it.
-TEST_F(ZoomTest, AGestureGrabbingAGlideAdoptsTheDrawnWindowUncropped) {
+// A continuous gesture that grabs a price glide in flight continues from the drawn window,
+// not from the glide's committed target: $2 over a $400 view, two inward clicks commit $200
+// while the frame still draws $400. An outward step widens the $400 about the cursor.
+TEST_F(ZoomTest, AGestureGrabbingAGlideContinuesFromTheDrawnWindow) {
     env.tick = 2;
     env.predict = [](const heatmap::gpu::ViewWindow&) { return int64_t(2); };
     v.setViewport(0, 100000, 800, 1200);
-    v.setMaxSpans(0, 256);
     timer.now = 0;
     z.zoomPriceClicks(1, 100);
     z.zoomPriceClicks(1, 100);
     ASSERT_TRUE(c.glide().price.active);
-    ASSERT_LT(v.getMaxPrice() - v.getMinPrice(), 256) << "the clicks committed a narrower target";
+    ASSERT_LT(v.getMaxPrice() - v.getMinPrice(), 300) << "the clicks committed a narrower target";
     const auto before = c.camera().rasterCameraNow(false);
     ASSERT_NEAR(before.heightDev / before.pxPerPrice(), 400, 1e-6) << "the frame still draws the $400 window";
     const double price = before.priceAtYDev(100);
     z.zoomContinuous(0.99, 400, 100, false, true);
-    EXPECT_EQ(v.priceSpanCropsForTest(), 0u);
-    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400, 1e-9) << "a zoom-out does nothing on the adopted view";
+    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 / 0.99, 1e-6);
     EXPECT_NEAR(c.camera().rasterCameraNow(false).yDev(price), 100, 0.5) << "the price under the cursor stays";
     z.zoomContinuous(1.01, 400, 100, false, true);
-    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 / 1.01, 1e-6) << "a zoom-in shrinks from the adopted span";
-    EXPECT_EQ(v.priceSpanCropsForTest(), 0u);
+    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 / 0.99 / 1.01, 1e-6);
 }
 
-// A click that ends a gesture never moves price against its direction (the fuzz's seed 2):
-// $1 rows, H 400, a gesture out to the maximum (256). The click used to settle the gesture
-// first, on the nearest rung ($1 rows of 2 px, $200), then step out from there by the ratio:
-// a zoom-out click narrowed the view. At the limits it now keeps the gesture's view; a
-// zoom-in click steps from the gesture's view, not from its release.
+// A click that ends a gesture never moves price against its direction: $1 rows, H 400, a
+// gesture out to $278. Settling the gesture first ($1 rows of 2 px, $200) and stepping from
+// there would let a zoom-out click narrow the view; both clicks step from the gesture's view.
 TEST_F(ZoomTest, AClickEndingAGestureNeverMovesAgainstItsDirection) {
     env.tick = 1;
     v.setViewport(0, 100000, 875, 1125);
-    v.setMaxSpans(0, 256);
     z.zoomContinuous(0.9, 400, 200, false, true);
     ASSERT_TRUE(c.glide().gesture);
-    ASSERT_NEAR(v.getMaxPrice() - v.getMinPrice(), 256, 1e-9) << "the gesture reached the maximum";
+    const double outward = v.getMaxPrice() - v.getMinPrice();
+    ASSERT_NEAR(outward, 250 / 0.9, 1e-9);
     z.zoomPriceClicks(-1, 200);
     EXPECT_FALSE(c.glide().gesture);
     c.zoomGlide().endZoomGlide();
-    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 256, 1e-9) << "a zoom-out click at the limit keeps the view";
+    EXPECT_GT(v.getMaxPrice() - v.getMinPrice(), outward) << "a zoom-out click steps outward of the gesture's view";
     z.zoomContinuous(1.2, 400, 200, false, true);
     const double gesture = v.getMaxPrice() - v.getMinPrice();
     z.zoomPriceClicks(1, 200);
     c.zoomGlide().endZoomGlide();
     EXPECT_LT(v.getMaxPrice() - v.getMinPrice(), gesture) << "a zoom-in click steps inward of the gesture's view";
-    EXPECT_EQ(v.priceSpanCropsForTest(), 0u);
 }
 
 // A gesture on both axes ended by a price click: time settles on its nearest column rung
@@ -371,7 +327,6 @@ TEST_F(ZoomTest, APriceClickEndingABothAxisGestureSettlesTimeAndStepsPrice) {
     const double price = before.priceAtYDev(200), time = before.timeAtXDev(400);
     z.zoomPriceClicks(1, 200);
     EXPECT_FALSE(c.glide().gesture);
-    EXPECT_EQ(v.priceSpanCropsForTest(), 0u);
     EXPECT_LT(v.getMaxPrice() - v.getMinPrice(), gesture) << "price stepped inward of the gesture's view";
     ASSERT_TRUE(c.glide().time.active) << "time settles";
     ASSERT_GT(c.glide().colPx, 0);
@@ -404,7 +359,6 @@ TEST_F(ZoomTest, AGestureReleaseDoesNotDependOnTheTickCommit) {
         c.zoomGlide().endZoomGlide();
         env.tick = 1;
         v.setViewport(0, 100000, 99'800, 100'200);
-        v.setMaxSpans(0, 262'144);
         for (int i = 0; i < 4; ++i) z.zoomContinuous(0.6, 400, 200, false, true);
         const double stored = v.getMaxPrice() - v.getMinPrice();
         EXPECT_NEAR(stored, 400 / std::pow(0.6, 4), 1e-6);
@@ -423,16 +377,14 @@ TEST_F(ZoomTest, AGestureReleaseDoesNotDependOnTheTickCommit) {
 // presets alternate; device pixel ratio 1 and 2 alternate in pairs) drawn from price
 // clicks in and out (single and batched), continuous gestures with a moving cursor and their
 // release, axis-drag style held gestures, glide frames of random dt, tick commits at random
-// delays, maximum changes (the reference price crossing powers of two both ways), pan drags
+// delays, reference price changes, pan drags
 // Manual preset changes and resizes. Every fourth seed (Manual $1 at 100,000) leans outward and commits the tick
 // late, so the coverage clamp holds frames back. After every event:
-//  (i) no commit shrank a chosen span; the stored span grows past max(maximum, previous)
-//      only through a fit (none here) or a continuous step joining price, which adopts the
-//      drawn window (a glide frame wider than its target) and is judged against it;
-//  (ii) a limit change alone keeps the stored bounds;
+//  (i) the stored window is finite, ordered and representable, and only a zoom changes its span;
+//  (ii) a reference price change alone keeps the stored bounds;
 //  (iii) across a zoom event (a click, a continuous step, a gesture's release) the price
 //      drawn under the cursor moves at most 0.5 device px in the drawn frame, clamped frames
-//      included, unless the zero-price floor yields the cursor anchor;
+//      included, on either side of zero;
 //  (iv) every drawn frame's rows are inside the coverage loop, and at rest right after a tick
 //      commit the committed tick over the stored span gives rows of at least one device px;
 //  (vi) a zoom-out never narrows the stored span and a zoom-in never widens it.
@@ -463,21 +415,18 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
         const bool outward = seed % 4 == 3; // these seeds lean outward
         const double centre = outward ? 100'000 : 1000;
         c.session().bookMid = centre;
-        v.setMaxSpans(0, 0);
         v.setViewport(0, 100000, centre - 200, centre + 200);
         c.applyGpuLimits();
         timer.now = 0;
-        const uint64_t crops0 = v.priceSpanCropsForTest();
         double x = 400, y = 200;
         for (int event = 0; event < 60; ++event) {
             SCOPED_TRACE(testing::Message() << "seed " << seed << " event " << event);
-            const double before = v.getMaxPrice() - v.getMinPrice(), maxBefore = v.maxPriceSpan();
+            const double before = v.getMaxPrice() - v.getMinPrice();
             const double loBefore = v.getMinPrice(), hiBefore = v.getMaxPrice();
             const auto shownBefore = c.camera().rasterCameraNow(false);
             const auto intendedBefore = c.camera().intendedCameraNow(false);
-            // A continuous step joining price continues from the drawn window (adopted as the
-            // committed target, uncropped even when wider than the maximum): it is the span
-            // the step is judged against.
+            // A continuous step joining price continues from the drawn window (a glide frame may
+            // be wider than its target): it is the span the step is judged against.
             const bool joins = !(c.glide().gesture && c.glide().gesturePrice);
             const bool releases = c.glide().gesture; // a release keeps the last gesture point's price
             double from = before;
@@ -505,7 +454,7 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
                 if (outward && pick(4) != 0) continue;
                 env.tick = double(env.predict({0, 100000, v.getMinPrice(), v.getMaxPrice()}));
                 committed = !c.glide().gesture && !c.zoomGlide().gliding();
-            } else if (kind == 7) { // the reference price crosses a power of two
+            } else if (kind == 7) { // the reference price changes
                 static const double prices[] = {100, 128, 128.01, 256, 256.5, 700, 1000, 3000, 65'536, 100'000};
                 c.session().bookMid = outward ? prices[8 + pick(2)] : prices[pick(10)];
                 c.applyGpuLimits();
@@ -524,23 +473,20 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
                 v.setViewportSize(800, h);
             }
             const double after = v.getMaxPrice() - v.getMinPrice();
-            ASSERT_EQ(v.priceSpanCropsForTest(), crops0) << "(i) a commit cropped a chosen span";
-            ASSERT_LE(after, std::max(v.maxPriceSpan() > 0 ? v.maxPriceSpan() : after, std::max(before, from)) * (1 + 1e-12))
-                << "(i) the stored span grew past max(maximum, previous)";
+            ASSERT_TRUE(v.representsPrices(v.getMinPrice(), v.getMaxPrice())) << "(i)";
+            if (direction == 0 && kind != 4 && kind != 8) ASSERT_EQ(after, before) << "(i) only a zoom changes the span";
             if (limitOnly) {
-                ASSERT_EQ(v.getMinPrice(), loBefore) << "(ii) a limit change moved the view (max " << maxBefore << ")";
+                ASSERT_EQ(v.getMinPrice(), loBefore) << "(ii) a reference price change moved the view";
                 ASSERT_EQ(v.getMaxPrice(), hiBefore);
             }
             if (direction > 0) ASSERT_LE(after, from * (1 + 1e-12)) << "(vi) a zoom-in widened the view (kind " << kind << ")";
-            if (direction < 0) ASSERT_GE(after, from * (1 - 1e-12)) << "(vi) a zoom-out narrowed the view (kind " << kind << ", gesture " << c.glide().gesture << ", max " << v.maxPriceSpan() << ")";
+            if (direction < 0) ASSERT_GE(after, from * (1 - 1e-12)) << "(vi) a zoom-out narrowed the view (kind " << kind << ", gesture " << c.glide().gesture << ")";
             const auto shown = c.camera().rasterCameraNow(false), intended = c.camera().intendedCameraNow(false);
             if (!shown.valid) continue;
             const auto clamped = [](const chart_raster::RasterCamera& a, const chart_raster::RasterCamera& b) {
                 return std::abs(a.pxPerPrice() - b.pxPerPrice()) > 1e-9 * a.pxPerPrice();
             };
-            ASSERT_GE(shown.drawnMinPrice, 0.0) << "the zero-price floor";
-            if ((direction != 0 || (kind == 4 && releases)) && shownBefore.valid &&
-                shown.drawnMinPrice > 0 && intended.drawnMinPrice > 0) {
+            if ((direction != 0 || (kind == 4 && releases)) && shownBefore.valid) {
                 const double price = shownBefore.priceAtYDev(y * env.size.dpr);
                 ASSERT_NEAR(shown.yDev(price), y * env.size.dpr, 0.5 + 1e-6) << "(iii) the price under the cursor moved (event kind " << kind << ", gesture " << c.glide().gesture
                     << ", gliding " << c.zoomGlide().gliding() << ", span " << before << " -> " << after << ", clamped "
@@ -567,7 +513,6 @@ TEST_F(ZoomTest, AContinuousStepInAClampedFrameAnchorsOnTheDrawnPicture) {
                                            [](int64_t) { return true; }, 0.25);
     };
     v.setViewport(0, 100000, 99'800, 100'200);
-    v.setMaxSpans(0, 262'144);
     for (int i = 0; i < 4; ++i) z.zoomContinuous(0.6, 400, 200, false, true);
     const auto before = c.camera().rasterCameraNow(false), intended = c.camera().intendedCameraNow(false);
     ASSERT_GT(before.pxPerPrice(), intended.pxPerPrice() * 1.05) << "the frame is clamped";
@@ -592,7 +537,6 @@ TEST_F(ZoomTest, AClickInAClampedFrameKeepsTheDrawnPriceUnderTheCursor) {
                                            [](int64_t) { return true; }, 0.25);
     };
     v.setViewport(0, 100000, 99'800, 100'200);
-    v.setMaxSpans(0, 262'144);
     timer.now = 0;
     for (int i = 0; i < 4; ++i) z.zoomContinuous(0.6, 400, 200, false, true);
     z.endZoomGesture();
@@ -683,7 +627,7 @@ TEST_F(ZoomTest, SetRungChangesOnlySelectedAxes) {
 }
 TEST_F(ZoomTest, StoredViewClampsAndPreservesSignalOrder) {
     v.setMinSpans(60000, 60);
-    v.setMaxSpans(120000, 120);
+    v.setMaxTimeSpan(120000);
     v.enableAutoScroll(true);
     events.clear();
     z.zoomStoredView(2, 200, 300, true, true);
@@ -693,7 +637,7 @@ TEST_F(ZoomTest, StoredViewClampsAndPreservesSignalOrder) {
     z.zoomStoredView(2, 200, 300, true, true);
     EXPECT_TRUE(events.empty());
     z.zoomStoredView(.1, -10, 900, true, true);
-    bounds(10000, 130000, 60, 180);
+    bounds(10000, 130000, 60, 660); // time at its maximum, price has none
     EXPECT_DOUBLE_EQ(v.rasterAnchor().fracX, 0);
     EXPECT_DOUBLE_EQ(v.rasterAnchor().fracY, 1);
 }
@@ -745,13 +689,16 @@ TEST_F(ZoomTest, ClicksPriceRungAndDirectionalFallback) {
 }
 TEST_F(ZoomTest, ClicksAtLimitsLeaveViewAndSignalsAlone) {
     v.setMinSpans(100000,100);
-    v.setMaxSpans(100000,100);
+    v.setMaxTimeSpan(100000);
     events.clear();
     z.zoomClicks(1,400,200);
     bounds(0,100000,50,150);
     EXPECT_TRUE(events.empty());
-    z.zoomClicks(-1,400,200);
+    z.zoomClicks(-1,400,200,true,false);
     EXPECT_TRUE(events.empty());
+    z.zoomClicks(-1,400,200);
+    EXPECT_EQ(v.getVisibleTimeEnd() - v.getVisibleTimeStart(), 100000);
+    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400./3, 1e-9) << "price has no maximum: 3 px rows";
 }
 TEST_F(ZoomTest, ContinuousTimerRestartsAndSettles) {
     z.zoomContinuous(2,400,200,true,false);
@@ -775,7 +722,7 @@ TEST_F(ZoomTest, ContinuousTimerRestartsAndSettles) {
 }
 TEST_F(ZoomTest, ContinuousAxesJoinAndClamp) {
     v.setMinSpans(60000,60);
-    v.setMaxSpans(120000,120);
+    v.setMaxTimeSpan(120000);
     v.enableAutoScroll(true);
     events.clear();
     z.zoomContinuous(2,200,300,true,false);
@@ -785,7 +732,7 @@ TEST_F(ZoomTest, ContinuousAxesJoinAndClamp) {
     EXPECT_TRUE(c.glide().gestureTime && c.glide().gesturePrice);
     EXPECT_EQ(events, (std::vector<std::string>{"view","follow","update","view","price","update"}));
     z.zoomContinuous(.1,200,300,true,true);
-    bounds(-5000,115000,45,165);
+    bounds(-5000,115000,-75,525);
 }
 TEST_F(ZoomTest, ContinuousRejectsInvalidAndFallsBackBeforeGesture) {
     for (double f : {0.,-1.,1.,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()})

@@ -171,14 +171,13 @@ TEST_F(HeatmapDensityGpu, ManualDollarRowsDrawAtOneLogicalPixelWithoutTheThinRow
 }
 TEST_F(HeatmapDensityGpu, PriceLimitsRemainFiniteThroughSuspensionAndReturn) {
     ASSERT_TRUE(wait([&] { return gpu().settled(); }));
-    const double maximum = item->getViewState()->maxPriceSpan(), minimum = item->getViewState()->minPriceSpan();
-    ASSERT_GT(maximum, 0); ASSERT_GT(minimum, 0);
+    const double minimum = item->getViewState()->minPriceSpan();
+    ASSERT_GT(minimum, 0);
     wide(); ASSERT_TRUE(wait([&] { return gpu().densitySuspended() && !tile(); }));
-    EXPECT_EQ(item->getViewState()->maxPriceSpan(), maximum);
     EXPECT_EQ(item->getViewState()->minPriceSpan(), minimum);
     for (int i = 0; i < 80; ++i) item->view()->zoomPriceClicks(-1, 160);
-    EXPECT_EQ(item->getViewState()->maxPriceSpan(), maximum);
-    EXPECT_LE(item->getViewState()->getMaxPrice() - item->getViewState()->getMinPrice(), maximum);
+    EXPECT_GT(item->getViewState()->getMaxPrice() - item->getViewState()->getMinPrice(), 1e6);
+    EXPECT_TRUE(item->rasterCameraNow(false).valid);
     narrow(); ASSERT_TRUE(wait([&] { return gpu().settled(); })) << error.toStdString();
     EXPECT_EQ(stats().errors.load(), 0u);
 }

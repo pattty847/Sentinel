@@ -82,43 +82,53 @@ TEST(ChartViewController, LivePriceUsesBookThenTradeThenRecentMidThenDetachedZer
     EXPECT_EQ(environment.recentMidReads, 1);
 }
 
-// The price zoom limits (PriceCameraLimits): at most twice the price rounded up to a
-// power of two, at least four rows of the finest offered preset.
-TEST(PriceCameraLimits, TwiceThePowerOfTwoAboveThePriceAndFourFinestRows) {
-    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(100), 128);
-    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(128), 128);
-    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(128.01), 256);
-    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(0.00001), std::ldexp(1.0, -16));
-    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(97'000), 131'072);
-    EXPECT_EQ(chart::powerOfTwoAtLeast(0), 0);
-    EXPECT_EQ(chart::powerOfTwoAtLeast(-5), 0);
-    EXPECT_EQ(chart::priceSpanLimits(0.25, 103), (chart::PriceSpanLimits{1.0, 256.0}));
-    EXPECT_EQ(chart::priceSpanLimits(0, 103), (chart::PriceSpanLimits{0, 256.0})) << "no data yet";
-    EXPECT_EQ(chart::priceSpanLimits(0.25, 0), (chart::PriceSpanLimits{1.0, 0})) << "no price yet: no limit";
-    for (double price = 1; price < 1e6; price *= 1.37) {
-        const double maxSpan = chart::priceSpanLimits(0.01, price).maxSpan;
-        EXPECT_GE(maxSpan, 2 * price);
-        EXPECT_LT(maxSpan, 4 * price);
+// The price limits (PriceCameraLimits): at least four rows of the finest offered preset, and
+// only the prices the chart can compute and draw.
+TEST(PriceCameraLimits, FourFinestRowsAndTheRepresentablePrices) {
+    EXPECT_DOUBLE_EQ(chart::minPriceSpan(0.25), 1.0);
+    EXPECT_EQ(chart::minPriceSpan(0), 0) << "no data yet";
+    EXPECT_EQ(chart::minPriceSpan(std::nan("")), 0);
+    for (const auto& [tick, scale] : {std::pair{1.0, 100.0}, {1e-9, 1e10}, {0.25, 4.0}}) {
+        const double most = chart::maxPriceMagnitude(tick, scale);
+        EXPECT_LT(3 * most / tick, 0x1p31 / 20) << "the GPU grid's int32 rows, its margin and a finer native tick";
+        EXPECT_GT(most, 3000 * 1e4 * tick / 10) << "thousands of prices of ten thousand rows";
+        EXPECT_TRUE(chart::representablePriceWindow(-most, most, most));
+        EXPECT_FALSE(chart::representablePriceWindow(0, most * 1.001, most));
     }
+    EXPECT_DOUBLE_EQ(chart::maxPriceMagnitude(1e-9, 1e6), 0x1p25 / 1e6) << "a row is at least one price unit";
+    EXPECT_EQ(chart::maxPriceMagnitude(0, 100), chart::kMaxPrice) << "no grid";
+    // One device pixel of the widest window without a grid is still a tick of the ladder.
+    EXPECT_GE(double(heatmap::presetLadderUnits().back()), 2 * chart::kMaxPrice / 100);
+    const double most = chart::maxPriceMagnitude(1, 100);
+    EXPECT_TRUE(chart::representablePriceWindow(-0.04, 0.08, most));
+    EXPECT_TRUE(chart::representablePriceWindow(-2, -1, most));
+    EXPECT_TRUE(chart::representablePriceWindow(99'999.99, 100'000.01, most));
+    EXPECT_FALSE(chart::representablePriceWindow(1, 1, most));
+    EXPECT_FALSE(chart::representablePriceWindow(2, 1, most));
+    EXPECT_FALSE(chart::representablePriceWindow(100'000, std::nextafter(100'000, 200'000), most));
 }
 
-// The limits the controller installs never read the tick or its mode.
-TEST(PriceCameraLimits, TheControllerLimitsIgnoreTheTick) {
+// The limits the controller installs read neither the tick nor the price.
+TEST(PriceCameraLimits, TheControllerLimitsIgnoreTheTickAndThePrice) {
     FakeEnvironment environment;
     FakeSink sink;
     chart::PublishedFrame published;
     chart::ChartViewController controller(environment, sink, environment, published);
-    controller.viewPtr()->setViewport(100, 200, 10.0, 20.0);
-    controller.session().bookMid = 97'000;
+    auto& view = *controller.viewPtr();
+    for (const double mid : {0.07, 97'000.0}) {
+        controller.session().bookMid = mid;
         for (const double tick : {0.0, 0.01, 1.0, 25.0}) {
             environment.tick = tick;
             controller.applyGpuLimits();
-            EXPECT_DOUBLE_EQ(controller.viewPtr()->minPriceSpan(), 1.0) << tick;
-            EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 262'144) << tick;
+            EXPECT_DOUBLE_EQ(view.minPriceSpan(), 1.0) << tick;
+            view.setViewport(100, 200, -1e6, 8e6);
+            EXPECT_DOUBLE_EQ(view.getMinPrice(), -1e6) << mid;
+            EXPECT_DOUBLE_EQ(view.getMaxPrice(), 8e6) << mid;
         }
+    }
 }
 
-// The price that sets the zoom-out limit: none while the window is another symbol's
+// The reference price of the heatmap's default tick: none while the window is another symbol's
 // (reseed or carry pending), then the book mid, the last trade, the recording's recent
 // mid, the newest visible close.
 TEST(PriceCameraLimits, TheReferencePriceChain) {
@@ -136,27 +146,24 @@ TEST(PriceCameraLimits, TheReferencePriceChain) {
     EXPECT_EQ(chart::referencePrice({false, false, 0, 0}, recent(0), close(0)), 0) << "nothing known";
 }
 
-// The controller installs the limit from that chain (book mid 97,000 -> 2 x 131,072; the
-// recording mid 103 when no live price -> 2 x 128).
-TEST(PriceCameraLimits, TheControllerLimitFollowsTheReferenceChain) {
+// The controller gives the heatmap that price; the resting view stays where it is.
+TEST(PriceCameraLimits, TheHeatmapGetsTheReferencePrice) {
     FakeEnvironment environment;
     FakeSink sink;
     chart::PublishedFrame published;
     chart::ChartViewController controller(environment, sink, environment, published);
     controller.viewPtr()->setViewport(100, 200, 10.0, 20.0);
     controller.applyGpuLimits();
-    EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 256) << "the recording's recent mid";
     controller.session().lastTrade = 600;
     controller.applyGpuLimits();
-    EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 2048) << "the last trade";
     controller.session().bookMid = 97'000;
     controller.applyGpuLimits();
-    EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 262'144) << "the book mid";
     controller.flags().reseedPrice = true;
     controller.applyGpuLimits();
-    EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 0) << "a symbol switch pending: no limit";
-    // The heatmap gets the same reference price (its tick brightness latches the first).
+    // The recording's recent mid, the last trade, the book mid, a pending symbol switch.
     EXPECT_EQ(sink.references, (std::vector<double>{103, 600, 97'000, 0}));
+    EXPECT_EQ(controller.viewPtr()->getMinPrice(), 10);
+    EXPECT_EQ(controller.viewPtr()->getMaxPrice(), 20);
 }
 
 } // namespace

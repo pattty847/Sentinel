@@ -817,7 +817,7 @@ TEST_F(UgrGpu, ATickChangeKeepsTheStoredBoundsAndTheDrawnWindow) {
         ASSERT_TRUE(settle()) << error.toStdString();
         const auto *view = ugr->getViewState();
         const double minPrice = view->getMinPrice(), maxPrice = view->getMaxPrice();
-        const double minSpan = view->minPriceSpan(), maxSpan = view->maxPriceSpan();
+        const double minSpan = view->minPriceSpan();
         ASSERT_FALSE(layer().offeredTickUnits().empty());
         const int64_t finest = layer().offeredTickUnits().front();
         struct Step { const char *name; int64_t units; };
@@ -830,7 +830,6 @@ TEST_F(UgrGpu, ATickChangeKeepsTheStoredBoundsAndTheDrawnWindow) {
             EXPECT_EQ(view->getMinPrice(), minPrice) << "the stored bounds stay";
             EXPECT_EQ(view->getMaxPrice(), maxPrice);
             EXPECT_EQ(view->minPriceSpan(), minSpan) << "the limits stay";
-            EXPECT_EQ(view->maxPriceSpan(), maxSpan);
             const auto cam = drawn();
             ASSERT_TRUE(cam.valid);
             EXPECT_GE(cam.pxPerPrice() * cam.tick, 1.0 - 1e-9) << "rows of at least one device pixel";
@@ -2040,9 +2039,9 @@ TEST_F(UgrGpu, TheChartHasExactlyOneRootPath) {
 
 // Spec rules 1 and 9 through the chart (port of LabItemTest.
 // ShiftWheelScalesPriceOnlyWithinTheClamps): Shift+wheel scales price only (macOS delivers
-// it as a horizontal delta); a Manual tick no longer stops the price zoom-out: the price
-// limit (twice the price rounded up to a power of two) does, while the heatmap draws a
-// coarser tick with rows of at least one device pixel and the Manual choice stays; time
+// it as a horizontal delta); neither a Manual tick nor the price stops the price zoom-out:
+// the heatmap draws a coarser tick with rows of at least one device pixel and the Manual
+// choice stays; time
 // zoom-out stops at the independent 8192-interval camera maximum.
 TEST_F(UgrGpu, ShiftWheelScalesPriceOnlyWithinTheClamps) {
     gpuOn();
@@ -2068,17 +2067,18 @@ TEST_F(UgrGpu, ShiftWheelScalesPriceOnlyWithinTheClamps) {
     wheel({0, 120}, Qt::ShiftModifier); // a mouse that keeps the vertical delta
     EXPECT_LT(priceSpan(), price1);
     EXPECT_EQ(timeSpan(), time0);
-    // Manual $10: past the former $1600 cap (one row per two logical px) up to the limit.
+    // Manual $10: past the former $1600 cap (one row per two logical px) and the price.
     auto manual = brightSettings();
 
     manual.manualTick = 1000;
     ugr->setHeatmapChartSettings(manual, true);
-    ASSERT_GT(view->maxPriceSpan(), 1600);
     for (int i = 0; i < 80; ++i) {
         wheel({-120, 0}, Qt::ShiftModifier);
         if (i % 8 == 7) ASSERT_TRUE(settle()) << error.toStdString(); // the drawn tick follows
     }
-    EXPECT_NEAR(priceSpan(), view->maxPriceSpan(), 1e-6) << "the price limit, not the tick, stops it";
+    EXPECT_GT(priceSpan(), 1e6) << "ten times the price and on";
+    EXPECT_LT(view->getMinPrice(), 0);
+    EXPECT_GE(drawn().pxPerPrice() * drawn().tick, 1.0 - 1e-9);
     // Plain wheel reaches the camera maximum with the heatmap suspended.
     for (int i = 0; i < 80; ++i) wheel({0, -120}, Qt::NoModifier);
     EXPECT_EQ(timeSpan(), 8192.0 * minute);
@@ -2725,20 +2725,19 @@ TEST_F(UgrGpu, ViewportRequestsResolveFlagsAndCommitOnce) {
 }
 
 // The auto-off carry across price scales and unpriced switches. The
-// previous symbol's window must not be clamped by the new symbol's price limit before it
-// is seeded or carried (TINY's $0.00003 would clamp a $2,000 BTC span); a symbol
+// previous symbol's window stays until the new symbol is seeded or carried; a symbol
 // that never got a price keeps the earlier symbol's carry; unusable prices and a user
 // price action before the price arrives are handled.
 TEST_F(UgrGpu, SymbolSwitchCarryAcrossPriceScalesAndUnpricedSwitches) {
     gpuOn();
     auto manual = brightSettings();
 
-    manual.manualTick = 1000; // $10 on BTC: the price limit is the price's, not the tick's
+    manual.manualTick = 1000; // $10 on BTC
     ugr->setHeatmapChartSettings(manual, true);
     ASSERT_TRUE(settle()) << error.toStdString();
     auto *view = ugr->getViewState();
     ugr->setLiveBook(bookWithTop(99'999, 100'001));
-    ASSERT_DOUBLE_EQ(view->maxPriceSpan(), 262'144);
+    const auto carryPending = [&] { return ugr->view()->controller().priceFitter().priceCarry().has_value(); };
     const int64_t t0 = view->getVisibleTimeStart(), t1 = view->getVisibleTimeEnd();
     auto expectCarried = [&](double mid, const char *what) {
         const double span = mid * 0.015; // 1,500 / 100,000
@@ -2755,18 +2754,15 @@ TEST_F(UgrGpu, SymbolSwitchCarryAcrossPriceScalesAndUnpricedSwitches) {
     ugr->setHeatmapTickMemory(tinyMemory);
     ugr->setActiveSymbol("TINY-USD");
     EXPECT_FALSE(layer().priceScaleCurrent());
-    EXPECT_EQ(view->maxPriceSpan(), 0.0) << "TINY's limits are unknown, not BTC's";
     ugr->setLiveBook(bookWithTop(0, 0));             // unusable tops do not consume the carry
     ugr->setLiveBook(bookWithTop(0.0000099, 0.0000101));
     expectCarried(0.00001, "TINY before its snapshot");
-    ASSERT_TRUE(pump(30'000, [&] { return layer().priceScaleCurrent() && view->maxPriceSpan() > 0; }))
-        << "TINY's snapshot never arrived: current=" << layer().priceScaleCurrent() << " max=" << view->maxPriceSpan()
+    ASSERT_TRUE(pump(30'000, [&] { return layer().priceScaleCurrent() && !carryPending(); }))
+        << "TINY's snapshot never arrived: current=" << layer().priceScaleCurrent() << " carry=" << carryPending()
         << " avail=" << bool(lab::LabData::instance().service().availability("TINY-USD")) << " scale=" << layer().priceScale();
-    EXPECT_DOUBLE_EQ(view->maxPriceSpan(), 2 * std::ldexp(1.0, -16)) << "TINY's own price limit";
     expectCarried(0.00001, "TINY after its snapshot");
     // TINY -> ETH (not recorded): the controller publishes ETH snapshots before any ETH
-    // availability, still at TINY's price scale; they must not size ETH's limits (a
-    // $0.000016 Manual limit would clamp the carried $45).
+    // availability, still at TINY's price scale; they must not consume the carry.
     ugr->setActiveSymbol("ETH-USD");
     ugr->setLiveBook(bookWithTop(2'999, 3'001));
     expectCarried(3'000, "ETH before its first snapshot");
@@ -2776,14 +2772,13 @@ TEST_F(UgrGpu, SymbolSwitchCarryAcrossPriceScalesAndUnpricedSwitches) {
     }));
     ASSERT_TRUE(frames(3)) << error.toStdString(); // its limitsChanged delivered
     EXPECT_FALSE(layer().priceScaleCurrent()) << "ETH's price scale is unknown";
-    EXPECT_EQ(view->maxPriceSpan(), 0.0) << "the carry still waits for ETH's scale: no limit yet";
+    EXPECT_TRUE(carryPending()) << "the carry still waits for ETH's scale";
     expectCarried(3'000, "ETH after its first snapshot");
-    // ETH -> BTC: ETH's snapshot is still the newest; no limit from it clamps BTC.
+    // ETH -> BTC: ETH's snapshot is still the newest.
     ugr->setActiveSymbol("BTC-USD");
-    EXPECT_EQ(view->maxPriceSpan(), 0.0);
     ugr->setLiveBook(bookWithTop(99'999, 100'001));
     expectCarried(100'000, "BTC before its snapshot");
-    ASSERT_TRUE(pump(30'000, [&] { return layer().priceScaleCurrent() && view->maxPriceSpan() == 262'144; }));
+    ASSERT_TRUE(pump(30'000, [&] { return layer().priceScaleCurrent() && !carryPending(); }));
     expectCarried(100'000, "BTC after its snapshot");
     // BTC -> ETH (no price this time; candles at $3,000 held) -> TINY: BTC's carry, not
     // one computed from ETH's candles against BTC-priced bounds.
@@ -2866,7 +2861,6 @@ TEST_F(UgrGpu, CarryWaitsForTheScaleWhenNoSnapshotExistsYet) {
     auto *view = ugr->getViewState();
     ASSERT_FALSE(layer().snapshot());
     EXPECT_FALSE(layer().priceScaleCurrent());
-    EXPECT_EQ(view->maxPriceSpan(), 0.0) << "no snapshot: the limits are unknown";
     const int64_t t0 = view->getVisibleTimeStart(), t1 = view->getVisibleTimeEnd();
     ugr->view()->setViewport(t0, t1, 99'500, 101'500);
     ugr->setLiveBook(bookWithTop(99'999, 100'001));
@@ -2882,14 +2876,16 @@ TEST_F(UgrGpu, CarryWaitsForTheScaleWhenNoSnapshotExistsYet) {
     };
     expectCarried(0.00001, "at the first price");
     ugr->setLiveBook(bookWithTop(0.0000109, 0.0000111)); // the price moves before the scale is known
-    ASSERT_TRUE(pump(30'000, [&] { return layer().priceScaleCurrent() && view->maxPriceSpan() > 0; }));
+    ASSERT_TRUE(pump(30'000, [&] {
+        return layer().priceScaleCurrent() && !ugr->view()->controller().priceFitter().priceCarry();
+    }));
     ASSERT_TRUE(frames(3)) << error.toStdString();
     expectCarried(0.000011, "applied again once TINY's scale is known");
 }
 
 // A live-only symbol (no recorded availability) never gets a price
 // scale. kCarryLiveOnlyWaitMs after its first price the carry is applied from the live
-// price and consumed; its price limit follows its own price.
+// price and consumed.
 TEST_F(UgrGpu, LiveOnlySymbolCarryAppliesAfterTheWait) {
     gpuOn();
     auto manual = brightSettings();
@@ -2917,7 +2913,6 @@ TEST_F(UgrGpu, LiveOnlySymbolCarryAppliesAfterTheWait) {
     wait(chart::PriceCarryPolicy::kCarryLiveOnlyWaitMs + 600);
     EXPECT_FALSE(layer().priceScaleCurrent()) << "no recorded scale for ETH-USD";
     expectCarried(3'100, "applied from the live price after the wait");
-    EXPECT_DOUBLE_EQ(view->maxPriceSpan(), 8192) << "the limit follows ETH's own price";
     // Consumed: later prices do not move the view.
     ugr->setLiveBook(bookWithTop(3'199, 3'201));
     wait(chart::PriceCarryPolicy::kCarryLiveOnlyWaitMs + 600);
@@ -3505,7 +3500,7 @@ TEST_F(UgrGpu, AManualFloorCommitMidGlideKeepsTheGlideMonotonic) {
         const auto cam = drawn();
         const double ap = cam.priceAtYDev(160 * cam.dpr);
         const chart_raster::RowRung current{cam.tick, cam.rowPx};
-        target = chart_raster::rowRung(current, 1, cam.heightDev, view->minPriceSpan(), view->maxPriceSpan(),
+        target = chart_raster::rowRung(current, 1, cam.heightDev, view->minPriceSpan(), 0,
                                        tickOver(view->getVisibleTimeStart(), view->getVisibleTimeEnd(), ap, 0.5));
         if (target.tick != current.tick && target.tick > 0) {
             const double span = cam.heightDev * target.tick / target.rowPx;
@@ -3767,7 +3762,7 @@ TEST_F(UgrGpu, APanReleasedBeforeThePredictedTickCommitsMovesTheEndExactly) {
     ASSERT_EQ(drawn().rowPx, 1);
     const auto cam0 = drawn();
     const chart_raster::RowRung target = chart_raster::rowRung(
-        {cam0.tick, cam0.rowPx}, 1, cam0.heightDev, view->minPriceSpan(), view->maxPriceSpan(),
+        {cam0.tick, cam0.rowPx}, 1, cam0.heightDev, view->minPriceSpan(), 0,
         tickOver(s, e, cam0.priceAtYDev(clickY * cam0.dpr), clickY / 320));
     ASSERT_EQ(target, (chart_raster::RowRung{2.0, 2}));
     ASSERT_EQ(chart_raster::stepPixels(320.0 * oldTick / (320.0 * 2 / 2), 1), 3)
@@ -4461,7 +4456,7 @@ protected:
         const int col = route == PriceAxis ? before.colPx : chart_raster::columnRung(before.colPx, direction, 1, 0);
         const auto row = route == TimeAxis ? chart_raster::RowRung{before.tick, before.rowPx} :
             chart_raster::rowRung({before.tick, before.rowPx}, direction, 320,
-                                 v->minPriceSpan(), v->maxPriceSpan(), [&](double) { return before.tick; });
+                                 v->minPriceSpan(), 0, [&](double) { return before.tick; });
         EXPECT_EQ(double(v->getVisibleTimeEnd() - v->getVisibleTimeStart()), 640.0 * minute / col);
         EXPECT_NEAR(v->getMaxPrice() - v->getMinPrice(), 320 * row.tick / row.rowPx, 1e-8);
         EXPECT_FALSE(chart.zoomGesturing());
@@ -5667,9 +5662,9 @@ TEST_F(UgrGlide, AGestureOnOneAxisLeavesTheOtherAxisGlide) {
 
 // The zoom limits on the ladder and the gestures (spec rules 1, 2 and 9; ported from
 // GridViewState's wheel handlers, superseded by the current zoom policy): from any start the clicks
-// zoom out to exactly one column per pixel and, under Manual $10, one row per pixel;
+// zoom time out to the camera maximum while price goes on past zero and the price itself;
 // the clicks in stop at the minimum spans; a view already below them is not widened by
-// a zoom-in; after an axis drag the clicks still zoom out to the max spans; an axis at
+// a zoom-in; after an axis drag the clicks still zoom out to the time maximum; an axis at
 // its limit keeps its bounds exactly; the stored view changes once per click.
 TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
     noLabels();
@@ -5680,12 +5675,12 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
     auto manual = brightSettings();
     manual.showLabels = false;
 
-    manual.manualTick = 1000; // $10: no longer a price limit (it was $1,600 over 320 px)
+    manual.manualTick = 1000; // $10 rows, under one pixel long before the price is passed
     ugr->setHeatmapChartSettings(manual, true);
     ASSERT_TRUE(settle()) << error.toStdString();
-    const double maxTime = 8192.0 * minute, maxPrice = view->maxPriceSpan();
+    const double maxTime = 8192.0 * minute;
+    constexpr double farPrice = 1e6; // ten times the price: past the former bound of $262,144
     ASSERT_EQ(view->maxTimeSpanMs(), maxTime);
-    ASSERT_DOUBLE_EQ(maxPrice, 262'144) << "twice the ~$100,000 price rounded up to a power of two";
     const QPointF at(250, 100);
     auto clicksOut = [&](int n) {
         for (int i = 0; i < n; ++i) {
@@ -5708,19 +5703,21 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
         EXPECT_NEAR(drawn().colPxF, 640.0 / 8192, 1e-9);
         EXPECT_NEAR(drawn().drawnEndMs - drawn().drawnStartMs, maxTime, 1e-3) << "independent camera maximum";
         EXPECT_LE(timeSpan(), maxTime);
-        EXPECT_DOUBLE_EQ(priceSpan(), maxPrice) << "the price limit";
+        EXPECT_GT(priceSpan(), farPrice) << "no price limit";
+        EXPECT_LT(view->getMinPrice(), 0);
         EXPECT_GE(drawn().pxPerPrice() * drawn().tick, 1.0 - 1e-9);
         EXPECT_EQ(layer().manualTickUnits(), 1000);
     }
-    // At the price limit a click out keeps the price bounds exactly (time is at its
-    // limit too: nothing moves); from a narrower time it zooms time only.
-    ugr->view()->setViewport(viewLo, viewLo + 100 * minute, view->getMinPrice(), view->getMaxPrice());
+    // At its limit time keeps its bounds exactly while price zooms on.
+    const int64_t start = view->getVisibleTimeStart(), end = view->getVisibleTimeEnd();
+    ugr->view()->setViewport(start, end, 99'000, 101'200);
     ASSERT_TRUE(settle()) << error.toStdString();
-    const double lo = view->getMinPrice(), hi = view->getMaxPrice();
+    const double widest = priceSpan();
     notch(-1, at);
-    EXPECT_GT(timeSpan(), 100.0 * minute);
-    EXPECT_EQ(view->getMinPrice(), lo) << "the price at its limit stays exactly";
-    EXPECT_EQ(view->getMaxPrice(), hi);
+    EXPECT_GT(priceSpan(), widest);
+    EXPECT_EQ(view->getVisibleTimeStart(), start) << "the time at its limit stays exactly";
+    EXPECT_EQ(view->getVisibleTimeEnd(), end);
+    ugr->view()->setViewport(viewLo, viewLo + 100 * minute, -30'000, 230'000);
     ASSERT_TRUE(settle()) << error.toStdString();
     // Zoom-in stops at the minimum spans (the GPU floors: a few columns and rows).
     const double minTime = view->minTimeSpanMs(), minPrice = view->minPriceSpan();
@@ -5746,7 +5743,7 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
     EXPECT_GT(timeSpan(), t1) << "zoom-out works from there";
     ASSERT_TRUE(settle()) << error.toStdString();
     // After axis drags widen the view (continuous, then the nearest rung), the clicks
-    // still zoom out to the max spans.
+    // still zoom out to the time maximum.
     for (int i = 0; i < 5; ++i) {
         ugr->view()->zoomTimeDrag(-240, 320);
         ugr->view()->zoomPriceDrag(-240, 160);
@@ -5759,9 +5756,11 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
     EXPECT_TRUE(layer().densitySuspended());
     EXPECT_NEAR(drawn().colPxF, 640.0 / 8192, 1e-9);
     EXPECT_NEAR(drawn().drawnEndMs - drawn().drawnStartMs, maxTime, 1e-3);
-    EXPECT_DOUBLE_EQ(priceSpan(), maxPrice);
-    // Axis drags far past the limits stop at them too; the gesture settles price on the
-    // nearest whole-row rung inside the limit (the limit itself is no whole-row view here).
+    EXPECT_GT(priceSpan(), farPrice);
+    // A time-axis drag far past its limit stops there too; the gesture settles price on the
+    // nearest whole-row rung, however far out.
+    ugr->view()->setViewport(viewLo, viewLo + 100 * minute, 99'900, 100'300);
+    ASSERT_TRUE(settle()) << error.toStdString();
     for (int i = 0; i < 100; ++i) {
         ugr->view()->zoomTimeDrag(-240, 320);
         ugr->view()->zoomPriceDrag(-240, 160);
@@ -5769,8 +5768,7 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
     ugr->view()->endZoomGesture();
     ASSERT_TRUE(settle()) << error.toStdString();
     EXPECT_EQ(timeSpan(), maxTime);
-    EXPECT_LE(priceSpan(), maxPrice);
-    EXPECT_GT(priceSpan(), maxPrice / 2.5);
+    EXPECT_GT(priceSpan(), farPrice);
     EXPECT_FALSE(drawn().step().freePrice) << "whole rows of the drawn tick";
 }
 

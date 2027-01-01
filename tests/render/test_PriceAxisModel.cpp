@@ -144,6 +144,21 @@ TEST(PriceAxisModel, AnAbsentTickLabelsTheVisiblePricesAtEveryMagnitude) {
     }
 }
 
+// Space below zero is labelled like any other, with one plain zero.
+TEST(PriceAxisModel, LabelsAreSignedAcrossZero) {
+    PriceUnits::instance().clearForTest();
+    const auto across = axisTicks(-.043, .126, .001);
+    ASSERT_EQ(across.size(), 13u);
+    for (size_t i = 0; i < across.size(); ++i) {
+        const int cents = int(i) - 4;
+        EXPECT_NEAR(across[i].value, cents / 100.0, 1e-12);
+        EXPECT_EQ(across[i].label, QString::number(cents / 100.0, 'f', 2));
+        if (i > 0) EXPECT_LT(across[i].position, across[i - 1].position);
+    }
+    EXPECT_EQ(across[4].label, "0.00");
+    EXPECT_EQ(axisTicks(-5300, 4000, 100).front().label, "-5,000");
+}
+
 // The axis column is as wide as its widest label, and the plot takes the rest: an auto refit
 // that adds or drops a decimal slides the candles sideways under a still pointer.
 TEST(PriceAxisModel, AnAbsentTickKeepsTheLabelWidthThroughSmallRefits) {

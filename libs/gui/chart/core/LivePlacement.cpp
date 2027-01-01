@@ -279,7 +279,7 @@ void LivePlacement::setLiveBookTop(double bestBid, double bestAsk) {
   session.bookMidValid = std::isfinite(bestBid) && std::isfinite(bestAsk) && bestBid > 0 && bestAsk >= bestBid;
   if (session.bookMidValid) session.bookMid = (bestBid + bestAsk) * 0.5;
   seedGpuViewport(bestBid, bestAsk);
-  controller_.applyGpuLimits(); // the zoom-out limit follows the price
+  controller_.applyGpuLimits(); // keeps the reference price current
   controller_.midLock().targetChanged();
   if (!hadPrice && session.bookMidValid) emit priceSourceChanged();
 }
@@ -309,7 +309,7 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
     emit lineMayMove();
     followTrade(previousTradeMs);
   }
-  controller_.applyGpuLimits(); // the zoom-out limit follows the price
+  controller_.applyGpuLimits(); // keeps the reference price current
   controller_.midLock().targetChanged(); // the lock's target while the book is one-sided
   if (!hadPrice && controller_.session().lastTrade > 0) emit priceSourceChanged();
 }

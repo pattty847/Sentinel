@@ -92,14 +92,14 @@ TEST_F(CommandsTest, SetViewport) {
     v.setAutoPriceScale(true); v.enableAutoScroll(true); events.clear();
     cmd.setViewport(1000, 101000, 60, 160); snap();
     cmd.setViewport(1000, 101000, 60, 160); snap();
-    v.setMaxSpans(50000, 50); events.clear();
+    v.setMaxTimeSpan(50000); events.clear();
     cmd.setViewport(-10000, 190000, 10, 210); snap();
-    cmd.setViewport(10, 5, 200, 100); snap(); // preserve the existing invalid-bound behavior
+    cmd.setViewport(10, 5, 200, 100); snap(); // reversed prices: the price stays
     pin(
         "1000:101000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:3:001000000:0x0p+0:0x0p+0:auto,follow,viewport,update,sink,update,sink,|"
         "1000:101000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:3:001000000:0x0p+0:0x0p+0:update,sink,|"
-        "65000:115000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:5:001000000:0x0p+0:0x0p+0:viewport,update,sink,update,sink,|"
-        "10:5:0x1.9p+7:0x1.9p+6:0x1p-1:0x1p-1:6:001000000:0x0p+0:0x0p+0:viewport,update,sink,update,sink,|"
+        "65000:115000:0x1.4p+3:0x1.a4p+7:0x1p-1:0x1p-1:5:001000000:0x0p+0:0x0p+0:viewport,update,sink,update,sink,|"
+        "10:5:0x1.4p+3:0x1.a4p+7:0x1p-1:0x1p-1:6:001000000:0x0p+0:0x0p+0:viewport,update,sink,update,sink,|"
     );
 }
 TEST_F(CommandsTest, RequestFlags) {
@@ -203,7 +203,7 @@ TEST_F(CommandsTest, FitView) {
 TEST_F(CommandsTest, ResetView) {
     env.live = 0; c.session().lastTradeMs = 0; EXPECT_FALSE(cmd.resetView()); snap();
     env.live = 100000; c.session().lastTradeMs = 99999; EXPECT_TRUE(cmd.resetView()); snap();
-    v.setMaxSpans(40000, 0); events.clear(); EXPECT_TRUE(cmd.resetView()); snap();
+    v.setMaxTimeSpan(40000); events.clear(); EXPECT_TRUE(cmd.resetView()); snap();
     env.mid = 0; EXPECT_TRUE(cmd.resetView()); snap();
     v.handlePanStart({0,0}); EXPECT_FALSE(cmd.resetView()); snap();
     pin(
@@ -326,16 +326,14 @@ TEST_F(CommandsTest, ATickChangeKeepsBoundsAndLimitsAndRefitsOnlyAPriceOutsideUn
     c.session().bookMid = 100;
     env.spanLimits = {1000, 50000, 2.5};
     c.applyGpuLimits();
-    const double minSpan = v.minPriceSpan(), maxSpan = v.maxPriceSpan();
+    const double minSpan = v.minPriceSpan();
     EXPECT_DOUBLE_EQ(minSpan, 10);
-    EXPECT_DOUBLE_EQ(maxSpan, 256);
     auto bounds = [&] { return std::pair{v.getMinPrice(), v.getMaxPrice()}; };
     const auto before = bounds();
     env.spanLimits = {1000, 25000, 25}; // what a tick-derived limit used to change
     cmd.onHeatmapTick();
     EXPECT_EQ(bounds(), before);
     EXPECT_EQ(v.minPriceSpan(), minSpan);
-    EXPECT_EQ(v.maxPriceSpan(), maxSpan);
     v.setAutoPriceScale(true);
     cmd.onHeatmapTick();
     EXPECT_EQ(bounds(), before) << "the candles are inside: no refit";
@@ -350,48 +348,36 @@ TEST_F(CommandsTest, ATickChangeKeepsBoundsAndLimitsAndRefitsOnlyAPriceOutsideUn
     EXPECT_EQ(bounds(), refit) << "auto price scale off: nothing refits";
 }
 
-// A new price limit never moves a resting view (the reviewer's case: auto price scale off,
-// $1 rows of one pixel over [0, 400] on 400 px; the book mid crosses $128 so the limit
-// halves from 512 to 256). It only bounds zoom-outs: the wider view stays, zooms in freely,
-// and a zoom-out on it does nothing.
-TEST_F(CommandsTest, ANewPriceLimitNeverMovesTheRestingView) {
+// The current price bounds nothing: a book move leaves the resting view, and an explicit
+// window is stored as asked, empty space below zero and far above the price included.
+TEST_F(CommandsTest, TheCurrentPriceNeverBoundsTheView) {
     c.flags().markPriceKnown();
     v.setViewport(0, 100000, 0, 400);
     c.livePlacement().setLiveBookTop(128.00, 128.02);
-    ASSERT_DOUBLE_EQ(v.maxPriceSpan(), 512);
     const auto rest = c.camera().restCameraNow(false);
     const uint64_t version = v.getViewportVersion();
-    c.livePlacement().setLiveBookTop(127.99, 128.01);
-    ASSERT_DOUBLE_EQ(v.maxPriceSpan(), 256);
+    c.livePlacement().setLiveBookTop(1.99, 2.01);
     EXPECT_EQ(v.getViewportVersion(), version) << "no viewport change";
-    EXPECT_DOUBLE_EQ(v.getMinPrice(), 0);
-    EXPECT_DOUBLE_EQ(v.getMaxPrice(), 400);
     EXPECT_EQ(c.camera().restCameraNow(false).free, rest.free) << "the rest class kept";
-    Request wider;
-    wider.priceMin = 0, wider.priceMax = 600;
-    ASSERT_TRUE(cmd.applyViewportRequest(wider).isEmpty());
-    EXPECT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 400) << "a zoom-out on a wider view does nothing";
-    Request narrower;
-    narrower.priceMin = 100, narrower.priceMax = 400;
-    ASSERT_TRUE(cmd.applyViewportRequest(narrower).isEmpty());
-    EXPECT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 300) << "zooms in freely";
-    Request out;
-    out.priceMin = 0, out.priceMax = 1000;
-    ASSERT_TRUE(cmd.applyViewportRequest(out).isEmpty());
-    EXPECT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 300) << "no zoom-out past the limit from inside it either";
+    for (const auto& [lo, hi] : {std::pair{-600.0, 100'000.0}, {100.0, 400.0}, {-40.0, -10.0}, {0.0, 1e9}}) {
+        Request request;
+        request.priceMin = lo, request.priceMax = hi;
+        ASSERT_TRUE(cmd.applyViewportRequest(request).isEmpty());
+        EXPECT_DOUBLE_EQ(v.getMinPrice(), lo);
+        EXPECT_DOUBLE_EQ(v.getMaxPrice(), hi);
+    }
 }
 
-// A completed fit is committed as fitted, never cropped by the maximum span (the reviewer's
-// case: reference $100, limit 256, candles 100..400, $1 rows on 400 px: the whole-row fit
+// A completed fit is committed as fitted, whatever the reference price (the reviewer's
+// case: reference $100, candles 100..400, $1 rows on 400 px: the whole-row fit
 // [50, 450] used to be cut to [122, 378]).
-TEST_F(CommandsTest, ACommittedFitIsNeverCroppedByTheLimit) {
+TEST_F(CommandsTest, ACommittedFitIsNeverCropped) {
     FixedCandles candles;
     candles.lo = 100, candles.hi = 400;
     c.priceFitter().setCandleSource(&candles);
     c.flags().markPriceKnown();
     c.session().bookMid = 100;
     c.applyGpuLimits();
-    ASSERT_DOUBLE_EQ(v.maxPriceSpan(), 256);
     Request fit;
     fit.fit = "price";
     ASSERT_TRUE(cmd.applyViewportRequest(fit).isEmpty());
