@@ -4183,7 +4183,8 @@ TEST(ChartHealth, DensityPauseDoesNotClaimPartialHistory) {
     MainWindowGPU window;
     auto *dock = window.findChild<ChartDock *>();
     ASSERT_TRUE(dock && dock->qquickView() && dock->qquickView()->rootObject());
-    auto *renderer = dock->qquickView()->rootObject()->findChild<UnifiedGridRenderer *>();
+    auto *root = dock->qquickView()->rootObject();
+    auto *renderer = root->findChild<UnifiedGridRenderer *>();
     auto *source = dynamic_cast<RemoteGridDataSource *>(ServiceLocator::dataSource());
     ASSERT_TRUE(renderer && source);
     auto *layer = renderer->gpuHeatmapLayer();
@@ -4194,7 +4195,12 @@ TEST(ChartHealth, DensityPauseDoesNotClaimPartialHistory) {
     constexpr int64_t tf = 60'000, t0 = 1'800'000'000'000;
     layer->setSymbol("BTC-USD");
     layer->setTimeframeMs(tf);
-    layer->setSurface(640, 400, 1);
+    // Lay the chart out as its dock would. The first tick narrows the price column, and that
+    // resize hands the layer the chart's own size.
+    root->setSize({800, 480});
+    ASSERT_GE(renderer->width(), 480);
+    ASSERT_GE(renderer->height(), 240);
+    layer->setSurface(renderer->width(), renderer->height(), 1);
     auto settings = layer->settings();
     settings.manualTick = 100;
     layer->setSettings(settings, true);
