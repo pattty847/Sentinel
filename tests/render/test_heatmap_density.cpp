@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QSGOpacityNode>
 #include <gtest/gtest.h>
+#include <array>
 #include <deque>
 #include <limits>
 #include <semaphore>
@@ -513,6 +514,46 @@ TEST_F(DensityLayer, SuspensionKeepsPriceLimitsAndAcceptsNewSymbolGridMetadata) 
     service.onData([&] { transport->push(available); }); sync();
     EXPECT_DOUBLE_EQ(gpu->finestOfferedTick(), .5);
     EXPECT_EQ(stats().reconciles, jobs);
+}
+
+// The chart's price range follows the finest row held: columns of an older, finer grid count,
+// the finest tick a mixed column builds does not.
+TEST(HeatmapChartPort, TheFinestNativeTickCountsEveryGridOfTheSnapshot) {
+    SpanSet set;
+    set.priceScale = set.resolution.priceScale = 100;
+    EXPECT_EQ(chart::finestNativeTick(set), 0) << "no grid known";
+    set.finestAvailableTick = .5;
+    EXPECT_DOUBLE_EQ(chart::finestNativeTick(set), .5) << "no column yet: the recorder's grids";
+    SourceResolution coarse, mixed;
+    coarse.nativeTicks = {200};
+    mixed.nativeTicks = {2, 50};
+    mixed.commonUnits = 50;
+    set.resolution.columns = {{0, {coarse}}, {kMinuteMs, {coarse, mixed}}};
+    EXPECT_DOUBLE_EQ(chart::finestNativeTick(set), .02);
+    set.resolution.columns.pop_back();
+    EXPECT_DOUBLE_EQ(chart::finestNativeTick(set), .5) << "the recorder's grid is finer than the columns";
+    set.finestAvailableTick = 0;
+    EXPECT_DOUBLE_EQ(chart::finestNativeTick(set), 2);
+}
+
+TEST(HeatmapNotices, OnlyMarketPricesCanBeUnknown) {
+    const auto unknown = [](double knownLo, double knownHi, double lo, double hi) {
+        const auto u = chart::unknownBook(knownLo, knownHi, lo, hi);
+        return std::array{u.all, u.above, u.below};
+    };
+    using Flags = std::array<bool, 3>; // all, above, below
+    EXPECT_EQ(unknown(0, 1000, 0, 120), (Flags{false, false, false}));
+    EXPECT_EQ(unknown(0, 1000, -40, 120), (Flags{false, false, false})) << "known down to zero is known";
+    EXPECT_EQ(unknown(23, 1000, -40, 120), (Flags{false, false, true})) << "0 to 23 really is unknown";
+    EXPECT_EQ(unknown(23, 100, -40, 120), (Flags{false, true, true}));
+    EXPECT_EQ(unknown(23, 1000, 30, 120), (Flags{false, false, false}));
+    EXPECT_EQ(unknown(23, 1000, -40, 20), (Flags{true, false, false}));
+    EXPECT_EQ(unknown(23, 100, 200, 300), (Flags{true, false, false}));
+    EXPECT_EQ(unknown(100, 0, -40, 120), (Flags{true, false, false})) << "no drawn row is wholly known";
+    for (const double hi : {0., -10.}) {
+        EXPECT_EQ(unknown(23, 1000, -40, hi), (Flags{false, false, false})) << "nothing can rest there";
+        EXPECT_EQ(unknown(100, 0, -40, hi), (Flags{false, false, false}));
+    }
 }
 
 TEST_F(DensityLayer, SuspendedPauseCueReplacesTickWarningAndNotifiesControls) {

@@ -16,4 +16,10 @@ inline int64_t floorDiv(int64_t a, int64_t b) {
 inline LadderBins ladderWindow(double minPrice, double maxPrice, double binPrice) {
     return {int64_t(std::floor(minPrice / binPrice)), int64_t(std::floor(maxPrice / binPrice))};
 }
+// The part of it where a market price can be: nothing rests below zero, so no book has to
+// know it. hi < 0: the whole window lies below zero.
+inline LadderBins marketWindow(double minPrice, double maxPrice, double binPrice) {
+    const auto window = ladderWindow(minPrice, maxPrice, binPrice);
+    return {window.lo < 0 ? 0 : window.lo, window.hi};
+}
 } // namespace chart

@@ -281,6 +281,17 @@ void ZoomController::applyContinuousView(const chart_raster::RasterCamera& cam, 
   postZoom(price);
 }
 
+// The joining axes that continue from the picture instead of the stored view. At rest on a
+// tick still too fine for the stored price span (its commit is pending) the picture shows less
+// than is stored: a zoom-out then widens what is stored, never the smaller picture.
+ZoomController::Axes ZoomController::joinFromPicture(const chart_raster::RasterCamera& cam, double factor,
+                                                     Axes joins) const {
+  if (factor < 1 && !controller_.glide().price.active &&
+      storedPriceSpan() > (cam.drawnMaxPrice - cam.drawnMinPrice) * (1 + 1e-6))
+    joins.price = false;
+  return joins;
+}
+
 void ZoomController::zoomContinuous(double factor, double x, double y, bool time, bool price) {
   zoomContinuousFor(factor, x, y, time, price, kGestureSettleMs);
 }
@@ -315,13 +326,14 @@ void ZoomController::zoomContinuousFor(double factor, double x, double y, bool t
     sLog_Probe("zoom.gesture", "begin");
   }
   const bool timeJoins = time && !glide.gestureTime, priceJoins = price && !glide.gesturePrice;
+  const Axes fromPicture = joinFromPicture(cam, factor, {timeJoins, priceJoins});
   // An axis joining the gesture leaves its glide where it is drawn; a glide on the other
   // axis keeps running.
   controller_.zoomGlide().endZoomGlide(timeJoins, priceJoins);
   glide.gestureTime = glide.gestureTime || time;
   glide.gesturePrice = glide.gesturePrice || price;
   gestureAt_ = QPointF(x, y);
-  applyContinuousView(cam, shown, factor, fracX, fracY, {time, price}, {timeJoins, priceJoins});
+  applyContinuousView(cam, shown, factor, fracX, fracY, {time, price}, fromPicture);
   // A held axis drag keeps the gesture continuous: a wheel or pinch joining it arms no settle.
   if (settleMs > 0 && !axisDragHeld_) {
     if (!settleTimer_) settleTimer_ = timerFactory_([this] { endWheelGesture(); });

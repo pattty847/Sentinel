@@ -103,7 +103,7 @@ void GridViewState::setViewportAndMaxTimeSpan(qint64 timeStart, qint64 timeEnd, 
 }
 
 void GridViewState::setMaxPriceMagnitude(double magnitude) {
-    magnitude = positiveOr(magnitude, chart::kMaxPrice);
+    magnitude = positiveOr(magnitude, chart::kMaxPriceUnits);
     if (magnitude == m_maxPriceMagnitude) return;
     m_maxPriceMagnitude = magnitude;
     if (!m_timeWindowValid || !(m_maxPrice > m_minPrice) || representsPrices(m_minPrice, m_maxPrice)) return;

@@ -881,6 +881,80 @@ TEST(WallRadar, AnIncompleteCaptureIsNoObservation) {
     EXPECT_FLOAT_EQ(t2.bidMedian, median);
 }
 
+// Space below zero holds no order, so a book known from zero is complete over a view that
+// crosses it: the walls keep ageing, and no row is invented there.
+TEST(WallRadar, AViewAcrossZeroObservesTheWholeBook) {
+    RadarRig rig;
+    auto replica = wallBook();
+    int ms = 0;
+    for (const double lo : {0., -40., -41., -200., 0.}) {
+        SCOPED_TRACE(lo);
+        rig.view(camera(lo, 120, 1, 1, 640));
+        const auto& s = rig.tick(*replica, ms += 1000);
+        EXPECT_TRUE(s.valid && s.complete) << rig.feed.lastReason();
+        EXPECT_GE(s.binLo, 0);
+        EXPECT_FLOAT_EQ(bidAt(s, 93), 5);
+        EXPECT_EQ(rowAt(s, 93).bidWallMs, uint32_t(ms - 1000));
+        EXPECT_TRUE(rig.layer.drawing());
+        rig.layer.afterRendering();
+    }
+    EXPECT_EQ(rig.feed.tracker().acceptedUpdates(), 5u);
+    EXPECT_EQ(rig.feed.tracker().rejectedUpdates(), 0u);
+    // A drag further below zero changes no row the snapshot lacks: nothing to ask for.
+    const int requests = rig.requests;
+    for (const double shift : {1., 7., 30.}) {
+        rig.view(camera(-shift, 120 - shift, 1, 1, 640));
+        rig.sync();
+        rig.layer.afterRendering();
+    }
+    EXPECT_EQ(rig.requests, requests);
+}
+
+// Prices above zero the book does not know stay unknown, however far below zero the view goes.
+TEST(WallRadar, AMissingBandAboveZeroStaysPartialAcrossZero) {
+    auto gap = book(23, 1000, 1, {{true, 93, 5}, {false, 103, 5}});
+    for (const double lo : {0., -40.}) {
+        RadarRig rig;
+        rig.view(camera(lo, 120, 1, 1, 640));
+        const auto& s = rig.tick(*gap, 1000);
+        EXPECT_TRUE(s.valid);
+        EXPECT_FALSE(s.complete);
+        EXPECT_STREQ(rig.feed.lastReason(), "band");
+        EXPECT_EQ(s.binLo, 23) << "unknown rows are absent, not empty";
+        EXPECT_EQ(rig.feed.tracker().acceptedUpdates(), 0u);
+    }
+}
+
+// A view wholly below zero shows no row and observes nothing. The tracked walls keep their
+// age for the return, and the layer asks for nothing meanwhile.
+TEST(WallRadar, AViewBelowZeroKeepsTheSeriesWithoutDepth) {
+    RadarRig rig;
+    auto replica = wallBook();
+    rig.view(camera(0, 120, 1, 1, 640));
+    rig.tick(*replica, 1000);
+    rig.layer.afterRendering();
+    const int requests = rig.requests;
+    for (const double hi : {-1., -10., -500.}) {
+        SCOPED_TRACE(hi);
+        rig.view(camera(hi - 120, hi, 1, 1, 640));
+        rig.sync(); // a drag frame before the feed publishes
+        rig.layer.afterRendering();
+        const auto& s = rig.tick(*replica, 2000);
+        rig.layer.afterRendering();
+        EXPECT_TRUE(s.valid);
+        EXPECT_FALSE(s.complete);
+        EXPECT_EQ(s.rowCount, 0);
+        EXPECT_STREQ(rig.feed.lastReason(), "below zero");
+        EXPECT_FALSE(rig.layer.drawing());
+    }
+    EXPECT_EQ(rig.requests, requests);
+    EXPECT_EQ(rig.feed.tracker().acceptedUpdates(), 1u);
+    rig.view(camera(0, 120, 1, 1, 640));
+    const auto& back = rig.tick(*replica, 3000);
+    EXPECT_TRUE(back.complete);
+    EXPECT_EQ(rowAt(back, 93).bidWallMs, 2000u);
+}
+
 TEST(WallRadar, TheTrackerClockIsMonotonicAndStrictlyIncreasing) {
     RadarRig rig;
     auto replica = wallBook();

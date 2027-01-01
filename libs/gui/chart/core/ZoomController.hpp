@@ -78,6 +78,7 @@ private:
     std::pair<double, double> zoomFrac(double x, double y) const;
     std::pair<double, double> columnLimits(double W, double tf) const;
     double storedPriceSpan() const;
+    Axes joinFromPicture(const chart_raster::RasterCamera& cam, double factor, Axes joins) const;
     bool keepsDirection(chart_raster::RowRung row, int clicks, double heightDev) const;
     chart_raster::RowRung releasePriceRung(const chart_raster::RasterCamera& from,
                                            const chart_raster::TickAt& tickAt, int clicks) const;

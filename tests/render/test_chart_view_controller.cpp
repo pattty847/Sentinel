@@ -88,17 +88,25 @@ TEST(PriceCameraLimits, FourFinestRowsAndTheRepresentablePrices) {
     EXPECT_DOUBLE_EQ(chart::minPriceSpan(0.25), 1.0);
     EXPECT_EQ(chart::minPriceSpan(0), 0) << "no data yet";
     EXPECT_EQ(chart::minPriceSpan(std::nan("")), 0);
-    for (const auto& [tick, scale] : {std::pair{1.0, 100.0}, {1e-9, 1e10}, {0.25, 4.0}}) {
-        const double most = chart::maxPriceMagnitude(tick, scale);
-        EXPECT_LT(3 * most / tick, 0x1p31 / 20) << "the GPU grid's int32 rows, its margin and a finer native tick";
-        EXPECT_GT(most, 3000 * 1e4 * tick / 10) << "thousands of prices of ten thousand rows";
+    // docs/ROLLER.md: price, price scale, near tick.
+    struct Grid { double price, scale, native; };
+    for (const auto& g : {Grid{100'000, 100, 1}, Grid{4000, 100, .5}, Grid{200, 100, .02}, Grid{.2, 1e5, 2e-5},
+                          Grid{1e-5, 1e8, 1e-8}, Grid{1, 1e5, 1e-4}, Grid{30, 1000, .002}}) {
+        SCOPED_TRACE(g.price);
+        const double most = chart::maxPriceMagnitude(g.native, g.scale);
+        // The binned extent: the widest window and its height on each side, plus a bin whose
+        // rows are one pixel of a 100 px chart (HeatmapGpuBinner fails from 2^31 - 1 rows).
+        EXPECT_LT((3 * most + 2 * (2 * most / 100)) / g.native, 0x1p31 - 1);
+        EXPECT_GT(most, 1000 * g.price);
         EXPECT_TRUE(chart::representablePriceWindow(-most, most, most));
         EXPECT_FALSE(chart::representablePriceWindow(0, most * 1.001, most));
+        const double unbinned = chart::maxPriceMagnitude(0, g.scale); // no recorded rows held
+        EXPECT_LT(3 * unbinned * g.scale, 0x1p62);
+        EXPECT_GE(double(heatmap::presetLadderUnits().back()), 2 * unbinned * g.scale / 100);
+        EXPECT_GE(unbinned, most);
     }
-    EXPECT_DOUBLE_EQ(chart::maxPriceMagnitude(1e-9, 1e6), 0x1p25 / 1e6) << "a row is at least one price unit";
-    EXPECT_EQ(chart::maxPriceMagnitude(0, 100), chart::kMaxPrice) << "no grid";
-    // One device pixel of the widest window without a grid is still a tick of the ladder.
-    EXPECT_GE(double(heatmap::presetLadderUnits().back()), 2 * chart::kMaxPrice / 100);
+    EXPECT_DOUBLE_EQ(chart::maxPriceMagnitude(1e-9, 100), 0x1p29 / 100) << "a row is at least one price unit";
+    EXPECT_EQ(chart::maxPriceMagnitude(0, 0), chart::kMaxPriceUnits) << "no scale yet";
     const double most = chart::maxPriceMagnitude(1, 100);
     EXPECT_TRUE(chart::representablePriceWindow(-0.04, 0.08, most));
     EXPECT_TRUE(chart::representablePriceWindow(-2, -1, most));

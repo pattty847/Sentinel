@@ -550,15 +550,18 @@ fits (both candle margins) and MidLock's centring all store and draw the same si
 A zoom keeps the price under its cursor, in frames the coverage clamp holds back too, and a
 gesture settles on its nearest rung about its last point. Glide drags and their commits use the
 current surface's device pixels, even across a DPR change. Empty space adds no trade, order or
-liquidity: the data rules stay positive-only.
+liquidity: the data rules stay positive-only, and the book ladder, its wall radar and the live
+book notices treat it as holding no price (`marketWindow`, `unknownBook`), not as unknown.
 
 Price has no maximum, and no limit reads the current price. `PriceCameraLimits` (chart/core)
 bounds only what the chart can compute and draw: `GridViewState::representsPrices` takes finite,
 ordered windows, no narrower than 2^-32 of their own prices, inside
-`GridViewState::setMaxPriceMagnitude`. That magnitude is 2^25 rows of the recording's finest
-buildable preset (thousands of prices on a typical pair, hundreds on BTC), because the GPU
-binner refuses a grid past int32 native rows; without a recorded grid it only keeps int64
-arithmetic safe. `setViewport` keeps the current price window instead of one it cannot
+`GridViewState::setMaxPriceMagnitude`. `HeatmapGpuBinner` refuses a grid that reaches 2^31
+native rows from zero, and the tile node bins the window plus its height on each side, so that
+magnitude is 2^29 of the finest native row the heatmap holds (`HeatmapChartPort`:
+`finestNativeTick` over the snapshot's columns and the recorder's grids), thousands of times the
+price. Without held rows only int64 price units bound it. A symbol switch lifts the previous
+symbol's bound before the new price seeds or carries the view. `setViewport` keeps the current price window instead of one it cannot
 represent and applies the rest of the request, so every zoom, pan and fit still works from there;
 a drag preview stops at the same bound. A view already past a newly known bound moves inside it.
 

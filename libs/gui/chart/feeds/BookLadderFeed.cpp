@@ -27,8 +27,18 @@ LadderBins knownBins(const LiveOrderBook::DenseBookSnapshotView& view, int64_t b
     const int64_t end = base + int64_t(std::min(view.askKnownEnd, view.slotCount));
     return {ceilDiv(lo, group), floorDiv(end, group) - 1};
 }
+// Every market price in view is known. A view without one observes nothing.
+bool observes(LadderBins known, LadderBins window) {
+    return window.hi >= 0 && window.lo >= known.lo && window.hi <= known.hi;
+}
+// A margin of a quarter window each side (a drag between publications keeps its bars).
+int64_t marginBins(int64_t bins) {
+    if (bins == 0) return 0;
+    return std::min<int64_t>(std::max<int64_t>(1, bins / 4), (LadderSnapshot::kMaxRows - bins) / 2);
+}
 const char* incompleteReason(const LiveOrderBook::DenseBookSnapshotView& view, LadderBins window,
                              int64_t base, int64_t group) {
+    if (window.hi < 0) return "below zero";
     const int64_t lo = window.lo * group - base, end = (window.hi + 1) * group - base;
     if (lo < 0 || end > int64_t(view.slotCount)) return "band";
     if (lo < int64_t(view.bidKnownLo)) return view.bidCapped ? "levels" : "scan";
@@ -168,7 +178,7 @@ LadderSnapshot& BookLadderFeed::begin(const MappingFrameContext& frame) {
     s.rowCount = 0;
     const auto& cam = frame.raster;
     s.evalTick = cam.valid && cam.tick > 0 ? cam.tick : 0;
-    const auto window = s.evalTick > 0 ? ladderWindow(cam.drawnMinPrice, cam.drawnMaxPrice, cam.tick) : LadderBins{};
+    const auto window = s.evalTick > 0 ? marketWindow(cam.drawnMinPrice, cam.drawnMaxPrice, cam.tick) : LadderBins{};
     s.evalLo = window.lo;
     s.evalHi = window.hi;
     s.bestBid = bestBid_;
@@ -224,15 +234,14 @@ const char* BookLadderFeed::fill(LadderSnapshot& s, const chart_raster::RasterCa
     if (!wholeMultiple(book_->getMinPrice(), serverTick, base) || !wholeMultiple(cam.tick, serverTick, group) ||
         group < 1)
         return "grid";
-    const auto window = ladderWindow(cam.drawnMinPrice, cam.drawnMaxPrice, double(group) * serverTick);
-    const int64_t bins = window.hi - window.lo + 1;
+    const auto window = marketWindow(cam.drawnMinPrice, cam.drawnMaxPrice, double(group) * serverTick);
+    const int64_t bins = std::max<int64_t>(0, window.hi - window.lo + 1); // 0: no market price in view
     if (bins > LadderSnapshot::kMaxRows) return "wide";
     const auto view = book_->captureDenseNonZero(rows_.bids, rows_.asks, scanLevels_, scanWords_);
-    // Rows: the window plus a margin of a quarter window each side (a drag between
-    // publications keeps its bars), limited to what the capture knows.
-    const int64_t margin = std::min<int64_t>(std::max<int64_t>(1, bins / 4), (LadderSnapshot::kMaxRows - bins) / 2);
+    // Rows: the window and its margin, limited to what the capture knows.
+    const int64_t margin = marginBins(bins);
     const auto known = knownBins(view, base, group);
-    const bool complete = window.lo >= known.lo && window.hi <= known.hi;
+    const bool complete = observes(known, window);
     // A partial capture can classify known walls without observing unknown prices.
     if (radar_) walls_.reference.medians = touchMedians(view, base, group);
     s.binLo = std::max(window.lo - margin, known.lo);

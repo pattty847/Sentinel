@@ -3,7 +3,9 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <random>
 #include <utility>
@@ -11,14 +13,14 @@
 namespace {
 struct CameraEnvironment final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatmapViewSink {
     chart::SurfaceFacts size{800, 400, 1};
-    double tick = 1e-8;
-    bool present = true;
+    double tick = 1e-8, scale = 1e9, native = 1e-9; // the grid the layer holds, whosever it is
+    bool present = true, current = true;            // current: it is this symbol's
     bool attached() const override { return present; }
     chart::SurfaceFacts surface() const override { return size; }
     double drawnTick() const override { return tick; }
-    double priceScale() const override { return 1e9; }
-    bool priceScaleCurrent() const override { return true; }
-    chart::SpanLimits limits() const override { return {1000, 400000, 1e-9}; }
+    double priceScale() const override { return scale; }
+    bool priceScaleCurrent() const override { return current; }
+    chart::SpanLimits limits() const override { return {1000, 400000, current ? native : 0, 0, current ? native : 0}; }
     int64_t liveAnchorMs() const override { return 100000; }
     int64_t liveOpenEndMs() const override { return 100000; }
     int64_t oldestAvailableMs() const override { return 1000; }
@@ -30,6 +32,11 @@ struct CameraEnvironment final : chart::IChartEnvironment, chart::ITickOracle, c
             [](int64_t) { return true; }, .25);
     }
     void setView(const heatmap::gpu::ViewWindow&, bool) override {}
+};
+struct IdleTimer final : chart::IPriceCarryTimer {
+    bool isActive() const override { return true; }
+    void start(int) override {}
+    void stop() override {}
 };
 struct CameraCandles final : chart::ICandleSource {
     double low = 1e-9, high = 2e-5;
@@ -404,10 +411,104 @@ TEST_F(PriceCameraTest, AWideSignedWindowSurvivesIntervalAndSymbolChanges) {
     ASSERT_TRUE(c.priceCarry().apply(2e-4));
     EXPECT_NEAR(v.getMinPrice(), -4e-3, 1e-12);
     EXPECT_NEAR(v.getMaxPrice(), 6e-3, 1e-12);
+    // Until the tick for the carried window commits, the frame draws one-pixel rows of the old
+    // one: a small part of what is stored. A click steps from that picture, so it has no rung
+    // outside the stored window yet, and never narrows it.
+    const double lo = v.getMinPrice(), hi = v.getMaxPrice();
+    ASSERT_LT(frame().drawnMaxPrice - frame().drawnMinPrice, 0.1 * span());
+    for (int click = 0; click < 3; ++click) c.zoom().zoomPriceClicks(-1, 200);
+    EXPECT_EQ(v.getMinPrice(), lo);
+    EXPECT_EQ(v.getMaxPrice(), hi);
+    settle(); // the tick arrives
+    EXPECT_NEAR(frame().drawnMinPrice, lo, px(frame(), 1));
+    EXPECT_NEAR(frame().drawnMaxPrice, hi, px(frame(), 1));
     c.zoom().zoomPriceClicks(-1, 200);
     settle();
     EXPECT_GT(span(), 1.1e-2);
-    frame();
+    EXPECT_LT(frame().drawnMinPrice, lo);
+    EXPECT_GT(frame().drawnMaxPrice, hi);
+}
+
+// A pinch or axis drag in that same moment widens the stored window too: joining from the
+// small picture would throw most of it away on a zoom-out.
+TEST_F(PriceCameraTest, AContinuousZoomOutBeforeTheTickArrivesWidensTheStoredWindow) {
+    for (const double y : {80.0, 200.0, 360.0}) {
+        SCOPED_TRACE(y);
+        c.zoom().endZoomGesture();
+        env.tick = 1e-8;
+        reset(-4e-3, 6e-3);
+        const auto before = frame();
+        ASSERT_LT(before.drawnMaxPrice - before.drawnMinPrice, 1e-3);
+        const auto cursor = cursorAt(before, y);
+        c.zoom().zoomContinuousFor(.8, 400, y, false, true, 0);
+        EXPECT_NEAR(span(), 1e-2 / .8, 1e-12);
+        const auto after = frame();
+        EXPECT_NEAR(after.yDev(cursor.price), cursor.y, kEpsPx);
+        monotone(before, after, -1, 1);
+        c.zoom().zoomContinuousFor(.8, 400, y, false, true, 0);
+        EXPECT_NEAR(span(), 1e-2 / .64, 1e-12);
+        commitTick();
+        EXPECT_NEAR(frame().yDev(cursor.price), cursor.y, kEpsPx);
+        EXPECT_NEAR(frame().drawnMaxPrice - frame().drawnMinPrice, span(), px(frame(), kEpsPx));
+    }
+}
+
+// Switches between representative grids (docs/ROLLER.md), in the shell's order, with the new
+// symbol's price before or after its grid: the carried window arrives exactly, whatever rows
+// the previous symbol had, and zooms on from there.
+TEST_F(PriceCameraTest, ASymbolSwitchIsNeverBoundedByThePreviousSymbolsRows) {
+    struct Product { const char* symbol; double price, scale, native; };
+    const Product products[] = {{"PEPE-USD", 1e-5, 1e8, 1e-8}, {"FARTCOIN-USD", 1, 1e5, 1e-4},
+                                {"BTC-USD", 100'000, 100, 1}};
+    c.priceCarry().setTimerFactoryForTest([](std::function<void()>) { return std::make_unique<IdleTimer>(); });
+    const auto hold = [&](const Product& p) {
+        env.scale = p.scale;
+        env.native = p.native;
+        env.tick = p.native;
+        env.current = true;
+    };
+    for (const auto& from : products) for (const auto& to : products) for (const bool priceFirst : {true, false}) {
+        if (from.symbol == to.symbol) continue;
+        SCOPED_TRACE(testing::Message() << from.symbol << " to " << to.symbol << " priceFirst=" << priceFirst);
+        hold(from);
+        c.session().setSymbol(from.symbol);
+        c.session().bookMid = from.price;
+        c.flags().markPriceKnown();
+        c.applyGpuLimits();
+        reset(-2 * from.price, 6 * from.price);
+        ASSERT_DOUBLE_EQ(v.getMaxPrice(), 6 * from.price);
+        // UnifiedGridRenderer::setActiveSymbol: the layer still holds the previous grid.
+        c.leaveSymbol();
+        c.priceCarry().capture();
+        c.session().setSymbol(to.symbol);
+        c.priceCarry().stop();
+        c.flags().reseedPrice = true;
+        env.current = false;
+        env.tick = 0;
+        c.symbolSwitched();
+        const auto grid = [&] {
+            hold(to);
+            c.commands().onHeatmapLimits();
+        };
+        const auto expectCarried = [&] {
+            EXPECT_NEAR(v.getMinPrice(), -2 * to.price, 1e-6 * to.price);
+            EXPECT_NEAR(v.getMaxPrice(), 6 * to.price, 1e-6 * to.price);
+        };
+        if (!priceFirst) grid();
+        c.livePlacement().setLiveBookTop(to.price * .9999, to.price * 1.0001);
+        expectCarried();
+        if (priceFirst) grid();
+        expectCarried();
+        EXPECT_FALSE(c.priceFitter().priceCarry()) << "consumed";
+        settle();
+        const double before = span();
+        for (int click = 0; click < 12; ++click) {
+            c.zoom().zoomPriceClicks(-1, 200);
+            settle();
+        }
+        EXPECT_GT(span(), 10 * before);
+        frame();
+    }
 }
 
 TEST_F(PriceCameraTest, DelayedTickInteractionFuzzBoundsEachStepAcrossZero) {

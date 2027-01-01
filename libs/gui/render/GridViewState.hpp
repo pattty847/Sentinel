@@ -157,7 +157,7 @@ private:
     uint64_t m_sizeRevision = 0;
     uint64_t m_placementVersion = 0;
     double m_maxTimeSpanMs = 0.0;
-    double m_maxPriceMagnitude = chart::kMaxPrice;
+    double m_maxPriceMagnitude = chart::kMaxPriceUnits;
     double m_minTimeSpanMs = 0.0;
     double m_minPriceSpan = 0.0;
 };

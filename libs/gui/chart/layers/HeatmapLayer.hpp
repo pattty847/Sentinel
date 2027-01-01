@@ -17,6 +17,17 @@ namespace heatmap::gpu { class HeatmapGpuLayer; class HeatmapTileNode; struct He
 namespace chart_raster { struct RasterCamera; }
 namespace chart {
 class ChartViewController;
+// What the live book does not know of the prices in view, from its wholly known rows
+// [knownLo, knownHi) (none: knownHi <= knownLo). Nothing rests below zero, so that space is
+// never unknown.
+struct UnknownBook { bool all = false, above = false, below = false; };
+inline UnknownBook unknownBook(double knownLo, double knownHi, double drawnLo, double drawnHi) {
+    if (!(drawnHi > 0)) return {};
+    const double lo = drawnLo > 0 ? drawnLo : 0;
+    if (!(knownHi > knownLo) || !(knownHi > lo) || !(knownLo < drawnHi)) return {true, false, false};
+    return {false, knownHi < drawnHi, knownLo > lo};
+}
+
 class HeatmapLayer final : public IChartLayer {
 public:
     HeatmapLayer();

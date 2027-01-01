@@ -23,6 +23,7 @@ struct SpanLimits {
     double maxTimeMs = 0;
     double finestTick = 0;
     double densityTimeMs = 0; // legacy raster/zoom limit; never clamps the stored camera
+    double finestNativeTick = 0; // the finest recorded row the heatmap may bin, in price (0: none)
 };
 
 class IChartEnvironment {

@@ -292,17 +292,18 @@ void HeatmapLayer::addBookNotices(bool confirmed, const ChartFrame& snapshot, La
     const auto book = nowBook.take();
     const auto known = heatmap::gpu::nowBins(*book, cam.tick);
     const double lo = double(known.lo) * cam.tick, hi = double(known.end) * cam.tick;
-    if (known.end <= known.lo) {
+    const auto unknown = unknownBook(lo, hi, cam.drawnMinPrice, cam.drawnMaxPrice);
+    if (known.group == 0) { // no book, or not on this grid
         say(0, QStringLiteral("Live book unavailable"), pane.top() + 2, false);
     } else if (!confirmed) {
         say(0, QStringLiteral("Live book awaiting candle"), pane.top() + 2, false);
-    } else if (hi <= cam.drawnMinPrice || lo >= cam.drawnMaxPrice) {
+    } else if (unknown.all) {
         say(0, QStringLiteral("Live book unknown at these prices"), pane.top() + 2, false);
     } else {
         const auto y = [&](double price) { return pane.top() + cam.yDev(price) / cam.dpr; };
         const auto price = [](double value) { return QString::number(value, 'f', value < 100 ? 4 : 0); };
-        if (hi < cam.drawnMaxPrice) say(0, QStringLiteral("Live book unknown above ") + price(hi), y(hi), true);
-        if (lo > cam.drawnMinPrice) say(1, QStringLiteral("Live book unknown below ") + price(lo), y(lo), false);
+        if (unknown.above) say(0, QStringLiteral("Live book unknown above ") + price(hi), y(hi), true);
+        if (unknown.below) say(1, QStringLiteral("Live book unknown below ") + price(lo), y(lo), false);
     }
 }
 

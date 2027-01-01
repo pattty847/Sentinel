@@ -11,23 +11,25 @@
 
 namespace chart {
 
-// The heatmap's GPU grid counts native rows from price zero in an int32 and refuses to draw
-// past it; the grid reaches a window's height beyond the window on each side. 2^25 rows leave
-// that margin and a native tick up to 20 times finer than the finest offered preset. A
-// recording's rows are about a ten-thousandth of its price, so this is thousands of prices.
-inline constexpr double kMaxNativeRows = 0x1p25;
-// Without a recorded grid (a stock, a symbol still loading): the tick ladder and row indices
-// stay inside an int64.
-inline constexpr double kMaxPrice = 0x1p58;
+// HeatmapGpuBinner refuses a grid whose bins reach 2^31 native rows from price zero, and its
+// node bins the window plus its height on each side: three times the largest price, and a bin.
+// A quarter of 2^31 rows therefore always fits.
+inline constexpr double kMaxNativeRows = 0x1p29;
+// Prices in integer units (and ticks of at least one unit) stay inside an int64 with the same
+// margin, and the preset ladder still has rows of one device pixel over the widest window. A
+// recording's own prices are below 2^53 units (roller::deriveGrid).
+inline constexpr double kMaxPriceUnits = 0x1p58;
 // Narrower than this share of its own prices, a window's edges round to visible pixels.
 inline constexpr double kMinRelativePriceSpan = 0x1p-32;
 inline constexpr double kMinPriceSpan = 1e-18; // the same for a window about zero
 
-// The largest price, of either sign, a view may reach. finestTick 0: no grid is known.
-inline double maxPriceMagnitude(double finestTick, double priceScale) {
-    if (!std::isfinite(finestTick) || !(finestTick > 0)) return kMaxPrice;
+// The largest price, of either sign, a view may reach. nativeTick: the finest row the heatmap
+// holds, at least one price unit; 0: none, nothing is binned. priceScale 0: not known yet.
+inline double maxPriceMagnitude(double nativeTick, double priceScale) {
     const double unit = std::isfinite(priceScale) && priceScale > 0 ? 1 / priceScale : 0;
-    return std::min(kMaxPrice, kMaxNativeRows * std::max(finestTick, unit));
+    const double most = kMaxPriceUnits * (unit > 0 ? unit : 1);
+    return std::isfinite(nativeTick) && nativeTick > 0 ? std::min(most, kMaxNativeRows * std::max(nativeTick, unit))
+                                                       : most;
 }
 
 // Finite, ordered and inside the chart's arithmetic.

@@ -75,6 +75,8 @@ void ChartViewController::leaveSymbol() {
 
 void ChartViewController::symbolSwitched() {
     timeAxis_.enter();
+    // Before the new price seeds or carries the view: the previous symbol's rows do not bound it.
+    if (environment_.attached()) installPriceRange(environment_.limits());
     livePlacement_.symbolSwitched();
     emit livePlacement_.lineMayMove();
     syncGpuView(); // the layer plans the inherited view for the new symbol
@@ -87,8 +89,14 @@ void ChartViewController::applyGpuLimits() {
     const double reference = referencePriceNow();
     view_->setMinSpans(limits.minTimeMs, minPriceSpan(limits.finestTick));
     view_->setMaxTimeSpan(heatmap::cameraTimeSpanMs(session_.timeframeMs, limits.maxTimeMs));
-    view_->setMaxPriceMagnitude(maxPriceMagnitude(limits.finestTick, environment_.priceScale()));
+    installPriceRange(limits);
     sink_.setReferencePrice(reference);
+}
+
+// Until the symbol's own scale arrives the environment still holds the previous symbol's.
+void ChartViewController::installPriceRange(const SpanLimits& limits) {
+    view_->setMaxPriceMagnitude(maxPriceMagnitude(limits.finestNativeTick,
+                                                  environment_.priceScaleCurrent() ? environment_.priceScale() : 0));
 }
 
 double ChartViewController::referencePriceNow() {

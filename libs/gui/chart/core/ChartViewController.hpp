@@ -139,6 +139,7 @@ signals:
     void candlesChanged(const QString& symbol, int64_t timeframeMs);
 
 private:
+    void installPriceRange(const SpanLimits& limits);
     IChartEnvironment& environment_;
     IHeatmapViewSink& sink_;
     std::unique_ptr<GridViewState> view_;
