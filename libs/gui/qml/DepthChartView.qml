@@ -172,6 +172,12 @@ Rectangle {
         // item under the pointer and its parents only, even past a non-blocking HoverHandler, so
         // the plot or pane behind would lose it. Its own pointer tells what it is over instead.
         property Item cvdTitlePointer: null // the CVD pane's input area, while over the title
+        property int cvdPosts: 0
+        Connections {
+            target: unifiedGridRenderer.layers
+            enabled: chartArea.cvdTitlePointer !== null
+            function onCvdSnapshotPosted() { ++chartArea.cvdPosts }
+        }
         Item {
             id: feedPointer
             anchors.fill: unifiedGridRenderer
@@ -191,7 +197,8 @@ Rectangle {
             text: {
                 if (!pointerItem) return ""
                 if (pointerItem === feedPointer) return feedMarks.detail
-                const _pointer = pointerItem.mouseX // read the coverage again as the pointer moves
+                // Read the coverage again as the pointer moves, or new data arrives under a still one.
+                const _pointer = pointerItem.mouseX, _posts = chartArea.cvdPosts
                 return cvdPane.coverageDetail()
             }
         }

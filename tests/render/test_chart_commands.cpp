@@ -1,5 +1,6 @@
 // Real chart scene and event delivery, with no network, recording or system clipboard.
 #include "../support/TestPaths.hpp"
+#include "GoldenFlowSource.hpp"
 #include "MainWindowGpu.h"
 #include "UnifiedGridRenderer.h"
 #include "config/GuiConfigStore.hpp"
@@ -11,6 +12,7 @@
 #include "models/ChartInstrument.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "models/TimeAxisModel.hpp"
+#include "render/ChartPaneItem.hpp"
 #include "render/PaneRenderSource.hpp"
 #include "render/PaperTradeOverlayModel.hpp"
 #include "themes/FontManager.hpp"
@@ -1044,6 +1046,45 @@ TEST_F(ChartNavigation, TheCvdTitleTellsItsCoverageOnHoverAndLeavesThePaneItsInp
     QCoreApplication::sendEvent(view, &wheel);
     frames(400);
     EXPECT_NE(camera->getVisibleTimeEnd() - camera->getVisibleTimeStart(), span) << "and the wheel zooms time";
+}
+
+// History that loads, a new reset rule and another symbol all reach an open detail. The flow goes
+// through the chart's real feed, and the pointer never moves after the first step.
+TEST_F(ChartNavigation, TheCvdDetailFollowsPublishedCoverageUnderAStillPointer) {
+    GoldenFlowSource source;
+    canvas->agentPort().bindFlowSource(source);
+    canvas->layers()->setCvdReset("day");
+    canvas->layers()->setCvdStripPx(96);
+    auto* pane = root->findChild<ChartPaneItem*>("cvdPane");
+    auto* tip = root->findChild<QObject*>("chartDetailToolTip");
+    ASSERT_TRUE(pane && tip && QTest::qWaitFor([&] { return pane->isVisible() && pane->height() > 60; }));
+    const auto text = [&] { return tip->property("text").toString(); };
+    const auto shown = [&] { return tip->property("visible").toBool(); };
+    QTest::mouseMove(view, pane->mapToScene({20, 12}).toPoint());
+    ASSERT_TRUE(tip->property("pointerItem").value<QQuickItem*>());
+    EXPECT_EQ(text(), "") << "nothing is loaded";
+
+    source.deliver(origin + 100 * minute, 10, 900, 1);
+    ASSERT_TRUE(QTest::qWaitFor(shown)) << "the first data opens the detail";
+    const auto late = text();
+    EXPECT_TRUE(late.startsWith("CVD day since ")) << late.toStdString();
+    EXPECT_TRUE(late.contains("Partial")) << late.toStdString();
+
+    source.deliver(origin + 60 * minute, 40, 900, 1); // older history arrives
+    ASSERT_TRUE(QTest::qWaitFor([&] { return pane->coverageDetail() != late; }));
+    EXPECT_EQ(text(), pane->coverageDetail()) << "the published start, at once";
+    EXPECT_TRUE(text().startsWith("CVD day since ")) << text().toStdString();
+    EXPECT_TRUE(shown());
+
+    canvas->layers()->setCvdReset("week");
+    EXPECT_EQ(text(), "") << "the posted total still has the other rule";
+    ASSERT_TRUE(QTest::qWaitFor([&] { return text().startsWith("CVD week since "); }));
+    ASSERT_TRUE(QTest::qWaitFor(shown));
+
+    canvas->setActiveSymbol("ETH-USD");
+    EXPECT_EQ(text(), "") << "the old symbol's start never stays";
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
+    EXPECT_TRUE(camera->readout().pointedPosition()) << "the pane kept its hover throughout";
 }
 
 TEST_F(ChartKeys, ScaleShowsOnlyEnabledDepthAndLeavesThePlotInteractive) {

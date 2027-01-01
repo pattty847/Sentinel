@@ -118,7 +118,10 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
     // The Session reset follows the profile session: a calendar day, week or month in the chart zone.
     ports_ = {[&published] { return published.current(); }, [&view] { return view.session().symbol; },
               [&profiles] { return profiles.unit(); },
-              [&visibility] { if (visibility.requestUpdate) visibility.requestUpdate(); }};
+              [&visibility] {
+                  emit visibility.cvdSnapshotPosted();
+                  if (visibility.requestUpdate) visibility.requestUpdate();
+              }};
     const auto apply = [this, &visibility] {
         presentation_.stripPx = visibility.cvdStripPx();
         presentation_.flowFooter = visibility.flowFooter();
@@ -130,6 +133,7 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
             anchor == "edge" ? CvdFillAnchor::Edge :
             anchor == "none" ? CvdFillAnchor::None : CvdFillAnchor::Auto;
         onFrameChanged();
+        emit visibility.cvdSnapshotPosted(); // another reset rule no longer matches the posted total
     };
     connect(&visibility, &LayerVisibility::layerVisibilityChanged, this, apply);
     connect(&profiles, &ProfileLookSettings::sessionChanged, this, [this, &visibility] {
@@ -138,6 +142,7 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
     });
     connect(view.viewPtr(), &GridViewState::viewportChanged, this, &CvdFeed::onFrameChanged);
     connect(&view, &ChartViewController::symbolChanged, this, &CvdFeed::onFrameChanged); // selects the symbol
+    connect(&view, &ChartViewController::symbolChanged, &visibility, &LayerVisibility::cvdSnapshotPosted); // and clears
     connect(&view, &ChartViewController::timeframeChanged, this, &CvdFeed::onFrameChanged);
     connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, this, &CvdFeed::onFrameChanged);
     connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, [this, &visibility] {
