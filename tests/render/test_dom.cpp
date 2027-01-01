@@ -1185,11 +1185,11 @@ struct DomDock : testing::Test {
     OrderBookDock dock{nullptr, &source};
     QTableView* table = dock.findChild<QTableView*>("domLadder");
     DomModel* model = static_cast<DomModel*>(table->model());
+    QLabel* freshness = dock.findChild<QLabel*>("domFreshness");
     // The scripted books are a few levels: native rows unless a test picks a grouping.
     void SetUp() override { dock.setGrouping(OrderBookDock::Grouping::Fixed, 0.1); dock.resize(650, 600); dock.onSymbolChanged("BTC-USD"); }
     void show() { dock.show(); QTest::qWait(90); }
     void flushEvents() { QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall); }
-    QString label(const char* name) { auto* label = dock.findChild<QLabel*>(name); return QString(name) == "domFreshness" ? label->toolTip().section('\n', 0, 0) : label->text(); }
 };
 
 TEST_F(DomDock, NarrowLadderFitsWithoutScrollingAndRestoresExecutionColumns) {
@@ -1214,7 +1214,6 @@ TEST_F(DomDock, NarrowLadderFitsWithoutScrollingAndRestoresExecutionColumns) {
         EXPECT_EQ(table->isColumnHidden(DomModel::Delta), width <= 200);
         const auto* aggregation = dock.findChild<QLabel*>("domAggregation");
         const auto* summary = dock.findChild<QLabel*>("domBookSummary");
-        const auto* freshness = dock.findChild<QLabel*>("domFreshness");
         EXPECT_FALSE(aggregation->wordWrap());
         EXPECT_EQ(summary->y(), freshness->y());
         EXPECT_LT(table->y() - (dock.findChild<QWidget*>("domLeanStrip")->isVisible() ? dock.findChild<QWidget*>("domLeanStrip")->height() + 2 : 0), 110); // heading + two metadata lines, not a seven-line paragraph.
@@ -1223,6 +1222,87 @@ TEST_F(DomDock, NarrowLadderFitsWithoutScrollingAndRestoresExecutionColumns) {
         EXPECT_TRUE(table->horizontalHeader()->toolTip().contains("last 60 s by trade time"));
         EXPECT_TRUE(table->horizontalHeader()->toolTip().contains("unknown"));
     }
+}
+
+TEST_F(DomDock, MetadataFitsThroughResizesFontChangesAndRegrouping) {
+    source.update({{true, 200, 1}, {false, 200.1, 1}});
+    show();
+    auto* aggregation = dock.findChild<QLabel*>("domAggregation");
+    auto* spread = dock.findChild<QLabel*>("domBookSummary");
+    auto& help = TooltipHelp::instance();
+    help.setExplanatory(false);
+    const auto check = [&](const QString& state, const QString& brief) {
+        SCOPED_TRACE(state.toStdString());
+        flushEvents();
+        ASSERT_TRUE(QMetaObject::invokeMethod(&dock, "refreshDisplay", Qt::DirectConnection));
+        for (int width : {650, 260, 200, 180, 260, 650}) {
+            SCOPED_TRACE(width);
+            dock.resize(width, 600);
+            QCoreApplication::processEvents();
+            ASSERT_TRUE(QMetaObject::invokeMethod(&dock, "refreshDisplay", Qt::DirectConnection));
+            QCoreApplication::processEvents();
+            EXPECT_EQ(dock.width(), width);
+            for (QLabel* label : {aggregation, spread, freshness}) {
+                EXPECT_TRUE(label->isVisible());
+                EXPECT_LE(label->fontMetrics().horizontalAdvance(label->text()), label->contentsRect().width())
+                    << label->text().toStdString();
+                EXPECT_LE(label->mapTo(&dock, QPoint(label->width(), 0)).x(), width);
+            }
+            const int room = spread->width() + freshness->width();
+            const int needed = spread->fontMetrics().horizontalAdvance("Spr 0.1") + freshness->fontMetrics().horizontalAdvance(state);
+            EXPECT_EQ(freshness->text(), needed <= room ? state : brief);
+            EXPECT_TRUE(freshness->toolTip().startsWith(state + " · last change "));
+            EXPECT_TRUE(spread->text() == "Spread 0.1 USD" || spread->text() == "Spr 0.1");
+            EXPECT_TRUE(aggregation->text().contains(model->group() == 1 ? "0.1" : "1"));
+            EXPECT_TRUE(aggregation->text().contains("USD"));
+            EXPECT_TRUE(aggregation->text().contains("BTC"));
+            const bool full = aggregation->fontMetrics().horizontalAdvance(model->aggregation(true)) <= aggregation->contentsRect().width();
+            if (full) EXPECT_EQ(aggregation->text(), model->aggregation(true));
+            EXPECT_EQ(aggregation->toolTip(), full ? QString() : model->aggregation());
+            {
+                LearningMode learning;
+                EXPECT_EQ(aggregation->toolTip(), model->aggregation() + "\n" + model->executionSummary());
+            }
+        }
+    };
+    for (int pixels : {10, 13}) {
+        SCOPED_TRACE(pixels);
+        QFont font("Menlo");
+        font.setPixelSize(pixels);
+        dock.setFont(font);
+        dock.setGrouping(OrderBookDock::Grouping::Fixed, 0.1);
+        if (pixels == 10) check("Initializing", "Starting");
+        emit source.connectionStatusChanged(false);
+        check("Disconnected", "Offline");
+        emit source.connectionStatusChanged(true);
+        check("Waiting for book", "Wait: book");
+        source.update({{true, 200, double(pixels)}});
+        check("Live", "Live");
+        dock.setGrouping(OrderBookDock::Grouping::Fixed, 1.0);
+        ASSERT_EQ(model->group(), 10);
+        emit source.bookSnapshotStaleChanged("BTC-USD", true);
+        check("Stale", "Stale");
+        emit source.bookSnapshotStaleChanged("BTC-USD", false);
+    }
+    dock.setGrouping(OrderBookDock::Grouping::Fixed, 0.1);
+    dock.onSymbolChanged("EQ:AAPL");
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dock, "refreshDisplay", Qt::DirectConnection));
+    EXPECT_EQ(freshness->text(), "Candles only · no order book");
+    EXPECT_EQ(freshness->toolTip(), freshness->text());
+}
+
+TEST_F(DomDock, NarrowCoarseWarningKeepsTheReasonInBothTooltipModes) {
+    dock.resize(180, 600);
+    source.update({{true, 0.1, 1}, {false, 0.2, 1}});
+    show();
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dock, "refreshDisplay", Qt::DirectConnection));
+    auto* label = dock.findChild<QLabel*>("domAggregation");
+    ASSERT_TRUE(label->text().startsWith("Coarse"));
+    EXPECT_LE(label->fontMetrics().horizontalAdvance(label->text()), label->contentsRect().width());
+    EXPECT_TRUE(dock.findChild<QLabel*>("domBookSummary")->text().isEmpty());
+    EXPECT_EQ(label->toolTip(), "Server aggregation 0.1 USD is too coarse for BTC-USD");
+    LearningMode learning;
+    EXPECT_EQ(label->toolTip(), model->aggregationIssue() + "\n" + model->executionSummary());
 }
 
 TEST_F(DomDock, EightPlaceSizesHavePriorityOverExtraColumnsInANarrowBook) {
@@ -1441,13 +1521,13 @@ TEST_F(DomDock, QuietConnectedBookRetainsLastChangeAgeAndDetectsDisconnect) {
     flushEvents(); // The datasource sends book and connection changes through queued signals.
     QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
     const auto agedLive = [&] {
-        const QString status = label("domFreshness");
-        return status.startsWith("Live · last change ") &&
+        const QString status = freshness->toolTip();
+        return freshness->isVisible() && freshness->text() == "Live" && status.startsWith("Live · last change ") &&
                status.section("last change ", 1).section(" s", 0, 0).toDouble() >= 60.0;
     };
     ASSERT_TRUE(QTest::qWaitFor([&] { return agedLive(); }, 2000))
         << "the DOM freshness label to show an aged live book (got: "
-        << label("domFreshness").toStdString() << ")";
+        << freshness->text().toStdString() << ", " << freshness->toolTip().toStdString() << ")";
     timer->stop();
     for (int i = 0; i < 100; ++i) {
         // Like the real replica: identical updates advance getLastUpdate but
@@ -1455,20 +1535,23 @@ TEST_F(DomDock, QuietConnectedBookRetainsLastChangeAgeAndDetectsDisconnect) {
         apply(source.book, {{true, 200, 2}, {false, 200.1, 3}});
         QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
     }
-    EXPECT_TRUE(label("domFreshness").startsWith("Live · last change "));
-    EXPECT_GE(label("domFreshness").section("last change ", 1).section(" s", 0, 0).toDouble(), 60.0);
+    EXPECT_TRUE(agedLive());
+    EXPECT_EQ(freshness->toolTip().count("last change"), 1);
     emit source.connectionStatusChanged(false);
     flushEvents();
     QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
-    EXPECT_TRUE(label("domFreshness").startsWith("Disconnected"));
+    EXPECT_EQ(freshness->text(), "Disconnected");
+    EXPECT_TRUE(freshness->toolTip().startsWith("Disconnected · last change "));
     emit source.connectionStatusChanged(true);
     flushEvents();
     QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
-    EXPECT_TRUE(label("domFreshness").startsWith("Waiting"));
+    EXPECT_EQ(freshness->text(), "Waiting for book");
+    EXPECT_TRUE(freshness->toolTip().startsWith("Waiting for book · last change "));
     source.update({{true, 200, 3}});
     flushEvents();
     QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
-    EXPECT_TRUE(label("domFreshness").startsWith("Live"));
+    EXPECT_EQ(freshness->text(), "Live");
+    EXPECT_TRUE(freshness->toolTip().startsWith("Live · last change "));
 }
 
 TEST_F(DomDock, NonUserScrollDoesNotStopFollowingAndSymbolSwitchRereadsStaleSnapshot) {
@@ -1484,7 +1567,8 @@ TEST_F(DomDock, NonUserScrollDoesNotStopFollowingAndSymbolSwitchRereadsStaleSnap
     source.staleSymbol = "ETH-USD";
     dock.onSymbolChanged("ETH-USD");
     QMetaObject::invokeMethod(&dock, "refreshDisplay", Qt::DirectConnection);
-    EXPECT_TRUE(label("domFreshness").startsWith("Stale"));
+    EXPECT_EQ(freshness->text(), "Stale");
+    EXPECT_TRUE(freshness->toolTip().startsWith("Stale · last change "));
 }
 
 TEST(DomWindow, MinimizedMainWindowStopsTimerAndRetainsTradeIngestion) {
@@ -1805,6 +1889,85 @@ TEST_F(DomPulseDock, FlashesPaintInTheirColours) {
             ink += c != widgetPixel(image, x, plain.top() + (y - cell.top())) && std::abs(c.red() - c.blue()) < 20;
         }
     EXPECT_GT(ink, 8);
+}
+
+TEST_F(DomPulseDock, BestTradeTagsKeepContrastThenFadeWithNoResidualBacking) {
+    source.send(trade(200, AggressorSide::Sell, 2.5));
+    source.send(trade(200.1, AggressorSide::Buy, 2.8));
+    source.update({{true, 200, 7.5}, {false, 200.1, 7.2}});
+    tick();
+    QStyleOptionViewItem opt;
+    opt.initFrom(table->viewport());
+    opt.widget = table;
+    opt.rect = QRect(0, 0, 120, 22);
+    opt.font = table->font();
+    opt.fontMetrics = QFontMetrics(opt.font);
+    // Sample at 3x so even a thin face has fully covered pixels inside the digits.
+    constexpr int scale = 3;
+    const auto paint = [&](bool bid) {
+        QImage image(opt.rect.size() * scale, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(scale);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        const int row = rowAt(*model, bid ? 2000 : 2001);
+        table->itemDelegate()->paint(&painter, opt, model->index(row, bid ? DomModel::Bid : DomModel::Ask));
+        painter.end();
+        return image;
+    };
+    const auto expectColor = [](QColor actual, QColor expected) {
+        EXPECT_NEAR(actual.red(), expected.red(), 2);
+        EXPECT_NEAR(actual.green(), expected.green(), 2);
+        EXPECT_NEAR(actual.blue(), expected.blue(), 2);
+    };
+    const QColor backing = DomBarDelegate::textBacking();
+    std::array<QPoint, 2> ink;
+    int previous = 0;
+    for (int elapsed : {0, 600, 900, 1199, 1200}) {
+        SCOPED_TRACE(elapsed);
+        if (elapsed) tick(elapsed - previous);
+        previous = elapsed;
+        for (bool bid : {true, false}) {
+            SCOPED_TRACE(bid);
+            const int row = rowAt(*model, bid ? 2000 : 2001);
+            ASSERT_TRUE(model->isBest(row, bid));
+            const QString tag = bid ? "×2.5" : "×2.8";
+            const double alpha = 1 - elapsed / 1200.0;
+            EXPECT_DOUBLE_EQ(model->pulse(row, bid).eatenAlpha, alpha);
+            if (alpha > 0) EXPECT_EQ(model->pulseTag(row, bid, true), tag);
+            int advance = 0;
+            for (QChar c : tag) advance += opt.fontMetrics.horizontalAdvance(c);
+            const QImage image = paint(bid);
+            const QColor fill = DomBarDelegate::bestFill(bid);
+            const QColor under = widgetPixel(image, 2, 2);
+            QColor shade = backing;
+            shade.setAlphaF(std::min(1.0, 2 * alpha));
+            expectColor(under, DomBarDelegate::over(shade, fill));
+            EXPECT_EQ(widgetPixel(image, advance + 5, 2), fill); // just past the tag padding
+            if (elapsed == 0) {
+                double peak = 0;
+                for (int x = 3 * scale; x < (3 + advance) * scale; ++x)
+                    for (int y = 2 * scale; y < 20 * scale; ++y) {
+                        const double contrast = DomBarDelegate::contrast(image.pixelColor(x, y), under);
+                        if (contrast > peak) { peak = contrast; ink[bid] = QPoint(x, y); }
+                    }
+                EXPECT_GE(peak, DomBarDelegate::ReadingFloor);
+            }
+            QColor tradeInk = bid ? theme::negative() : theme::positive();
+            tradeInk.setAlphaF(alpha);
+            expectColor(image.pixelColor(ink[bid]), DomBarDelegate::over(tradeInk, under));
+            if (elapsed == 1200) {
+                for (int x = 2 * scale; x < (advance + 5) * scale; ++x)
+                    for (int y = 2 * scale; y < 20 * scale; ++y)
+                        ASSERT_EQ(image.pixelColor(x, y), fill);
+            }
+        }
+    }
+    // Ordinary best-row adds and pulls still paint directly on the bar.
+    source.update({{true, 200, 9}, {false, 200.1, 6}});
+    tick();
+    ASSERT_GT(cell(2000, true).change, 0);
+    ASSERT_LT(cell(2001, false).change, 0);
+    for (bool bid : {true, false}) EXPECT_NE(widgetPixel(paint(bid), 2, 2), backing);
 }
 
 TEST_F(DomPulseDock, SizeTextWinsOverPulseMarks) {
