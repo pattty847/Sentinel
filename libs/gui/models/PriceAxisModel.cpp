@@ -24,12 +24,6 @@ double priceScaleForTick(double tick) {
     return scale;
 }
 
-// The decimals that write `step` in full, also below the 1e-9 where displayDecimals reads a
-// step as whole.
-int decimalsOf(double step) {
-    return step > 0 ? int(std::lround(std::log10(priceScaleForTick(step)))) : 0;
-}
-
 QString groupedPrice(double shown, int decimals) {
     QString text = QString::number(shown, 'f', decimals);
     const qsizetype dot = text.indexOf('.');
@@ -138,7 +132,7 @@ int PriceAxisModel::priceLength(double lo, double hi, double resolution) const {
     };
     // Without a tick the pointer reads to the decimal place one pixel resolves.
     const double step = m_tickSize > 0 ? m_tickSize : std::pow(10.0, std::floor(std::log10(resolution)));
-    const int decimals = decimalsOf(unit.toDisplay(step));
+    const int decimals = sentinel::displayDecimals(unit.toDisplay(step));
     if (std::abs(lo) < step * 1e-6) lo = 0; // no sign for a rounding error
     int longest = std::max(length(lo, decimals), length(hi, decimals));
     const bool ownPrecision = instrument::calendarBars(m_symbol) || instrument::liveSeries(m_symbol);
@@ -236,7 +230,7 @@ QString PriceAxisModel::formatLabel(double value) const {
     const auto unit = PriceUnits::instance().unitFor(m_symbol);
     value = unit.toDisplay(value);
     const double step = unit.toDisplay(m_lastNiceSpacing > 0 ? m_lastNiceSpacing : m_tickSize);
-    return groupedPrice(value, decimalsOf(step));
+    return groupedPrice(value, sentinel::displayDecimals(step));
 }
 
 double PriceAxisModel::getViewportStart() const {

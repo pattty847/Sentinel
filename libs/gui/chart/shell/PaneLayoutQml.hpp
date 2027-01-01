@@ -67,6 +67,7 @@ public:
     }
     // Only the handles are as wide as the plot. The price column can change that width because a
     // pane's height did, so a width must not announce the heights again or end a divider drag.
+    // The chart view ends the drag when the chart itself is resized.
     void setAvailableWidth(double value) {
         if (!std::isfinite(value) || width_ == std::max(0.0, value)) return;
         if (width_ == 0 || value <= 0) return assign(width_, value);

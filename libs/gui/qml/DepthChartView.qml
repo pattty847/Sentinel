@@ -16,6 +16,9 @@ Rectangle {
         chartHeader.cancelInterval()
         cvdPane.resetValueScale() // another market's volumes
     }
+    // The plot's own width also follows the price column, which a divider drag can change. Only a
+    // resized chart ends the drag.
+    onWidthChanged: paneLayout.cancelResize()
     property bool stressTestMode: false
     property var chartModeController: null
     property bool gridModeEnabled: true

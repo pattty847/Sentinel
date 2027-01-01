@@ -7422,6 +7422,21 @@ TEST(PriceBadges, ALiveExecutionCloseReadsToTheCentAtEveryZoomAndHidesWithoutAPr
     }
 }
 
+TEST(PriceBadges, APennyStocksPointerStillReadsItsPriceAtTheClosestZoom) {
+    CrosshairApp app;
+    PriceBadges b;
+    b.show("EQ:PENNY");
+    b.hover(QEvent::HoverMove, {200, 100});
+    for (const double span : {6.4e-2, 1.43e-7, 1.43e-8, 1.43e-9}) {
+        SCOPED_TRACE(span);
+        b.draw(badgeFrame(0.0715, span));
+        ASSERT_TRUE(b.layers.crosshair.priceBadge().shown());
+        EXPECT_NEAR(QString::fromStdString(b.pointed()).toDouble(), b.layers.crosshair.drawn().price, span / 100)
+            << b.pointed();
+        EXPECT_EQ(b.last(), "0.071500");
+    }
+}
+
 // The free pointer reads a position, not a trade: to the decimal place one pixel resolves.
 TEST(PriceBadges, AStocksPointerReadsToTheDecimalPlaceAPixelResolves) {
     CrosshairApp app;

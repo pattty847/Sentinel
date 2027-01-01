@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include "../support/TestPaths.hpp"
 
+#include "chart/core/Crosshair.hpp"
+#include "chart/layers/CrosshairBadge.hpp"
 #include "render/AxisLayout.hpp"
 #include "render/AxisTextService.hpp"
 #include "render/GridViewState.hpp"
@@ -8,6 +10,8 @@
 #include "models/PriceUnits.hpp"
 #include "render/ChartTextLayout.hpp"
 #include <algorithm>
+#include <cmath>
+#include <string_view>
 
 namespace {
 
@@ -109,6 +113,38 @@ TEST(AxisLayout, PriceColumnFollowsATickThatChangesNoLabel) {
     axis.setProperty("tickSize", .0002);
     EXPECT_EQ(axes.priceAxisWidthPx(), coarse) << "and gives the room back";
     EXPECT_EQ(labelChanges, 0);
+}
+
+// The pointer's price fits beside the plot at every label size, down to the closest zoom.
+TEST(AxisLayout, PriceColumnHoldsThePointersFinestPrice) {
+    const ChartTextAtlas atlas = buildAtlas();
+    chart::CrosshairBadge badge;
+    for (const int px : {AxisLayout::kAutoAxisLabelMinPx, AxisLayout::kAutoAxisLabelBasePx, AxisLayout::kAutoAxisLabelMaxPx}) {
+        GridViewState view;
+        PriceAxisModel axis;
+        axis.setProperty("symbol", "EQ:PENNY");
+        axis.setViewportSize(1200.0, 900.0);
+        axis.setGridViewState(&view);
+        AxisTextService axes(atlas);
+        axes.setAxisLabelPxOverride(px);
+        axes.setPriceAxisSource(&axis);
+        const float scale = float(px) / float(atlas.fontPx());
+        int wide = 0, previous = 0;
+        for (const double r : {3.2e-2, 7.15e-7, 7.15e-8, 7.15e-9, 7.15e-10, 3.2e-2}) {
+            SCOPED_TRACE(testing::Message() << px << " px, " << r);
+            view.setViewport(1, 2, .0715 - r, .0715 + r);
+            char text[chart::crosshair::kTextCap];
+            const double step = std::pow(10.0, std::floor(std::log10(2 * r / 900)));
+            const int n = chart::crosshair::formatPrice(.0715 - r / 2, step, {}, text);
+            const auto size = badge.measure(atlas, {text, size_t(n)}, scale);
+            ASSERT_FALSE(size.isEmpty());
+            EXPECT_LE(size.width(), axes.priceAxisWidthPx() - 1) << text;
+            if (!wide) wide = axes.priceAxisWidthPx();
+            else if (r < 1e-2) EXPECT_GT(axes.priceAxisWidthPx(), previous);
+            previous = axes.priceAxisWidthPx();
+        }
+        EXPECT_EQ(previous, wide);
+    }
 }
 
 // The plot resizes while a new width is announced and can need another one. The second is

@@ -8214,6 +8214,25 @@ TEST(ChartPaneLayout, ResizeHostChangeSymbolOrHideAnIndicatorCancelsTheGesture) 
     }
 }
 
+TEST(ChartPaneLayout, APriceColumnThatWidensDuringTheGestureLeavesItRunning) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    const auto at = s.point(s.upper, 3), to = at + QPoint(87, 20);
+    s.press(at);
+    s.move(to);
+    ASSERT_EQ(s.volume->height(), 44);
+    auto* axis = s.renderer->priceAxisSource();
+    ASSERT_TRUE(axis);
+    const double width = s.renderer->width();
+    ASSERT_TRUE(axis->setProperty("minimumColumnWidth", s.renderer->priceAxisWidthPx() + 20));
+    ASSERT_EQ(s.renderer->width(), width - 20);
+    EXPECT_EQ(s.volume->height(), 44);
+    s.move(to + QPoint(0, 5));
+    EXPECT_EQ(s.volume->height(), 39);
+    s.release(to + QPoint(0, 5));
+    EXPECT_EQ(s.store.reload().volumePanePx, 39);
+}
+
 TEST(ChartPaneLayout, AChartAround110PixelsKeepsPriceAboveTheTimeGutter) {
     QQmlEngine engine;
     engine.addImportPath("qrc:/qt/qml");

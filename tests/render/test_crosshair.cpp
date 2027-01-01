@@ -155,6 +155,15 @@ TEST(Crosshair, PriceUsesTheRowTicksDecimalsTheDisplayUnitAndThousandsGroups) {
     EXPECT_EQ(price(std::numeric_limits<double>::quiet_NaN(), 1), "-");
 }
 
+// A close zoom on a low price: the pointer read 0 over a chart at 0.0715.
+TEST(Crosshair, AVeryFineStepNeverReadsAPriceAsZero) {
+    EXPECT_EQ(price(0.0715, 1e-9), "0.071500000");
+    EXPECT_EQ(price(0.0715, 1e-11), "0.07150000000");
+    EXPECT_EQ(price(0.07149999412, 1e-11), "0.07149999412");
+    EXPECT_EQ(price(0.0715, 1e-13), "0.071500000000") << "twelve decimals at most";
+    EXPECT_EQ(price(-1234.5, 1e-10), "-1,234.5000000000");
+}
+
 TEST(Crosshair, TimeShowsTheZonesWallClockAtTheTimeframesPrecisionTruncated) {
     const double t = 1766068325987.0; // 2025-12-18 14:32:05.987 UTC
     EXPECT_EQ(time(t, 100), "2025-12-18 14:32:05.9") << "100 ms: tenths, truncated";
