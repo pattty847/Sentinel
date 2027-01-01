@@ -48,7 +48,9 @@ void ChartLayers::bindAxisLabels(ChartViewController& view, LayerVisibility& vis
     const auto redraw = [this, &view, &item] {
         lastPriceLabel.setCountdown(barCountdown.text());
         const auto& symbol = view.session().symbol;
-        lastPriceLabel.setFormat({PriceUnits::instance().unitFor(symbol), instrument::calendarBars(symbol)});
+        // Live BTC candles have no heatmap tick either: a close reads to the cent at every zoom.
+        lastPriceLabel.setFormat({PriceUnits::instance().unitFor(symbol),
+                                  instrument::calendarBars(symbol) || instrument::liveSeries(symbol)});
         item.update();
     };
     barCountdown.bind(view, redraw);

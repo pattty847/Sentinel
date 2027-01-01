@@ -265,6 +265,31 @@ TEST(LiveVolumeMap, ACropOrTheUnprovedPastIsNoGapAndABrokenTailIsOne) {
     EXPECT_EQ(map.past(), Map::Past::Unpriced); // nothing older is priced, and that is not a gap
 }
 
+TEST(LiveVolumeMap, TheNewestGroupIsConfirmedOnlyWhileNothingLaterIsMissing) {
+    AnchorExample example;
+    ASSERT_TRUE(example.map.confirmedNewest());
+    EXPECT_EQ(example.map.confirmedNewest()->firstId, 206u) << "a gap before it changes nothing";
+    EXPECT_FALSE(Map{}.confirmedNewest());
+    auto closed = example.later;
+    closed[1] = group(1, 1, 206);
+    const Delta kept[] = {{hour(1, HourState::Live, 204, 206, 2, 206), false, 0, 1, std::span(closed).subspan(1)}};
+    ASSERT_TRUE(example.map.apply(kept, false).applied);
+    ASSERT_TRUE(example.map.confirmedNewest());
+    EXPECT_EQ(example.map.confirmedNewest()->state, Closed::Threshold);
+    const Delta tail[] = {{hour(1, HourState::Broken, 204, 207, 2, 206), false, 0, 2, {}}};
+    ASSERT_TRUE(example.map.apply(tail, false).applied);
+    ASSERT_TRUE(example.map.newest());
+    EXPECT_FALSE(example.map.confirmedNewest()) << "id 207 has no price";
+
+    // A pinned window ends before the newest group: what it delivers last is an older price.
+    Map map;
+    const auto pinned = singles(0, 1000, 0, 50);
+    const Delta cropped[] = {{hour(0, HourState::Live, 1000, 1099, 100, 1099), false, 0, 0, pinned}};
+    ASSERT_TRUE(map.apply(cropped, true).applied);
+    ASSERT_TRUE(map.newest());
+    EXPECT_FALSE(map.confirmedNewest());
+}
+
 // volume-window-examples.md: 40,000 one-fill groups, ids 1,000 upward.
 TEST(LiveVolumeMap, KeepsTheDeliveredOverlapThroughJoinAppendPinAndRelease) {
     Map map;

@@ -5471,6 +5471,12 @@ TEST(PriceLineLayer, AsksForAFrameOnlyForANewPriceTheLineCanShow) {
     ASSERT_FALSE(h.layer.shown());
     EXPECT_FALSE(h.layer.needsFrame(160)) << "hidden and still off-screen";
     EXPECT_TRUE(h.layer.needsFrame(80)) << "back inside the drawn prices";
+    h.draw(priceLineFrame(90));
+    EXPECT_TRUE(h.layer.needsFrame(0)) << "a withdrawn price must hide the drawn line";
+    h.draw(priceLineFrame(0));
+    ASSERT_FALSE(h.layer.shown());
+    EXPECT_FALSE(h.layer.needsFrame(0));
+    EXPECT_TRUE(h.layer.needsFrame(90)) << "the same price returns";
     h.layer.setEnabled(false);
     EXPECT_FALSE(h.layer.needsFrame(85)) << "off";
 }
@@ -7169,6 +7175,25 @@ TEST(PriceBadges, AStocksLastPriceKeepsASmallPricesDigitsAndALargePricesCents) {
             b.draw(badgeFrame(price, price * span));
             EXPECT_EQ(b.last(), text);
         }
+    }
+}
+
+// An execution's price is known to the cent, whatever fraction of a dollar one pixel covers.
+TEST(PriceBadges, ALiveExecutionCloseReadsToTheCentAtEveryZoomAndHidesWithoutAPrice) {
+    CrosshairApp app;
+    PriceBadges b;
+    for (const auto& symbol : {instrument::liveBtc, instrument::liveBtcVolume}) {
+        SCOPED_TRACE(symbol.toStdString());
+        b.show(symbol);
+        for (const double span : {0.73, 47.3, 2110.9}) {
+            b.draw(badgeFrame(70'012.3, span, 0, 1, 1000));
+            EXPECT_EQ(b.last(), "70,012.30");
+        }
+        auto gone = badgeFrame(70'012.3, 47.3, 0, 1, 1000);
+        gone.linePrice = 0;
+        b.draw(gone);
+        EXPECT_EQ(b.last(), "");
+        EXPECT_TRUE(b.layers.lastPriceLabel.reserved().isEmpty());
     }
 }
 

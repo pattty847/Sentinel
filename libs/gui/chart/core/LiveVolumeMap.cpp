@@ -234,6 +234,12 @@ const Group* LiveVolumeMap::newest() const {
     return runs_.empty() ? nullptr : &runs_.back().hour->groups.back();
 }
 
+const Group* LiveVolumeMap::confirmedNewest() const {
+    if (runs_.empty() || tailGap_) return nullptr;
+    const auto& last = hours_.rbegin()->second;
+    return runs_.back().hour == &last && last.end() == last.meta.groups ? newest() : nullptr;
+}
+
 const Group* LiveVolumeMap::nearest(uint64_t id) const {
     const Group* below = nullptr;
     const auto first = oldest();
