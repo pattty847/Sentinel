@@ -925,7 +925,7 @@ TEST(WallRadar, AMissingBandAboveZeroStaysPartialAcrossZero) {
     }
 }
 
-// A view wholly below zero shows no row and observes nothing. The tracked walls keep their
+// A view that ends at or below zero shows no row and observes nothing. The tracked walls keep their
 // age for the return, and the layer asks for nothing meanwhile.
 TEST(WallRadar, AViewBelowZeroKeepsTheSeriesWithoutDepth) {
     RadarRig rig;
@@ -934,9 +934,11 @@ TEST(WallRadar, AViewBelowZeroKeepsTheSeriesWithoutDepth) {
     rig.tick(*replica, 1000);
     rig.layer.afterRendering();
     const int requests = rig.requests;
-    for (const double hi : {-1., -10., -500.}) {
+    EXPECT_EQ(chart::marketWindow(-120, 0.25, 1).hi, 0) << "part of the first row is a market price";
+    for (const double hi : {0., -1., -10., -500.}) {
         SCOPED_TRACE(hi);
-        rig.view(camera(hi - 120, hi, 1, 1, 640));
+        rig.view(camera(hi - 120, hi, 1, 1, 480)); // whole 4 px rows
+        ASSERT_EQ(rig.frame.raster.drawnMaxPrice, hi);
         rig.sync(); // a drag frame before the feed publishes
         rig.layer.afterRendering();
         const auto& s = rig.tick(*replica, 2000);
