@@ -19,7 +19,7 @@ QString iso(const QDate& date) { return date.toString(Qt::ISODate); }
 // Statement order: each line sits beside the lines that explain it.
 int rank(const Line& line) {
     static const QStringList order{
-        "revenue", "cost_of_revenue", "gross_profit", "operating_income", "net_income",
+        "revenue", "cost_of_revenue", "gross_profit", "rnd_expense", "operating_income", "net_income",
         "diluted_eps", "basic_eps", "diluted_shares",
         "operating_cash_flow", "capex", "fcf", "dep_amort", "sbc",
         "cash_equivalents", "current_assets", "total_assets",
@@ -42,8 +42,9 @@ QStringList namesFor(const Line& line) {
 
 QString observation(const QDate& date, const QJsonObject& point, const QString& unit) {
     if (point.isEmpty()) return iso(date) + " · Unavailable";
+    const auto scope = valueScope(point);
     return iso(date) + " · " + exact(point["value"].toDouble()) + " " + unit
-        + (point["derived"].toBool() ? " · Derived" : " · Reported");
+        + (point["derived"].toBool() ? " · Derived" : " · Reported") + (scope.isEmpty() ? "" : " · " + scope);
 }
 
 // Latest minus prior, only when both dates have an observation.

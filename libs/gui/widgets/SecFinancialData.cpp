@@ -137,6 +137,28 @@ QString compact(double value) {
     return amount + QString::fromLatin1(suffix[scale]);
 }
 
+QString sourceScope(const QJsonObject& source) {
+    return source["concept"].toString() == "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"
+        ? QStringLiteral("Excludes acquired in-process R&D cost") : QString();
+}
+
+QString valueScope(const QJsonObject& point) {
+    // A later filing can repeat the same amount under the usual concept. The selected source decides.
+    if (!point["derived"].toBool()) return sourceScope(point["selectedSource"].toObject());
+    // A derived value lists the sources of all its inputs without saying which input each belongs to.
+    const auto sources = point["sources"].toArray();
+    QString scope;
+    qsizetype narrower = 0;
+    for (const auto& entry : sources) {
+        const auto text = sourceScope(entry.toObject());
+        if (text.isEmpty()) continue;
+        scope = text;
+        ++narrower;
+    }
+    return narrower == 0 || narrower == sources.size()
+        ? scope : QStringLiteral("Some sources exclude acquired in-process R&D cost");
+}
+
 QString unitName(const QString& unit) {
     if (unit == "USD/shares") return "USD/share";
     return unit.isEmpty() ? QStringLiteral("Unknown") : unit;

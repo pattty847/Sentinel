@@ -147,6 +147,7 @@ QString evidenceFor(const Line& line, const QJsonObject& point, Cadence cadence)
              << "Available  " + availability;
         if (point["derived"].toBool()) text << "Derived  " + point["derivation"].toString();
         else text << "Reported";
+        if (const auto scope = valueScope(point); !scope.isEmpty()) text << scope;
         const auto inputs = strings(point["inputMetrics"]);
         const auto evidence = strings(point["evidenceMetrics"]);
         if (!inputs.isEmpty()) text << "Inputs  " + inputs.join(", ").replace('_', ' ');
@@ -161,6 +162,7 @@ QString evidenceFor(const Line& line, const QJsonObject& point, Cadence cadence)
             text << QString("%1   %2   %3   %4.%5").arg(s["form"].toString(), s["filed"].toString(),
                 s["accessionNumber"].toString(), s["taxonomy"].toString(), s["concept"].toString());
             if (!s["sourceUrl"].toString().isEmpty()) text << s["sourceUrl"].toString();
+            if (const auto scope = sourceScope(s); !scope.isEmpty()) text << scope;
         }
     } else {
         text << "No observation is available for this period.";
@@ -381,7 +383,8 @@ void StatementsDialog::rebuild(const QString& metric, QDate preferred) {
             item->setData(Qt::UserRole, point.isEmpty() ? "—" : amount(number));
             item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
             const auto display = point.isEmpty() ? QStringLiteral("—") : exact(number) + " " + unitName(line->unit);
-            const auto description = QString("%1 · %2 · %3 · %4").arg(line->label, date.toString(Qt::ISODate), display, origin(point));
+            auto description = QString("%1 · %2 · %3 · %4").arg(line->label, date.toString(Qt::ISODate), display, origin(point));
+            if (const auto scope = valueScope(point); !scope.isEmpty()) description += " · " + scope;
             item->setToolTip(description);
             item->setData(Qt::AccessibleTextRole, description);
             if (point.isEmpty()) item->setForeground(theme::text3());
@@ -409,7 +412,9 @@ void StatementsDialog::fitRows() {
     const int row = m_table->verticalHeader()->defaultSectionSize();
     const int count = m_table->rowCount();
     m_table->setMinimumHeight(header + row * std::min(count, 4));
-    const int reserved = layout()->minimumSize().height() - m_table->minimumHeight();
+    // The layout's minimum counts one line of the readout. A long one wraps to a second in a narrow window.
+    const int reserved = layout()->minimumSize().height() - m_table->minimumHeight()
+        + m_exact->fontMetrics().lineSpacing();
     const int fit = std::max(4, (height() - reserved - header) / row);
     m_table->setMaximumHeight(header + row * std::min(count, fit));
 }
@@ -436,6 +441,7 @@ void StatementsDialog::updateDetail(int row, int column) {
     const auto number = point.isEmpty() ? QStringLiteral("—") : exact(point["value"].toDouble()) + " " + unitName(line.unit);
     QString text = date.toString(Qt::ISODate) + "   ·   " + number + "   ·   " + origin(point);
     if (!point.isEmpty()) text += "   ·   Available " + point["availableAt"].toString();
+    if (const auto scope = valueScope(point); !scope.isEmpty()) text += "   ·   " + scope;
     if (!strings(point["qualityFlags"]).isEmpty() || !line.warnings(m_cadence).isEmpty()) text += "   ·   See notes";
     m_exact->setText(text);
     m_evidence->setPlainText(evidenceFor(line, point, m_cadence));

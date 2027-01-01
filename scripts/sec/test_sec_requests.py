@@ -24,6 +24,8 @@ import sec_request
 HERE = Path(__file__).resolve().parent
 CONTACT = "Fixture operator edgar@fixture.test"
 KINDS = ("filings", "financials", "transactions", "signals")
+RND = "ResearchAndDevelopmentExpense"
+RND_NARROWER = "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"
 
 
 class Response:
@@ -215,6 +217,83 @@ class SecRequests(unittest.TestCase):
             "NetCashProvidedByUsedInOperatingActivities": concept([row(2024, 81)]),
             "PaymentsToAcquirePropertyPlantAndEquipment": concept([row(2024, 11)]),
         }}}
+        return row, concept
+
+    def research_report(self, total=(), narrower=(), unit="USD"):
+        """Fetch the usual report with R&D facts given as (year, value[, quarter])."""
+        row, concept = self.financial_fixture()
+        facts = self.facts["facts"]["us-gaap"]
+        facts["GrossProfit"] = concept([row(2024, 60)])
+        for name, values in ((RND, total), (RND_NARROWER, narrower)):
+            if values:
+                facts[name] = concept([row(*value) for value in values], unit)
+        report = self.invoke("financials", "AAPL")
+        self.assertEqual(len(self.requests), 2)  # ticker map and one Company Facts snapshot
+        self.assertNotIn("rnd_expense", report)  # a comparison row only, never a latest value
+        return report, next((x for x in report["statements"] if x["metric"] == "rnd_expense"), None)
+
+    def test_research_expense_uses_the_usual_concept_after_gross_profit(self):
+        report, line = self.research_report(
+            total=[(2022, 0), (2024, 40), (2024, 8, 1), (2024, 9, 2), (2024, 11, 3)])
+        income = [x["metric"] for x in report["statements"] if x["group"] == "income"]
+        self.assertEqual(income[:3], ["revenue", "gross_profit", "rnd_expense"])
+        self.assertEqual((line["label"], line["unit"]), ("R&D expense", "USD"))
+        self.assertEqual({p["periodEnd"]: p["value"] for p in line["annual"]},
+                         {"2022-12-31": 0, "2024-12-31": 40})  # 2023 is missing, not zero
+        self.assertEqual([p["value"] for p in line["quarterly"]], [8, 9, 11, 12])
+        self.assertEqual([p["derived"] for p in line["quarterly"]], [False, False, False, True])
+        for point in line["annual"] + line["quarterly"]:
+            self.assertEqual(point["selectedSource"]["concept"], RND)
+            self.assertEqual({s["concept"] for s in point["sources"]}, {RND})
+            self.assertIn("/Archives/edgar/data/320193/", point["selectedSource"]["sourceUrl"])
+
+    def test_research_expense_falls_back_to_the_narrower_concept(self):
+        _, line = self.research_report(
+            narrower=[(2024, 30), (2024, 5, 1), (2024, 6, 2), (2024, 7, 3)])
+        self.assertEqual([p["value"] for p in line["annual"]], [30])
+        self.assertEqual([p["value"] for p in line["quarterly"]], [5, 6, 7, 12])
+        self.assertTrue(line["quarterly"][-1]["derived"])
+        for point in line["annual"] + line["quarterly"]:
+            self.assertEqual(point["selectedSource"]["concept"], RND_NARROWER)
+            self.assertEqual({s["concept"] for s in point["sources"]}, {RND_NARROWER})
+
+    def test_research_expense_prefers_the_usual_concept_for_each_period(self):
+        _, line = self.research_report(
+            total=[(2024, 40)], narrower=[(2023, 25), (2024, 30), (2024, 5, 1), (2024, 6, 2), (2024, 7, 3)])
+        self.assertEqual([(p["periodEnd"], p["value"], p["selectedSource"]["concept"]) for p in line["annual"]],
+                         [("2023-12-31", 25, RND_NARROWER), ("2024-12-31", 40, RND)])
+        self.assertEqual([s["concept"] for s in line["annual"][-1]["sources"]], [RND])
+        # The usual annual amount less three narrower quarters. Every input's concept has to stay visible.
+        fourth = line["quarterly"][-1]
+        self.assertTrue(fourth["derived"])
+        self.assertEqual(fourth["value"], 22)
+        self.assertEqual([s["concept"] for s in fourth["sources"]], [RND] + [RND_NARROWER] * 3)
+
+    def test_research_expense_can_be_annual_only(self):
+        _, line = self.research_report(total=[(2023, 35), (2024, 40)])
+        self.assertEqual([p["value"] for p in line["annual"]], [35, 40])
+        self.assertEqual(line["quarterly"], [])
+
+    def test_research_expense_can_be_quarterly_only(self):
+        _, line = self.research_report(total=[(2024, 8, 1), (2024, 9, 2), (2024, 11, 3)])
+        self.assertEqual(line["annual"], [])
+        self.assertEqual([p["value"] for p in line["quarterly"]], [8, 9, 11])
+        self.assertFalse(any(p["derived"] for p in line["quarterly"]))
+
+    def test_research_expense_is_absent_when_not_reported(self):
+        report, line = self.research_report()
+        self.assertIsNone(line)
+        self.assertIn("gross_profit", [x["metric"] for x in report["statements"]])
+
+    def test_research_expense_in_a_foreign_unit_is_absent(self):
+        report, line = self.research_report(total=[(2024, 40)], narrower=[(2024, 30)], unit="EUR")
+        self.assertIsNone(line)
+        self.assertIn("gross_profit", [x["metric"] for x in report["statements"]])
+
+    def test_research_expense_shares_the_snapshot_when_the_cache_write_fails(self):
+        with patch("copetech_sec.cache_manager.SecCacheManager.save_data", new_callable=AsyncMock):
+            _, line = self.research_report(total=[(2024, 40)])
+        self.assertEqual(line["annual"][0]["value"], 40)
 
     def test_statements_use_one_download_for_all_periods_and_reuse_daily_cache(self):
         self.financial_fixture()

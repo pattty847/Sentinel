@@ -32,6 +32,7 @@ _LINES = {
         ("revenue", "Revenue", "USD"),
         ("cost_of_revenue", "Cost of revenue", "USD"),
         ("gross_profit", "Gross profit", "USD"),
+        ("rnd_expense", "R&D expense", "USD"),
         ("operating_income", "Operating income", "USD"),
         ("net_income", "Net income", "USD"),
         ("basic_eps", "Basic EPS", "USD/shares"),
