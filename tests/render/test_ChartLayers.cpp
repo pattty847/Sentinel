@@ -23,6 +23,7 @@
 #include "render/FrameContextBuilder.hpp"
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <set>
 #include <map>
@@ -5968,6 +5969,78 @@ TEST(CrosshairLayer, ThePaneBucketIsAheadOnlyOnceItsStartIsPastTheFramesClock) {
     frame.context.time.activeTimeframeMs = 100; // the panes still count whole seconds
     EXPECT_FALSE(ahead(left + 3001));
     EXPECT_TRUE(ahead(left + 2950));
+
+    // The chart's own candle at 3050 starts at 3000, and at 3750 at 3700.
+    const auto candleAhead = [&](int64_t now) { ahead(now); return h.panes.crosshairTime.candleAhead; };
+    EXPECT_TRUE(candleAhead(left + 2999));
+    EXPECT_FALSE(candleAhead(left + 3000));
+    h.layer.setPointer({true, 37.5, 41.2});
+    EXPECT_TRUE(candleAhead(left + 3699));
+    EXPECT_FALSE(h.panes.crosshairTime.ahead) << "its flow bucket began at 3000";
+    EXPECT_FALSE(candleAhead(left + 3700));
+    EXPECT_FALSE(candleAhead(0)) << "no clock";
+    frame.context.time.activeTimeframeMs = 0;
+    EXPECT_FALSE(candleAhead(left + 3600)) << "no interval";
+}
+
+// A 100 ms chart: RSI follows its candles while flow and CVD count whole seconds. From the real
+// crosshair, a candle that has not begun is quiet in RSI inside a second that is already due in CVD.
+TEST_F(EmptyFlowPane, ASubsecondFutureIsQuietInRsiWhileTheCurrentCvdSecondIsStillDue) {
+    constexpr int64_t origin = 1'700'000'000'000;
+    auto frame = crosshairFrame();
+    frame.context.time.activeTimeframeMs = 100;
+    frame.context.raster.tfMs = 100;
+    frame.context.raster.leftF = double(origin) / 100 * 10;
+    frame.context.raster.drawnStartMs = origin;
+    frame.context.raster.drawnEndMs = origin + 1000;
+    CrosshairHarness cursor;
+    auto state = std::make_shared<chart::RsiState>();
+    chart::RsiLayer rsi(state);
+    auto samples = std::make_shared<std::vector<chart::RsiSample>>();
+    samples->push_back({origin, 52});
+    samples->push_back({origin + 100, 70});
+    state->publish({samples, 100});
+    chart::CvdLayer cvd;
+    cvd.presentation().stripPx = 130;
+    auto pane = frame;
+    pane.context.surfaceBounds = {0, 0, 400, 130};
+    pane.context.itemBounds = {0, 0, 328, 130};
+    pane.context.rightGutterPx = 72;
+    cvd.sync(pane);
+    std::unique_ptr<QSGNode> rsiRoot(rsi.createContainer()), cvdRoot(cvd.createContainer());
+    const auto draw = [&](auto& layer, QSGNode& root) {
+        chart::LayerNodeContext context{nullptr, &root, text, atlas, true};
+        layer.setInteraction(cursor.panes.crosshairTime, nullptr);
+        layer.sync(pane);
+        text.beginFrame(&root, nullptr, atlas);
+        layer.updateNodes(pane, context);
+        layer.submitLabels(pane, context);
+        text.endFrame();
+        return std::string(layer.readout());
+    };
+    const auto at = [&](double x, int64_t now) { // x: 10 px per candle
+        cursor.layer.setPointer({true, x, 41.2});
+        frame.context.presentationTimeMs = pane.context.presentationTimeMs = origin + now;
+        cursor.draw(frame);
+        EXPECT_TRUE(cursor.panes.crosshairTime.shown);
+        return std::pair{draw(rsi, *rsiRoot), draw(cvd, *cvdRoot)};
+    };
+    const auto missing = [](const std::string& text) { return text.ends_with(" no data"); };
+
+    auto [rsiText, cvdText] = at(75, 200); // the candle at .700
+    EXPECT_EQ(rsiText, "");
+    EXPECT_GT(rsi.labelGlyphs().size(), 0u) << "the study's name stays";
+    EXPECT_TRUE(missing(cvdText)) << cvdText;
+    std::tie(rsiText, cvdText) = at(75, 700);
+    EXPECT_TRUE(missing(rsiText)) << "due from its first millisecond: " << rsiText;
+    EXPECT_TRUE(missing(cvdText)) << cvdText;
+    std::tie(rsiText, cvdText) = at(35, 800);
+    EXPECT_TRUE(missing(rsiText)) << "an older gap: " << rsiText;
+    std::tie(rsiText, cvdText) = at(15, 800);
+    EXPECT_TRUE(rsiText.ends_with(" 70.0")) << "a value: " << rsiText;
+    std::tie(rsiText, cvdText) = at(75, -1); // the whole second is ahead
+    EXPECT_EQ(rsiText, "");
+    EXPECT_EQ(cvdText, "");
 }
 
 // Tick candles: positions count executions, so the time comes from the candle under the

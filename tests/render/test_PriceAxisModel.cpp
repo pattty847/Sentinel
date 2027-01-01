@@ -190,6 +190,7 @@ TEST(PriceAxisModel, AClearedTickIsForgottenAndASuppliedOneIsHonoredAgain) {
     axis.setProperty("tickSize", 0.0);
     EXPECT_EQ(axis.property("tickSize").toDouble(), 0);
     expectStep(.01);
+    ASSERT_FALSE(ticks.empty());
     EXPECT_EQ(ticks.front().label, "0.03");
     view.setViewport(1, 2, .069, .073); // zoom without a tick
     expectStep(.0005);
