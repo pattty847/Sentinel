@@ -69,6 +69,22 @@ TEST_F(Candles, ATimeWithoutACandleNeverBorrowsANeighbour) {
     EXPECT_EQ(candle_readout::read(nullptr, kBtc, kMin, double(kT0), scratch, kT0 + 8 * kMin + 200).state, State::Unknown);
 }
 
+// A stock's snapshot has no live run: only the clock tells time to come from a missing candle.
+TEST_F(Candles, AStocksFutureIsPastItsNewestCandleAndTheClock) {
+    const QString stock = "EQ:AAPL";
+    const int64_t now = kT0 + 4 * kMin + 10;
+    buffer.replaceObserved(stock, kMin, {bar(kT0, 3, 4, 2, 3, 1), bar(kT0 + 2 * kMin, 3, 4, 2, 3, 1)});
+    const auto state = [&](int64_t t) { return candle_readout::read(&source, stock, kMin, double(t), scratch, now).state; };
+    EXPECT_EQ(state(kT0 + 2 * kMin), State::Bar);
+    EXPECT_EQ(state(kT0 + kMin), State::Unknown) << "a hole between two candles";
+    EXPECT_EQ(state(kT0 + 3 * kMin), State::Unknown) << "a candle that should be there by now";
+    EXPECT_EQ(state(now), State::Unknown);
+    EXPECT_EQ(state(kT0 + 5 * kMin), State::Future);
+    EXPECT_EQ(state(kT0 - kMin), State::Unknown);
+    EXPECT_EQ(candle_readout::read(&source, "EQ:NONE", kMin, double(now + kMin), scratch, now).state, State::Unknown)
+        << "nothing is loaded";
+}
+
 TEST_F(Candles, AFormingCandleIsReadAgainAtTheSameTime) {
     const double still = double(kT0 + 8 * kMin + 100);
     EXPECT_EQ(at(still).bar.close, 9);

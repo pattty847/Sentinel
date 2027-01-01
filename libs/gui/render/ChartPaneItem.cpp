@@ -360,6 +360,15 @@ void ChartPaneItem::hoverAt(double x, double y) {
 void ChartPaneItem::hoverEnd() {
     if (auto* provider = dynamic_cast<ITimeAxisMappingProvider*>(provider_.data())) provider->setPaneCursor(this, 0, false);
 }
+QString ChartPaneItem::coverageDetail() const {
+    if (kind_ != Cvd || !link_->source) return {};
+    const auto& shown = link_->source->cvd->presentation();
+    if (!shown.hasData || shown.dataReset != shown.reset) return {};
+    auto text = QString::fromLatin1(shown.label.data());
+    if (text.endsWith(QLatin1String("loaded")))
+        text += QStringLiteral("\nPartial: earlier trades of this period are not loaded");
+    return text;
+}
 QSGNode* ChartPaneItem::updatePaintNode(QSGNode* node, UpdatePaintNodeData*) {
     auto* root = static_cast<chart_panes::Root*>(node);
     if (root && !root->uses(link_, kind_)) { delete root; root = nullptr; }

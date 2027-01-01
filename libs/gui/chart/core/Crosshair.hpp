@@ -86,6 +86,8 @@ struct TimeReadout {
     int offsetSeconds = 0;
     int xDev = 0; // the vertical guide's device column: every pane draws this one
     bool onBar = false; // timeMs is a candle's start
+    // The lower panes' bucket at timeMs (at least one second) has not begun: nothing can be there.
+    bool ahead = false;
     // The step a badge writes timeMs with. A candle of a day or more that starts inside the
     // zone's day shows the clock too: its date alone would name the day before.
     int64_t precisionMs() const;

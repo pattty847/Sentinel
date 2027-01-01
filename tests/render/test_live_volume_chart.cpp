@@ -813,7 +813,8 @@ TEST_F(ChartTest, OrdinaryCandlesOfEqualWidthTellTheRealAmountCountAndTimesOnHov
     // Beyond the newest group there is no candle yet and nothing is carried forward.
     hoverPx(xAt(map()->endSlot() + 2));
     EXPECT_FALSE(readout().hasBar());
-    EXPECT_EQ(readout().note(), "No candle yet");
+    EXPECT_EQ(readout().note(), "") << "time to come needs no message";
+    EXPECT_EQ(readout().line(), readout().title());
     EXPECT_EQ(readout().volume(), "");
     EXPECT_EQ(readout().detail(), "");
     hoverPx(-50);

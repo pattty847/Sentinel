@@ -27,6 +27,7 @@ struct CvdPresentation {
     int64_t dataTimeframeMs = 0;
     CvdReset dataReset = CvdReset::Day;
     bool hasData = false;
+    std::array<char, 80> label{}; // CvdSnapshot::label of that publication, for the pane's hover
     bool matches(int64_t timeframeMs) const {
         return hasData && dataReset == reset &&
             dataTimeframeMs == std::max<int64_t>(1000, timeframeMs);

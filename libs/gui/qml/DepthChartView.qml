@@ -105,12 +105,22 @@ Rectangle {
             objectName: "candleReadout"
             z: 31
             plotWidth: unifiedGridRenderer.width
+            leadPx: feedMarks.marked ? feedMarks.width + 2 : 0
             height: Math.min(implicitHeight, unifiedGridRenderer.height)
             visible: root.headerModel !== null
             color: Qt.rgba(root.color.r, root.color.g, root.color.b, 1)
             readout: unifiedGridRenderer.view.readout
             upColor: unifiedGridRenderer.candles.candleUpColor
             downColor: unifiedGridRenderer.candles.candleDownColor
+        }
+        FeedMarks {
+            id: feedMarks
+            objectName: "feedMarks"
+            z: 32
+            x: 6
+            y: 2
+            visible: candleReadout.visible
+            status: root.candlesOnly && root.headerModel ? root.headerModel.equityStatus : ""
         }
         LayerReadout {
             objectName: "layerReadout"
@@ -140,7 +150,7 @@ Rectangle {
             y: 5 + (candleReadout.visible ? candleReadout.maxHeight : 0)
             width: Math.max(0, parent.width - root.priceAxisColumnPx - 16)
             visible: root.candlesOnly && text.length > 0
-            text: root.headerModel ? root.headerModel.equityStatus : ""
+            text: feedMarks.warning
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: "#AAB4C0"
@@ -148,13 +158,48 @@ Rectangle {
             Rectangle {
                 // Match the passive readout behind the text, especially
                 // where a narrow two-line legend puts it near a high wick.
-                visible: root.liveTicks
+                visible: root.liveTicks || feedMarks.marked
                 z: -1
                 x: -4
                 y: -1
                 width: Math.min(parent.width, parent.contentWidth) + 8
                 height: parent.height + 2
                 color: candleReadout.color
+            }
+            HoverSpot {
+                id: feedWarningSpot
+                width: Math.min(parent.width, parent.contentWidth)
+                height: parent.height
+            }
+        }
+        // Knows the pointer without taking it: hover, clicks, drags and the wheel reach the plot below.
+        component HoverSpot: Item {
+            readonly property bool hovered: watch.hovered
+            readonly property real mouseX: watch.point.position.x
+            readonly property real mouseY: watch.point.position.y
+            HoverHandler { id: watch }
+        }
+        // Over the CVD pane's drawn title.
+        HoverSpot {
+            id: cvdTitleSpot
+            objectName: "cvdTitleSpot"
+            x: cvdPane.x
+            y: cvdPane.y
+            z: 3
+            width: Math.min(150, unifiedGridRenderer.width)
+            height: Math.min(22, cvdPane.height)
+            visible: cvdPane.visible
+        }
+        ChartToolTip {
+            objectName: "chartDetailToolTip"
+            parent: root
+            pointerItem: cvdTitleSpot.hovered ? cvdTitleSpot : feedMarks.marked && feedMarks.hovered ? feedMarks
+                       : feedMarks.marked && feedWarningSpot.hovered ? feedWarningSpot : null
+            visible: pointerItem !== null && text.length > 0
+            text: {
+                if (pointerItem !== cvdTitleSpot) return pointerItem ? feedMarks.detail : ""
+                const _pointer = cvdTitleSpot.mouseX // read the coverage again as the pointer moves
+                return cvdPane.coverageDetail()
             }
         }
 

@@ -165,6 +165,7 @@ void CvdLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
 // What the cursor reads: the bar that holds its time, or nothing. A gap is never bridged.
 void CvdLayer::readCursor() {
     hovered_ = -1; readout_.clear();
+    if (cursor_.shown && cursor_.ahead) return; // time to come: the title alone
     char value[24] = {};
     if (!drawing_) {
         if (cursor_.shown && cursor_.timeframeMs > 0) readout_.at(cursor_, cursor_.timeframeMs, value, "");
@@ -188,8 +189,10 @@ void CvdLayer::submitLabels(const ChartFrame&, LayerNodeContext& context) {
     char detail[80], compact[32];
     std::snprintf(detail, sizeof(detail), "%s", std::strncmp(full, "CVD ", 4) == 0 ? full + 4 : mode);
     if (std::strncmp(detail, "since", 5) == 0) detail[0] = 'S';
-    std::snprintf(compact, sizeof(compact), "%s%s", mode, std::strstr(detail, "loaded") ? " partial" : "");
-    furniture_.addTitle({"CVD", detail, compact, cursor_.shown ? readout_.c_str() : readout_.value(),
+    // A partial period says so. Since when is on hover (ChartPaneItem::coverageDetail).
+    const bool partial = std::strstr(detail, "loaded");
+    std::snprintf(compact, sizeof(compact), "%s%s", mode, partial ? " partial" : "");
+    furniture_.addTitle({"CVD", partial ? compact : detail, compact, cursor_.shown ? readout_.c_str() : readout_.value(),
                          cursor_.shown, axis_ && !axis_->automatic()}, context.atlas);
     furniture_.addAxisLabels(context.atlas);
     furniture_.submit(context.text);

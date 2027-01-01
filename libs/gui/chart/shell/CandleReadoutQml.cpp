@@ -114,7 +114,7 @@ QString CandleReadoutQml::note() const {
     }
     switch (state_) {
     case State::Quiet: return QStringLiteral("No trades");
-    case State::Future: return QStringLiteral("No candle yet");
+    case State::Future: return {}; // nothing to explain: the symbol and interval alone
     case State::Unknown: return QStringLiteral("No candle data");
     default: return {};
     }

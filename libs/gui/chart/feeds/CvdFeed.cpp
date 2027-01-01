@@ -98,6 +98,7 @@ void CvdMailbox::post() {
         presentation_->hasData = back_->series.count > 0;
         presentation_->dataTimeframeMs = back_->timeframeMs;
         presentation_->dataReset = back_->reset;
+        presentation_->label = back_->label;
     }
     std::lock_guard lock(mutex_);
     back_.swap(pending_); fresh_ = true;
