@@ -27,10 +27,12 @@ bool isTickMultiple(double step, double tick) {
     return std::abs(quotient - std::round(quotient)) <= 1e-8;
 }
 
-// Without a supplied tick the labels may use any round price: one decade below their spacing
-// keeps every ladder step (2.5 too) available, at any magnitude.
-double resolutionForSpacing(double spacing) {
-    return std::pow(10.0, std::floor(std::log10(spacing)) - 1.0);
+// Without a supplied tick: the view's ordinary resolution while it gives the range a few rows.
+// Its steady decimals keep the axis, and so the plot, one width through small refits. A smaller
+// range takes the decade of its own label spacing, which also holds the decimals (1, 2, 5).
+double resolutionWithoutTick(double ordinary, double range, double spacing) {
+    constexpr double kMinRows = 3;
+    return ordinary * kMinRows <= range ? ordinary : std::pow(10.0, std::floor(std::log10(spacing)));
 }
 
 } // namespace
@@ -122,7 +124,9 @@ void PriceAxisModel::calculateTicks() {
     maxLabelCount = std::max(2, maxLabelCount);
 
     const double rawSpacing = priceRange / static_cast<double>(maxLabelCount - 1);
-    const double tickSize = m_tickSize > 0.0 ? m_tickSize : resolutionForSpacing(rawSpacing);
+    const double tickSize = m_tickSize > 0.0
+        ? m_tickSize
+        : resolutionWithoutTick(m_viewState->calculateOptimalPriceResolution(), priceRange, rawSpacing);
     if (!std::isfinite(tickSize) || tickSize <= 0.0 || !std::isfinite(rawSpacing)) {
         return;
     }

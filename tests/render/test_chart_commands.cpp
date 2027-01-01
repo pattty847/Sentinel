@@ -36,6 +36,7 @@
 #include <QTest>
 #include <QWheelEvent>
 #include <gtest/gtest.h>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -944,13 +945,39 @@ TEST_F(ChartKeys, AStocksFeedIsTwoMarksWithItsDetailOnHoverAndOnlyProblemsInText
     canvas->view()->setViewport(1'700'000'000'000, 1'710'000'000'000, 90, 110);
     ASSERT_TRUE(QTest::qWaitFor([&] { return canvas->currentTimeAxisMapping().valid; }));
     const auto at = marks->mapToScene({marks->width() / 2, marks->height() / 2}).toPoint();
-    QTest::mouseMove(view, at + QPoint(300, 120));
-    EXPECT_FALSE(tip->property("visible").toBool());
+    const QPoint away = at + QPoint(300, 120);
+    const auto shown = [&] { return tip->property("visible").toBool(); };
+    auto& readout = canvas->view()->readout();
+    // The time the plot reads at the pointer itself, not a position left from before.
+    const auto follows = [&](QPoint to) {
+        const auto cam = canvas->rasterCameraNow();
+        const auto read = readout.pointedPosition();
+        return read && std::abs(cam.xDev(*read) / cam.dpr - canvas->mapFromScene(to).x()) <= 1;
+    };
+    for (const bool guides : {false, true}) {
+        SCOPED_TRACE(guides ? "crosshair" : "arrow");
+        heatmap::HeatmapChartSettings settings;
+        settings.crosshair = guides;
+        canvas->candles()->setCrosshair(settings);
+        model->setCrosshair(guides);
+        QTest::mouseMove(view, away);
+        EXPECT_TRUE(follows(away));
+        EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
+        QTest::mouseMove(view, at);
+        EXPECT_TRUE(follows(at)) << "the plot keeps its hover under the marks";
+        ASSERT_TRUE(QTest::qWaitFor(shown));
+        EXPECT_TRUE(follows(at)) << "and while the detail is open";
+        EXPECT_TRUE(tip->property("text").toString().contains("checked 2026-12-31 21:16 UTC"));
+        EXPECT_TRUE(tip->property("text").toString().startsWith("Regular hours candles"));
+        model->setEquityStatus(cases[4].status); // the feed goes stale under a still pointer
+        EXPECT_TRUE(tip->property("text").toString().contains("stale / refresh failed"));
+        model->setEquityStatus(cases.front().status);
+        QTest::mouseMove(view, at + QPoint(0, -40)); // out of the plot, over the header
+        EXPECT_FALSE(readout.pointedPosition());
+        EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); })) << "no detail stays behind";
+    }
     QTest::mouseMove(view, at);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return tip->property("visible").toBool(); }));
-    EXPECT_TRUE(tip->property("text").toString().contains("checked 2026-12-31 21:16 UTC"));
-    EXPECT_TRUE(tip->property("text").toString().startsWith("Regular hours candles"));
-    EXPECT_TRUE(canvas->view()->readout().pointedPosition()) << "the plot keeps its hover";
+    ASSERT_TRUE(QTest::qWaitFor(shown));
     capture("stock-feed-marks", view->grabWindow());
     QTest::mousePress(view, Qt::LeftButton, {}, at);
     EXPECT_EQ(view->mouseGrabberItem(), canvas);
@@ -959,17 +986,21 @@ TEST_F(ChartKeys, AStocksFeedIsTwoMarksWithItsDetailOnHoverAndOnlyProblemsInText
     QWheelEvent wheel(at, view->mapToGlobal(at), {}, {0, 120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
     QCoreApplication::sendEvent(view, &wheel);
     EXPECT_TRUE(QTest::qWaitFor([&] { return canvas->getViewState()->getViewportVersion() != version; })) << "the wheel zooms";
-    QTest::mouseMove(view, at + QPoint(300, 120));
-    EXPECT_TRUE(QTest::qWaitFor([&] { return !tip->property("visible").toBool(); }));
+    QTest::mouseMove(view, away);
+    EXPECT_TRUE(follows(away));
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
 
     // A warning's own text opens the same detail. A pair has neither.
     model->setEquityStatus(cases[4].status);
-    QTest::mouseMove(view, line->mapToScene({20, line->height() / 2}).toPoint());
-    ASSERT_TRUE(QTest::qWaitFor([&] { return tip->property("visible").toBool(); }));
+    const auto warning = line->mapToScene({20, line->height() / 2}).toPoint();
+    QTest::mouseMove(view, warning);
+    ASSERT_TRUE(QTest::qWaitFor(shown));
+    EXPECT_TRUE(follows(warning));
     EXPECT_TRUE(tip->property("text").toString().contains("extended volume may be missing or zero"));
     capture("stock-feed-warning", view->grabWindow());
     root->setProperty("symbol", "BTC-USD");
     model->setEquityStatus({});
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); })) << "nor under a pointer that did not move";
     EXPECT_EQ(icon("feedStateMark"), "");
     EXPECT_EQ(legend->x(), plain);
 }
@@ -977,11 +1008,12 @@ TEST_F(ChartKeys, AStocksFeedIsTwoMarksWithItsDetailOnHoverAndOnlyProblemsInText
 // The same passive hover over the CVD title: since when, without taking the pane's gestures.
 TEST_F(ChartNavigation, TheCvdTitleTellsItsCoverageOnHoverAndLeavesThePaneItsInput) {
     canvas->layers()->setCvdStripPx(96);
-    auto* title = root->findChild<QQuickItem*>("cvdTitleSpot");
+    auto* pane = root->findChild<QQuickItem*>("cvdPane");
     auto* tip = root->findChild<QObject*>("chartDetailToolTip");
-    ASSERT_TRUE(title && tip && QTest::qWaitFor([&] { return title->isVisible() && title->height() > 0; }));
-    const auto at = title->mapToScene({20, title->height() / 2}).toPoint();
+    ASSERT_TRUE(pane && tip && QTest::qWaitFor([&] { return pane->isVisible() && pane->height() > 60; }));
+    const auto at = pane->mapToScene({20, 12}).toPoint();
     QTest::mouseMove(view, at);
+    EXPECT_TRUE(camera->readout().pointedPosition());
     EXPECT_FALSE(tip->property("visible").toBool()) << "no data, nothing to tell";
     // The feed has no flow here and may publish that once more: keep the synthetic total shown.
     int moves = 0;
@@ -994,12 +1026,24 @@ TEST_F(ChartNavigation, TheCvdTitleTellsItsCoverageOnHoverAndLeavesThePaneItsInp
         return tip->property("visible").toBool();
     }));
     EXPECT_TRUE(tip->property("text").toString().contains("since 2026-09-30 20:00"));
-    EXPECT_TRUE(camera->readout().pointedPosition()) << "the pane still moves the shared time cursor";
+    const auto read = camera->readout().pointedPosition();
+    ASSERT_TRUE(read) << "the pane still moves the shared time cursor";
+    const auto cam = canvas->rasterCameraNow();
+    EXPECT_NEAR(cam.xDev(*read) / cam.dpr, pane->mapFromScene(at).x(), 3) << "to where the pointer is";
+    QTest::mouseMove(view, at + QPoint(0, 40)); // the same pane, off its title
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !tip->property("visible").toBool(); }));
+    EXPECT_TRUE(camera->readout().pointedPosition());
+    QTest::mouseMove(view, at);
     const auto start = camera->getVisibleTimeStart();
     QTest::mousePress(view, Qt::LeftButton, {}, at);
     QTest::mouseMove(view, at + QPoint(60, 0));
     QTest::mouseRelease(view, Qt::LeftButton, {}, at + QPoint(60, 0));
     EXPECT_NE(camera->getVisibleTimeStart(), start) << "a drag from the title pans";
+    const auto span = camera->getVisibleTimeEnd() - camera->getVisibleTimeStart();
+    QWheelEvent wheel(at, view->mapToGlobal(at), {}, {0, 120}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(view, &wheel);
+    frames(400);
+    EXPECT_NE(camera->getVisibleTimeEnd() - camera->getVisibleTimeStart(), span) << "and the wheel zooms time";
 }
 
 TEST_F(ChartKeys, ScaleShowsOnlyEnabledDepthAndLeavesThePlotInteractive) {

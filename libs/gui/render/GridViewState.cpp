@@ -296,3 +296,14 @@ void GridViewState::panDown() {
     );
     emit priceInteracted();
 }
+
+double GridViewState::calculateOptimalPriceResolution() const {
+    if (!m_timeWindowValid) return 1.0;
+    double priceSpan = m_maxPrice - m_minPrice;
+    // Bucket sizes tuned for stable label density across zoom.
+    if (priceSpan > 500) return 25.0;
+    if (priceSpan > 100) return 5.0;
+    if (priceSpan > 50) return 1.0;
+    if (priceSpan > 10) return 0.50;
+    return 0.25;
+}

@@ -12,9 +12,6 @@ Item {
     readonly property bool marked: reading.feed !== ""
     readonly property string warning: reading.warnings.join(" · ")
     readonly property string detail: reading.detail
-    readonly property bool hovered: watch.hovered
-    readonly property real mouseX: watch.point.position.x
-    readonly property real mouseY: watch.point.position.y
 
     // Parts of a healthy Yahoo status (scripts/stocks/equity_feed.py): detail only.
     readonly property var quietParts: [
@@ -76,5 +73,4 @@ Item {
             color: root.reading.feed === "Warn" ? HeaderTokens.warn : HeaderTokens.text2
         }
     }
-    HoverHandler { id: watch }
 }

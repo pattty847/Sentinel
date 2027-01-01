@@ -86,8 +86,13 @@ TEST_P(ChartQmlStartup, TooltipsHaveThemeColoursBeforeTheFirstFrame) {
         scene.setHeaderModel(chart->header());
         scene.loadQmlSource();
         ASSERT_TRUE(scene.isValid());
-        // The six chart tips and one themed label for each indicator gutter.
-        expectTooltipColours(view->rootObject(), 10, 10, {"cvdValueGutter", "rsiValueGutter", "volumeValueGutter"});
+        // The seven chart tips and one themed label for each indicator gutter.
+        const auto details = view->rootObject()->findChildren<QObject*>("chartDetailToolTip");
+        ASSERT_EQ(details.size(), 1) << "the stock feed's and the CVD title's hover detail";
+        EXPECT_GE(details.first()->metaObject()->indexOfProperty("pointerItem"), 0);
+        EXPECT_FALSE(details.first()->property("visible").toBool()) << "nothing is pointed at yet";
+        EXPECT_TRUE(details.first()->property("text").toString().isEmpty());
+        expectTooltipColours(view->rootObject(), 11, 11, {"cvdValueGutter", "rsiValueGutter", "volumeValueGutter"});
     }
 
     // No show(), render loop or event-loop delay: check initial binding evaluation.

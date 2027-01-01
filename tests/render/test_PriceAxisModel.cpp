@@ -124,7 +124,7 @@ TEST(PriceAxisModel, AnAbsentTickLabelsTheVisiblePricesAtEveryMagnitude) {
     PriceUnits::instance().clearForTest();
     struct Case { double lo, hi, step; };
     for (const auto& c : {Case{.0265, .1157, .01}, Case{.0337504, .096495, .005}, Case{.069, .073, .0005},
-                          Case{.000005, .00000506, 5e-9}, Case{345, 346, .1}, Case{1150, 2120, 100},
+                          Case{.000005, .00000506, 5e-9}, Case{345, 346, .25}, Case{1150, 2120, 100},
                           Case{100'003, 102'003, 200}}) {
         for (const double absent : {0., -1., std::numeric_limits<double>::quiet_NaN()}) {
             SCOPED_TRACE(testing::Message() << c.lo << " to " << c.hi << " tick " << absent);
@@ -141,6 +141,27 @@ TEST(PriceAxisModel, AnAbsentTickLabelsTheVisiblePricesAtEveryMagnitude) {
                 }
             }
         }
+    }
+}
+
+// The axis column is as wide as its widest label, and the plot takes the rest: an auto refit
+// that adds or drops a decimal slides the candles sideways under a still pointer.
+TEST(PriceAxisModel, AnAbsentTickKeepsTheLabelWidthThroughSmallRefits) {
+    PriceUnits::instance().clearForTest();
+    const auto widest = [](double lo, double span) {
+        qsizetype width = 0;
+        for (const auto& tick : axisTicks(lo, span, 0)) width = std::max(width, tick.label.size());
+        return width;
+    };
+    for (const double span : {.8, 1.55, 2.2, 2.7, 3.4}) {
+        SCOPED_TRACE(span);
+        expectGrid(axisTicks(70'023.66, span, 0), .25);
+        EXPECT_EQ(widest(70'023.66, span), 9) << "70,024.25";
+    }
+    // Below the ordinary resolution, one width per decade of spacing: no 0.025 beside 0.02.
+    for (const double span : {.15, .2, .25, .3, .35, .6}) {
+        SCOPED_TRACE(span);
+        EXPECT_EQ(widest(1.2, span), 4) << "1.24";
     }
 }
 

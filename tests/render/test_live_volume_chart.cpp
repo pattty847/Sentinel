@@ -1921,6 +1921,8 @@ TEST_F(ChartTest, AStateOnlyShortCloseRewritesTheLegendUnderAStationaryPointer) 
     const int64_t at = slot(11);
     const Group forming = *map()->find(11);
     ASSERT_EQ(forming.state, Closed::Forming);
+    const double plot = chart->width();
+    ASSERT_EQ(readout().pointedPosition().value_or(0), (double(at) + .5) * unit);
 
     LiveExecutionFeed::VolumeChange change; // injected, legal
     change.generation = Peer::generation(*window);
@@ -1980,6 +1982,8 @@ TEST_F(ChartTest, AStateOnlyShortCloseRewritesTheLegendUnderAStationaryPointer) 
     EXPECT_EQ(readout().detail(), times);
     EXPECT_GT(ink(image("direct-short-close"), xAt(at, .05), xAt(at, .95)), 0);
     EXPECT_EQ(text(), shortText); // the readback was taken on the short close
+    EXPECT_EQ(chart->width(), plot) << "new price labels may not resize the plot under the pointer";
+    EXPECT_EQ(slot(11), at);
     EXPECT_EQ(readout().pointedPosition().value_or(0), (double(at) + .5) * unit);
 }
 

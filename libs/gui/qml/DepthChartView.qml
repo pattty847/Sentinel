@@ -144,6 +144,7 @@ Rectangle {
         }
 
         Text {
+            id: feedText
             objectName: "equityFeedStatus"
             z: 29
             x: 8
@@ -166,39 +167,31 @@ Rectangle {
                 height: parent.height + 2
                 color: candleReadout.color
             }
-            HoverSpot {
-                id: feedWarningSpot
-                width: Math.min(parent.width, parent.contentWidth)
-                height: parent.height
+        }
+        // The marks and texts over the chart never hover themselves: Qt gives hover to the front
+        // item under the pointer and its parents only, even past a non-blocking HoverHandler, so
+        // the plot or pane behind would lose it. Its own pointer tells what it is over instead.
+        property Item cvdTitlePointer: null // the CVD pane's input area, while over the title
+        Item {
+            id: feedPointer
+            anchors.fill: unifiedGridRenderer
+            readonly property real mouseX: plotHover.point.position.x
+            readonly property real mouseY: plotHover.point.position.y
+            readonly property bool over: feedMarks.marked && plotHover.hovered
+                && (holds(feedMarks, feedMarks.width) || (feedText.visible && holds(feedText, feedText.contentWidth)))
+            function holds(item, width) {
+                return mouseX >= item.x && mouseX < item.x + width && mouseY >= item.y && mouseY < item.y + item.height
             }
-        }
-        // Knows the pointer without taking it: hover, clicks, drags and the wheel reach the plot below.
-        component HoverSpot: Item {
-            readonly property bool hovered: watch.hovered
-            readonly property real mouseX: watch.point.position.x
-            readonly property real mouseY: watch.point.position.y
-            HoverHandler { id: watch }
-        }
-        // Over the CVD pane's drawn title.
-        HoverSpot {
-            id: cvdTitleSpot
-            objectName: "cvdTitleSpot"
-            x: cvdPane.x
-            y: cvdPane.y
-            z: 3
-            width: Math.min(150, unifiedGridRenderer.width)
-            height: Math.min(22, cvdPane.height)
-            visible: cvdPane.visible
         }
         ChartToolTip {
             objectName: "chartDetailToolTip"
             parent: root
-            pointerItem: cvdTitleSpot.hovered ? cvdTitleSpot : feedMarks.marked && feedMarks.hovered ? feedMarks
-                       : feedMarks.marked && feedWarningSpot.hovered ? feedWarningSpot : null
+            pointerItem: feedPointer.over ? feedPointer : chartArea.cvdTitlePointer
             visible: pointerItem !== null && text.length > 0
             text: {
-                if (pointerItem !== cvdTitleSpot) return pointerItem ? feedMarks.detail : ""
-                const _pointer = cvdTitleSpot.mouseX // read the coverage again as the pointer moves
+                if (!pointerItem) return ""
+                if (pointerItem === feedPointer) return feedMarks.detail
+                const _pointer = pointerItem.mouseX // read the coverage again as the pointer moves
                 return cvdPane.coverageDetail()
             }
         }
@@ -458,6 +451,10 @@ Rectangle {
                     onClicked: mouse => paneLayout.openMenu(modelData, mapToGlobal(mouse.x, mouse.y), false)
                 }
                 MouseArea {
+                    id: paneMouse
+                    readonly property bool overTitle: modelData === cvdPane && containsMouse && !pressed
+                                                      && mouseX < 150 && mouseY < 22
+                    onOverTitleChanged: chartArea.cvdTitlePointer = overTitle ? paneMouse : null
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton
                     preventStealing: true
@@ -607,6 +604,11 @@ Rectangle {
             }
 
             onCandleBufferChanged: view.refreshHover()
+            // Sees the pointer in either mode, also when the crosshair accepts the move.
+            HoverHandler {
+                id: plotHover
+                enabled: feedMarks.marked
+            }
             // The crosshair feeds the readout itself. In the arrow mode the item takes no hover.
             HoverHandler {
                 enabled: root.headerModel !== null && !root.headerModel.crosshair
