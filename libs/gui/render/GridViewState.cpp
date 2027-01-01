@@ -102,11 +102,11 @@ void GridViewState::setViewportAndMaxTimeSpan(qint64 timeStart, qint64 timeEnd, 
     setViewport(timeStart, timeEnd, priceMin, priceMax); // clamps to the new limit
 }
 
-void GridViewState::setMaxPriceMagnitude(double magnitude) {
+void GridViewState::setMaxPriceMagnitude(double magnitude, bool keepView) {
     magnitude = positiveOr(magnitude, chart::kMaxPriceUnits);
     if (magnitude == m_maxPriceMagnitude) return;
     m_maxPriceMagnitude = magnitude;
-    if (!m_timeWindowValid || !(m_maxPrice > m_minPrice) || representsPrices(m_minPrice, m_maxPrice)) return;
+    if (keepView || !m_timeWindowValid || !(m_maxPrice > m_minPrice) || representsPrices(m_minPrice, m_maxPrice)) return;
     // Only a view past the new prices moves: to the part of it inside them, else all of them.
     double lo = std::clamp(m_minPrice, -magnitude, magnitude), hi = std::clamp(m_maxPrice, -magnitude, magnitude);
     if (!representsPrices(lo, hi)) lo = -magnitude, hi = magnitude;

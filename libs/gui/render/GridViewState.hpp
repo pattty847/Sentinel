@@ -52,7 +52,8 @@ public:
     // The largest price, of either sign, the chart can compute and draw at the symbol's rows
     // (PriceCameraLimits). Numerical safety, far past any market price: setViewport keeps the
     // current price window instead of one that is not representable.
-    void setMaxPriceMagnitude(double magnitude);
+    // A view past a new bound moves inside it, unless keepView: it waits for a price of its own.
+    void setMaxPriceMagnitude(double magnitude, bool keepView = false);
     bool representsPrices(double priceMin, double priceMax) const;
     // Zoom-in floors (<= 0: none; the legacy renderer sets none). Only the zoom
     // handlers apply them: a zoom-in step stops at the minimum span, a direct

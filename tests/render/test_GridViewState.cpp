@@ -69,6 +69,15 @@ TEST(GridViewStatePrices, AScaleChangeMovesOnlyAViewPastItsPrices) {
     v.state.setMaxPriceMagnitude(10);
     EXPECT_DOUBLE_EQ(v.state.getMinPrice(), -10) << "nothing of the view is left: all the prices";
     EXPECT_DOUBLE_EQ(v.state.getMaxPrice(), 10);
+    // A view that waits for its own price stays, but the bound holds for whatever replaces it.
+    const int changes = changed.count();
+    v.state.setMaxPriceMagnitude(5, true);
+    EXPECT_EQ(changed.count(), changes);
+    v.state.setViewport(0, 600 * kMinute, -6, 6);
+    EXPECT_DOUBLE_EQ(v.state.getMaxPrice(), 10);
+    v.state.setViewport(0, 600 * kMinute, 1, 2);
+    EXPECT_DOUBLE_EQ(v.state.getMinPrice(), 1);
+    EXPECT_DOUBLE_EQ(v.state.getMaxPrice(), 2);
 }
 
 TEST(GridViewStatePrices, ADragStopsWhereItsReleaseCouldNoLongerCommit) {

@@ -31,7 +31,8 @@ struct CameraEnvironment final : chart::IChartEnvironment, chart::ITickOracle, c
             (v.priceHi - v.priceLo) * priceScale() / (size.heightLogical * size.dpr),
             [](int64_t) { return true; }, .25);
     }
-    void setView(const heatmap::gpu::ViewWindow&, bool) override {}
+    bool heatmapPriceKnown = false;
+    void setView(const heatmap::gpu::ViewWindow&, bool known) override { heatmapPriceKnown = known; }
 };
 struct IdleTimer final : chart::IPriceCarryTimer {
     bool isActive() const override { return true; }
@@ -461,6 +462,7 @@ TEST_F(PriceCameraTest, ASymbolSwitchIsNeverBoundedByThePreviousSymbolsRows) {
     const Product products[] = {{"PEPE-USD", 1e-5, 1e8, 1e-8}, {"FARTCOIN-USD", 1, 1e5, 1e-4},
                                 {"BTC-USD", 100'000, 100, 1}};
     c.priceCarry().setTimerFactoryForTest([](std::function<void()>) { return std::make_unique<IdleTimer>(); });
+    int unheld = 0;
     const auto hold = [&](const Product& p) {
         env.scale = p.scale;
         env.native = p.native;
@@ -494,9 +496,19 @@ TEST_F(PriceCameraTest, ASymbolSwitchIsNeverBoundedByThePreviousSymbolsRows) {
             EXPECT_NEAR(v.getMinPrice(), -2 * to.price, 1e-6 * to.price);
             EXPECT_NEAR(v.getMaxPrice(), 6 * to.price, 1e-6 * to.price);
         };
-        if (!priceFirst) grid();
+        const auto version = v.getViewportVersion();
+        if (!priceFirst) {
+            grid();
+            EXPECT_EQ(v.getViewportVersion(), version) << "the old window waits for the price";
+            EXPECT_DOUBLE_EQ(v.getMaxPrice(), 6 * from.price);
+            EXPECT_EQ(env.heatmapPriceKnown, v.representsPrices(v.getMinPrice(), v.getMaxPrice()))
+                << "the heatmap never bins a window past the new rows";
+            unheld += !env.heatmapPriceKnown;
+        }
         c.livePlacement().setLiveBookTop(to.price * .9999, to.price * 1.0001);
         expectCarried();
+        EXPECT_EQ(v.getViewportVersion(), version + 1) << "one change, to the carried window";
+        EXPECT_TRUE(env.heatmapPriceKnown);
         if (priceFirst) grid();
         expectCarried();
         EXPECT_FALSE(c.priceFitter().priceCarry()) << "consumed";
@@ -509,6 +521,7 @@ TEST_F(PriceCameraTest, ASymbolSwitchIsNeverBoundedByThePreviousSymbolsRows) {
         EXPECT_GT(span(), 10 * before);
         frame();
     }
+    EXPECT_GT(unheld, 0) << "a switch to much finer rows is among them";
 }
 
 TEST_F(PriceCameraTest, DelayedTickInteractionFuzzBoundsEachStepAcrossZero) {

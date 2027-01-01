@@ -94,9 +94,14 @@ void ChartViewController::applyGpuLimits() {
 }
 
 // Until the symbol's own scale arrives the environment still holds the previous symbol's.
+// Until its price does, the stored window is the previous symbol's: the seed or carry replaces
+// it in one change, so a bound it does not fit leaves it and only withholds it from the heatmap.
 void ChartViewController::installPriceRange(const SpanLimits& limits) {
+    const bool pending = flags().reseedPrice;
     view_->setMaxPriceMagnitude(maxPriceMagnitude(limits.finestNativeTick,
-                                                  environment_.priceScaleCurrent() ? environment_.priceScale() : 0));
+                                                  environment_.priceScaleCurrent() ? environment_.priceScale() : 0),
+                                pending);
+    if (pending && !view_->representsPrices(view_->getMinPrice(), view_->getMaxPrice())) syncGpuView();
 }
 
 double ChartViewController::referencePriceNow() {
@@ -114,7 +119,7 @@ void ChartViewController::syncGpuView() {
     heatmap::gpu::ViewWindow view{static_cast<double>(start), static_cast<double>(end), view_->getMinPrice(),
                                   view_->getMaxPrice()};
     // Source admission uses the stored integer-ms span, never a rounded rest/glide.
-    sink_.setView(view, flags().priceKnown);
+    sink_.setView(view, flags().priceKnown && view_->representsPrices(view.priceLo, view.priceHi));
 }
 
 void ChartViewController::setGpuViewportSelf(qint64 start, qint64 end, double priceMin, double priceMax,

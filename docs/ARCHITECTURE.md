@@ -563,7 +563,9 @@ magnitude is 2^29 of the finest native row the heatmap holds (`HeatmapChartPort`
 price. Without held rows only int64 price units bound it. A symbol switch lifts the previous
 symbol's bound before the new price seeds or carries the view. `setViewport` keeps the current price window instead of one it cannot
 represent and applies the rest of the request, so every zoom, pan and fit still works from there;
-a drag preview stops at the same bound. A view already past a newly known bound moves inside it.
+a drag preview stops at the same bound. A view already past a newly known bound moves inside it. After a symbol switch the previous
+symbol's window instead stays, withheld from the heatmap, until the new price seeds or carries it
+in one change.
 
 `HeatmapResolution.hpp` holds the pure policy in integer price units: the preset
 ladder `{1, 2, 2.5, 5} x 10^k`, Manual preset offering (any preset some
