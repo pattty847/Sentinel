@@ -1216,3 +1216,147 @@ TEST(AgentApiSnapshots, MaxLivePageFitsTheExistingResponseCeiling) {
     EXPECT_LT(bytes.size(), 1024 * 1024);
     EXPECT_EQ(QJsonDocument::fromJson(bytes).object()["data"].toObject()["bars"].toArray().size(), 2000);
 }
+
+TEST(AgentApiSnapshots, LiveOneBtcGroupsKeepExactAmountsCountsIdsAndTimesAcrossPages) {
+    using Map = chart::LiveVolumeMap;
+    using Closed = sentinel::marketdata::VolumeGroupState;
+    using HourState = sentinel::marketdata::VolumeHourState;
+    constexpr qint64 hour = 1'577'923'200'000, unit = Map::unit;
+    const auto group = [&](uint32_t index, uint64_t first, uint32_t fills, int64_t satoshis, Closed state) {
+        Map::Group g;
+        g.hourMs = hour;
+        g.index = index;
+        g.fills = fills;
+        g.firstId = first;
+        g.lastId = first + fills - 1;
+        g.firstMs = hour + 900 + index;
+        g.lastMs = hour + 400 + index; // the last id is stamped earlier: both are reported as they are
+        g.open = g.close = 7'000'000;
+        g.high = 7'000'100;
+        g.low = 6'999'900;
+        g.satoshis = satoshis;
+        g.state = state;
+        return g;
+    };
+    const std::vector<Map::Group> groups{group(0, 4'000'000, 100'000, 100'000'000, Closed::Threshold),
+                                         group(1, 4'100'000, 1, 240'000'000, Closed::Threshold),
+                                         group(2, 4'100'001, 1, 99'999'999, Closed::Forming)};
+    Map::Hour earlier, current;
+    earlier.hourMs = hour - 3'600'000;
+    earlier.state = HourState::Unproved;
+    earlier.firstId = earlier.lastId = 3'999'999;
+    current.hourMs = hour;
+    current.state = HourState::Live;
+    current.groups = 3;
+    current.firstId = 4'000'000;
+    current.lastId = 4'100'001;
+    current.verifiedThrough = 4'100'001;
+    CandleSeriesBuffer buffer;
+    const Map::Delta hours[] = {{earlier, false, 0, 0, {}}, {current, false, 0, 0, groups}};
+    ASSERT_TRUE(buffer.updateVolume({11, 32, "live", 2, 3, false}, hours, true));
+    const qint64 first = buffer.volumeMap()->firstSlot() * unit;
+    Metadata meta;
+    meta.symbol = instrument::liveBtcVolume;
+    const auto page = [&](qint64 start, qint64 end, int limit) {
+        auto snapshot = captureCandles(buffer, meta.symbol, start, end, unit, limit, meta);
+        EXPECT_TRUE(snapshot);
+        return snapshot ? candlesJson(*snapshot)["data"].toObject() : QJsonObject{};
+    };
+    const auto one = page(first, first + 3 * unit, 1);
+    EXPECT_EQ(one["nextStartMs"].toInteger(), first + unit);
+    EXPECT_EQ(one["axis"].toString(), "volumeGroups");
+    EXPECT_EQ(one["interval"].toString(), "1 BTC");
+    EXPECT_EQ(one["product"].toString(), "BTC-USD");
+    EXPECT_EQ(one["satoshisPerGroup"].toInteger(), 100'000'000);
+    EXPECT_EQ(one["unitsPerSlot"].toInteger(), unit);
+    EXPECT_EQ(one["groups"].toInt(), 3);
+    EXPECT_EQ(one["separators"].toInt(), 0);
+    EXPECT_EQ(one["retainedGroups"].toInt(), 3);
+    EXPECT_FALSE(one["cropped"].toBool(true));
+    EXPECT_EQ(one["generation"].toString(), "11");
+    EXPECT_EQ(one["revision"].toString(), "32");
+    EXPECT_EQ(one["stream"].toString(), "live");
+    // A slot has no execution count, trade id divisor or duration, so none is offered.
+    for (const auto* absent : {"unitsPerExecution", "unitsPerTradeId", "ticks"}) EXPECT_FALSE(one.contains(absent)) << absent;
+    const auto a = one["bars"].toArray().at(0).toObject();
+    EXPECT_EQ(a["state"].toString(), "threshold");
+    EXPECT_EQ(a["trades"].toInteger(), 100'000); // above 65,535
+    EXPECT_EQ(a["satoshis"].toInteger(), 100'000'000);
+    EXPECT_EQ(a["firstTradeId"].toString(), "4000000");
+    EXPECT_EQ(a["lastTradeId"].toString(), "4099999");
+    EXPECT_EQ(a["firstMs"].toInteger(), hour + 900);
+    EXPECT_EQ(a["lastMs"].toInteger(), hour + 400);
+    EXPECT_EQ(a["exchangeMs"].toInteger(), hour + 900);
+    EXPECT_EQ(a["hourMs"].toInteger(), hour);
+    EXPECT_EQ(a["endMs"].toInteger() - a["startMs"].toInteger(), unit);
+    EXPECT_TRUE(a["closed"].toBool());
+    for (const auto* absent : {"coverage", "observed", "expected", "conflicts"}) EXPECT_FALSE(a.contains(absent)) << absent;
+    const auto rest = page(one["nextStartMs"].toInteger(), first + 3 * unit, 5)["bars"].toArray();
+    ASSERT_EQ(rest.size(), 2);
+    EXPECT_EQ(rest.at(0)["satoshis"].toInteger(), 240'000'000); // one whole fill, never split or rounded
+    EXPECT_EQ(rest.at(0)["trades"].toInteger(), 1);
+    EXPECT_EQ(rest.at(1)["state"].toString(), "forming");
+    EXPECT_EQ(rest.at(1)["satoshis"].toInteger(), 99'999'999);
+    EXPECT_FALSE(rest.at(1)["closed"].toBool(true));
+    const auto empty = page(first - 9 * unit, first, 4);
+    EXPECT_EQ(empty["axis"].toString(), "volumeGroups");
+    EXPECT_EQ(empty["revision"].toString(), "32");
+    EXPECT_TRUE(empty["bars"].toArray().isEmpty());
+    EXPECT_TRUE(empty["nextStartMs"].isNull());
+    // Another step, the tick series and the product are different series.
+    EXPECT_FALSE(captureCandles(buffer, meta.symbol, first, first + 3 * unit, 10'000, 10, meta));
+    EXPECT_FALSE(captureCandles(buffer, instrument::liveBtc, first, first + 3 * unit, unit, 10, meta));
+    // A separator is counted and never becomes a bar.
+    const std::vector<Map::Group> kept{groups[0]};
+    Map::Hour broken = current;
+    broken.state = HourState::Broken;
+    broken.groups = 1;
+    broken.verifiedThrough = 4'099'999;
+    const Map::Delta withdrawn[] = {{broken, false, 0, 1, {}}};
+    ASSERT_TRUE(buffer.updateVolume({11, 33, "live", 2, 1, false}, withdrawn, false));
+    const auto after = page(first, first + 9 * unit, 9);
+    EXPECT_EQ(after["revision"].toString(), "33");
+    EXPECT_EQ(after["groups"].toInt(), 1);
+    EXPECT_EQ(after["separators"].toInt(), 1);
+    EXPECT_EQ(after["bars"].toArray().size(), 1);
+    ViewportSnapshot view;
+    view.meta = meta;
+    view.meta.volume = VolumeSource{"live", 11, 33, 1, 1, 1, false};
+    view.candleTimeframeMs = unit;
+    const auto data = viewportJson(view)["data"].toObject();
+    for (const auto* field : {"axis", "interval", "product", "satoshisPerGroup", "unitsPerSlot", "groups", "separators"})
+        EXPECT_EQ(data[field], after[field]) << field;
+    EXPECT_FALSE(data.contains("unitsPerExecution"));
+    EXPECT_FALSE(data.contains("unitsPerTradeId"));
+    // The local key reads the current chart only and can never be asked for upstream.
+    const auto query = "symbol=TICK:VOLUME:BTC-USD&startMs=1&endMs=999999&timeframeMs=1000";
+    EXPECT_EQ(validateQuery({"GET", "/api/v1/candles", query}, meta.symbol).status, 200);
+    EXPECT_EQ(validateQuery({"GET", "/api/v1/candles", query}, "BTC-USD").status, 409);
+    EXPECT_EQ(validateQuery({"GET", "/api/v1/candles", query}, instrument::liveBtc).status, 409);
+    EXPECT_EQ(validateControl({"POST", "/api/v1/symbol", {}, R"({"symbol":"TICK:VOLUME:BTC-USD"})"}, {}).status, 422);
+}
+
+TEST(AgentApiSnapshots, MaxLiveVolumePageFitsTheExistingResponseCeiling) {
+    CandleSnapshot page;
+    page.meta.symbol = instrument::liveBtcVolume;
+    page.meta.volume = VolumeSource{"syncing", UINT64_MAX, UINT64_MAX, 32'768, 4'096, 250'000, true};
+    page.timeframeMs = instrument::unitsPerVolumeSlot;
+    for (int i = 0; i < 2000; ++i) {
+        const qint64 end = (qint64(3) << 31) * page.timeframeMs - i * page.timeframeMs; // the last permitted slot
+        CandleRow row{end - page.timeframeMs, end, 999999999999.1234, 9999999999999.123,
+                      99999999999.123456, 999999999999.1234, 12345678901.123456, true, 0, 1'797'555'555'123};
+        sentinel::marketdata::VolumeGroup g;
+        g.hourMs = 1'797'555'600'000;
+        g.fills = 250'000;
+        g.firstId = 9'007'151'253'000 - 250'000;
+        g.lastId = 9'007'151'253'999;
+        g.firstMs = g.lastMs = 1'797'555'555'123;
+        g.satoshis = INT64_MAX / 4;
+        g.state = sentinel::marketdata::VolumeGroupState::Threshold;
+        row.group = g;
+        page.bars.push_back(row);
+    }
+    const auto bytes = jsonBytes(candlesJson(page));
+    EXPECT_LT(bytes.size(), 1024 * 1024);
+    EXPECT_EQ(QJsonDocument::fromJson(bytes).object()["data"].toObject()["bars"].toArray().size(), 2000);
+}

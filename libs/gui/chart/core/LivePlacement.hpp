@@ -58,10 +58,18 @@ public:
     // positions) places nothing on the pair's axis, and the pair's own live edge may not be
     // known yet. The clock places it, as it does a first seed; span and follow-live stay.
     void placeAtClock();
-    // A local live grid has no clock or book seed. Only its first
-    // agreeing observation may establish a price.
-    void enterLiveTicks(int64_t step);
-    void leaveLiveTicks();
+    // A local live series (trade ID grid or 1 BTC slots) has no clock or book
+    // seed. Only its first agreeing observation may establish a price. The
+    // clock view is saved once, on the way in from a clock chart: a change
+    // between two local series keeps the original.
+    void enterLiveSeries(int64_t step);
+    // Restores the saved clock view. True when that view was a valid detached
+    // one: a window the user chose, which the clock must not replace.
+    bool leaveLiveSeries();
+    // Back on a pair's clock chart after a local series. The same product with
+    // a detached clock view keeps exactly that window. A followed view, a view
+    // that was never valid and any other product are placed at the clock.
+    void returnFromLiveSeries(bool sameProduct);
     void bootstrapGpuTimeView();
     qint64 gpuInitialSpanMs(double widthPx) const;
     void enableAutoScroll(bool enabled);
@@ -86,12 +94,17 @@ signals:
 private:
     void seedPrice(double bestBid, double bestAsk);
     void observedTicksChanged(const ICandleSource* source);
+    void observedVolumeChanged(const ICandleSource* source); // LiveVolumePlacement.cpp
+    void unpriced();
     struct ClockView {
         int64_t start, end;
         double low, high;
         bool follow, autoScale, lock;
     };
     std::optional<ClockView> clockView_;
+    // The 1 BTC series has been placed on real slots since it was entered. An
+    // empty series later does not clear it: unpriced is not unpositioned.
+    bool volumePlaced_ = false;
     int64_t initialLiveEndMs() const;
     int64_t clockViewEndMs(int64_t span) const;
     bool acceptTradeTime(int64_t timeMs);

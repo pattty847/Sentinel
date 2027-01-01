@@ -30,12 +30,20 @@ std::optional<CandleSnapshot> captureCandles(const CandleSeriesBuffer& buffer,
         if (const auto* window = buffer.tickWindow(timeframeMs))
             out.meta.ticks = TickSource{window->stream, window->generation, window->revision};
     }
+    const auto* map = instrument::liveVolume(symbol) ? buffer.volumeMap() : nullptr;
+    if (const auto* window = map ? buffer.volumeWindow() : nullptr)
+        out.meta.volume = VolumeSource{window->stream, window->generation, window->revision,
+            qint64(map->positions() - map->separators()), qint64(map->separators()),
+            qint64(window->retained), window->cropped};
     out.bars.reserve(bars.size());
     for (const auto& b : bars) {
         if (!std::isfinite(b.open) || !std::isfinite(b.high) || !std::isfinite(b.low) ||
             !std::isfinite(b.close) || !std::isfinite(b.volume)) continue;
         out.bars.push_back({b.timeStartMs, b.timeEndMs, b.open, b.high, b.low,
-                            b.close, b.volume, b.isClosed, b.seq, b.exchangeMs, b.ticks});
+                            b.close, b.volume, b.isClosed, b.seq, b.exchangeMs, b.ticks, {}});
+        // The real group of the slot: exact amount, whole count, ids and both times.
+        if (const auto* group = map ? map->at(b.timeStartMs / chart::LiveVolumeMap::unit).group : nullptr)
+            out.bars.back().group = *group;
     }
     if (hasMore) out.nextStartMs = nextStartMs;
     return out;

@@ -80,7 +80,7 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
         repoint();
     });
     QObject::connect(&view, &ChartViewController::timeframeChanged, &item, [this] {
-        if (instrument::liveTicks(view_.session().symbol)) {
+        if (instrument::liveSeries(view_.session().symbol)) {
             clockWindow_ = {};
             repoint();
         }
@@ -108,7 +108,7 @@ void ChartInputRouter::select(const QString& symbol) {
     cancel();
     editor.disarm();
     clockWindow_ = {};
-    drawings_.select(instrument::liveTicks(symbol) ? QString{} : symbol);
+    drawings_.select(instrument::liveSeries(symbol) ? QString{} : symbol);
     drawings_.unit=PriceUnits::instance().unitFor(symbol);
     editor.refresh();
     repoint(); // the new symbol's display unit

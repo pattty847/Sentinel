@@ -372,8 +372,15 @@ TEST_F(ChartTest, ConfirmedLeaseTypedHeaderAndRealMenuKeepTimeAndPriceTicksSepar
     EXPECT_EQ(header->timeframes().size(), 8);
     emit source->subscriptionAcknowledged(btc);
     settle();
-    ASSERT_EQ(header->timeframes().size(), 11);
-    EXPECT_EQ(header->timeframes().last().toString(), "1000T");
+    // Every earlier choice in its place, then the one quantity (test_live_volume_chart.cpp).
+    const QVariantList choices = header->timeframes();
+    ASSERT_EQ(choices.size(), 12);
+    const qint64 clocks[] = {100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000};
+    for (int i = 0; i < 8; ++i) EXPECT_EQ(choices[i].toLongLong(), clocks[i]) << i;
+    EXPECT_EQ(choices[8].toString(), "10T");
+    EXPECT_EQ(choices[9].toString(), "100T");
+    EXPECT_EQ(choices[10].toString(), "1000T");
+    EXPECT_EQ(choices[11].toString(), "1 BTC");
     EXPECT_TRUE(header->strip()->property("showTfAll").toBool());
     EXPECT_NE(header->control("headerTimeframe10T"), nullptr);
     header->selectTimeframe(10'000);

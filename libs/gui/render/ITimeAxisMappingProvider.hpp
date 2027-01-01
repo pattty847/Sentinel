@@ -3,6 +3,7 @@
 
 #include "ChartRaster.hpp"
 #include "TimeAxisMapping.hpp"
+#include "../models/ChartInstrument.hpp"
 #include <QPointF>
 #include <QRectF>
 #include <QtPlugin>
@@ -14,6 +15,7 @@ struct MappingFrameContext {
     QRectF surfaceBounds;
     double surfaceDpr = 1.0;
     qint64 activeTimeframeMs = 0;
+    instrument::PositionAxis axis = instrument::PositionAxis::Time; // of the chart this frame drew
 
     bool viewportValid = false;
     qint64 viewportTimeStart = 0; // epoch ms on every axis

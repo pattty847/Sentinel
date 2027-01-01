@@ -9,6 +9,7 @@
 #include <vector>
 #include "../render/heatmap/HeatmapWalls.hpp"
 #include "../models/ChartInterval.hpp"
+#include "marketdata/ExecutionVolumeGroups.hpp"
 
 namespace AgentApi {
 
@@ -63,6 +64,16 @@ struct TickSource {
     QString stream;
     quint64 generation, revision;
 };
+// The live 1 BTC series behind a reply. One revision owns the groups, their
+// slots and the separators together: a page of another revision is stale.
+struct VolumeSource {
+    QString stream;
+    quint64 generation = 0, revision = 0;
+    qint64 groups = 0;     // priced groups the chart holds
+    qint64 separators = 0; // unpriced slots between or after them. Each hides an unknown number of trades
+    qint64 retained = 0;   // groups the worker retains, delivered or not
+    bool cropped = false;  // some retained groups are outside the delivered window
+};
 struct Metadata {
     QString sessionId;
     QString symbol;
@@ -72,6 +83,7 @@ struct Metadata {
     QString coverage = "unknown";
     bool truncated = false;
     std::optional<TickSource> ticks{};
+    std::optional<VolumeSource> volume{};
 };
 
 struct StateSnapshot {
@@ -148,6 +160,7 @@ struct CandleRow {
     qint64 seq = 0;
     qint64 exchangeMs = 0; // first observed execution, on a non-clock axis only
     TradeIdCoverage ticks{};
+    std::optional<sentinel::marketdata::VolumeGroup> group{}; // the live 1 BTC series only
 };
 struct CandleSnapshot {
     Metadata meta;

@@ -16,6 +16,9 @@ namespace chart::candle_readout {
 struct Reading {
     State state = State::Idle;
     CandleBar bar; // Bar only
+    // The live 1 BTC series only: the real group behind the bar, or why a slot has none.
+    std::optional<LiveVolumeMap::Group> group;
+    std::optional<LiveVolumeMap::Gap> gap;
 };
 // `scratch` keeps its capacity between calls.
 Reading read(const ICandleSource* source, const QString& symbol, int64_t timeframeMs, double timeMs,
@@ -43,10 +46,20 @@ QString formatPrice(double price, double step, sentinel::PriceDisplayUnit unit);
 QString formatChange(double open, double close, int& direction);
 // Base units, two decimals and grouped ("1,234.50"); more decimals for a small size, k/M/B from a million.
 QString formatVolume(double volume);
-Text format(const CandleBar& bar, double rowTick, sentinel::PriceDisplayUnit unit, const QString& baseUnit);
+Text format(const CandleBar& bar, double rowTick, sentinel::PriceDisplayUnit unit, const QString& baseUnit,
+            bool cents = false);
 
 QString timeframeLabel(int64_t timeframeMs, bool executions); // as the header's timeframe buttons
+// The interval as the header names it. The 1 BTC series is a quantity: its slot step is never shown.
+QString intervalLabel(const QString& symbol, int64_t timeframeMs);
 QString tickNote(State state, const TradeIdCoverage& coverage, int64_t step);
+// 1 BTC hover detail. A group: its whole trade count and how it closed. A slot
+// without a group: why it has no price. Nothing is estimated.
+QString volumeNote(const Reading& reading);
+// The exchange times of a group's first and last execution in id order, in
+// UTC. The last may be the earlier one. Empty without a group.
+QString volumeTimes(const Reading& reading);
+QString volumeAmount(int64_t satoshis); // "1.00000001 BTC": exact, never rounded to 1.00
 QString baseUnit(const QString& symbol);                      // "BTC" of "BTC-USD"; empty when unknown
 
 } // namespace chart::candle_readout

@@ -2,6 +2,7 @@
 #include "chart/core/ChartNumberFormat.hpp"
 #include "chart/core/CandleInterval.hpp"
 #include "chart/core/Crosshair.hpp"
+#include "chart/core/LiveVolumePolicy.hpp"
 #include "models/ChartInstrument.hpp"
 #include <algorithm>
 #include <cmath>
@@ -12,7 +13,24 @@ bool drawable(const CandleBar& bar) {
     return std::isfinite(bar.open) && std::isfinite(bar.high) && std::isfinite(bar.low) && std::isfinite(bar.close) &&
            std::isfinite(bar.volume) && bar.volume >= 0;
 }
+// A slot of the 1 BTC series: its group, or the reason it has no price.
+// A separator never borrows a neighbour and nothing is read through it.
+void readVolume(const ICandleSource& source, int64_t t, Reading& out) {
+    const auto* map = source.volumeMap();
+    const auto slot = map ? LiveVolumeMap::slotAt(double(t)) : std::nullopt;
+    out.group.reset();
+    out.gap.reset();
+    if (!slot) return;
+    const auto entry = map->at(*slot);
+    if (entry.kind == LiveVolumeMap::Entry::Kind::Group) out.group = *entry.group;
+    else if (entry.kind == LiveVolumeMap::Entry::Kind::Gap) out.gap = entry.gap;
+    if (out.state == State::Bar && !out.group) out.state = State::Unknown;
+    if (out.state != State::Bar)
+        out.state = out.gap ? State::Unavailable : *slot >= map->endSlot() && map->positions() ? State::Future : State::Unknown;
+}
+
 State missing(const ICandleSource& source, const QString& symbol, int64_t timeframeMs, int64_t t, int64_t nowMs) {
+    if (instrument::liveVolume(symbol)) return State::Unknown; // readVolume decides
     if (instrument::liveTicks(symbol)) {
         using Issue = CandleSeriesBuffer::TickIssue;
         switch (source.tickIssue(timeframeMs, t)) {
@@ -44,24 +62,48 @@ QString grouped(double value, int decimals) {
     const int n = crosshair::formatPrice(value, std::pow(10.0, -decimals), {}, text);
     return QString::fromLatin1(text, n);
 }
+
+Reading readBar(const ICandleSource& source, const QString& symbol, int64_t timeframeMs, int64_t t,
+                std::vector<CandleBar>& scratch, int64_t nowMs) {
+    scratch.clear();
+    // By start time; two intervals back also reaches a calendar bar longer than its nominal interval.
+    source.visibleBars(symbol, timeframeMs, t - 2 * timeframeMs, t + 1, scratch);
+    for (auto bar = scratch.rbegin(); bar != scratch.rend(); ++bar) {
+        if (bar->timeStartMs > t || t >= bar->timeEndMs) continue;
+        if (!drawable(*bar)) return {State::Unknown, {}, {}, {}};
+        if (!drawsCandle(timeframeMs, bar->volume)) return {State::Quiet, {}, {}, {}};
+        return {State::Bar, *bar, {}, {}};
+    }
+    return {missing(source, symbol, timeframeMs, t, nowMs), {}, {}, {}};
+}
+
+// The exchange clock in UTC to the millisecond: "23:59:58.250".
+QString utcClock(int64_t ms) {
+    char text[crosshair::kTextCap];
+    const int n = crosshair::formatTime(double(ms), 1, 0, text, true);
+    return QString::fromLatin1(text, n);
+}
+
+QString gapNote(LiveVolumeMap::Gap gap) {
+    switch (gap) {
+    case LiveVolumeMap::Gap::Missing: return QStringLiteral("Missing trades · No candle");
+    case LiveVolumeMap::Gap::Unverified: return QStringLiteral("Hour start not verified · No candle");
+    case LiveVolumeMap::Gap::Closing: return QStringLiteral("Hour's last trades not confirmed · No candle");
+    case LiveVolumeMap::Gap::Withdrawn: return QStringLiteral("Trades out of order across the hour · No candle");
+    }
+    return {};
+}
 } // namespace
 
 Reading read(const ICandleSource* source, const QString& symbol, int64_t timeframeMs, double timeMs,
              std::vector<CandleBar>& scratch, int64_t nowMs) {
-    const double limit = instrument::liveTicks(symbol) ? 0x1.fffffffffffffp52 : 1e15;
+    const double limit = instrument::liveSeries(symbol) ? 0x1.fffffffffffffp52 : 1e15;
     if (!source || !source->available() || timeframeMs <= 0 || !std::isfinite(timeMs) || std::abs(timeMs) > limit)
-        return {State::Unknown, {}};
+        return {State::Unknown, {}, {}, {}};
     const auto t = int64_t(std::floor(timeMs));
-    scratch.clear();
-    // By start time; two intervals back also reaches a calendar bar longer than its nominal interval.
-    source->visibleBars(symbol, timeframeMs, t - 2 * timeframeMs, t + 1, scratch);
-    for (auto bar = scratch.rbegin(); bar != scratch.rend(); ++bar) {
-        if (bar->timeStartMs > t || t >= bar->timeEndMs) continue;
-        if (!drawable(*bar)) return {State::Unknown, {}};
-        if (!drawsCandle(timeframeMs, bar->volume)) return {State::Quiet, {}};
-        return {State::Bar, *bar};
-    }
-    return {missing(*source, symbol, timeframeMs, t, nowMs), {}};
+    auto reading = readBar(*source, symbol, timeframeMs, t, scratch, nowMs);
+    if (instrument::liveVolume(symbol)) readVolume(*source, t, reading);
+    return reading;
 }
 
 std::optional<CandleBar> guideCandle(const ICandleSource* source, const QString& symbol, int64_t timeframeMs,
@@ -115,10 +157,10 @@ QString formatVolume(double volume) {
     return grouped(volume, decimals);
 }
 
-Text format(const CandleBar& bar, double rowTick, sentinel::PriceDisplayUnit unit, const QString& base) {
+Text format(const CandleBar& bar, double rowTick, sentinel::PriceDisplayUnit unit, const QString& base, bool cents) {
     Text out;
     out.change = formatChange(bar.open, bar.close, out.direction);
-    double step = bar.ticks.expected ? 0.01 : priceStep(rowTick, bar.close, unit);
+    double step = bar.ticks.expected || cents ? 0.01 : priceStep(rowTick, bar.close, unit);
     // A signed move can fit within one rounding cell. The same precision
     // applies to all four prices, even when the chart's rows are coarse.
     if (out.direction != 0) {
@@ -146,6 +188,37 @@ QString timeframeLabel(int64_t ms, bool executions) {
     if (ms < 3600000) return QString::number(ms / 60000) + u'm';
     if (ms < 86400000) return QString::number(ms / 3600000) + u'h';
     return QString::number(ms / 86400000) + u'D';
+}
+
+QString intervalLabel(const QString& symbol, int64_t ms) {
+    if (instrument::liveVolume(symbol)) return QStringLiteral("1 BTC");
+    return timeframeLabel(ms, instrument::executionAxis(symbol));
+}
+
+QString volumeAmount(int64_t satoshis) {
+    char text[24];
+    const int n = live_volume::formatBtc(satoshis, text);
+    return QString::fromLatin1(text, n) + QStringLiteral(" BTC");
+}
+
+QString volumeNote(const Reading& reading) {
+    if (reading.gap) return gapNote(*reading.gap);
+    if (reading.state != State::Bar || !reading.group) return {};
+    using Closed = sentinel::marketdata::VolumeGroupState;
+    const auto& g = *reading.group;
+    QString closed;
+    switch (g.state) {
+    case Closed::Threshold: closed = QStringLiteral("Complete"); break;
+    case Closed::Forming: closed = QStringLiteral("Forming"); break;
+    case Closed::Short: closed = QStringLiteral("Short · Hour ended"); break;
+    }
+    const auto count = grouped(double(g.fills), 0) + (g.fills == 1 ? QStringLiteral(" trade") : QStringLiteral(" trades"));
+    return count + QStringLiteral(" · ") + closed;
+}
+
+QString volumeTimes(const Reading& reading) {
+    if (reading.state != State::Bar || !reading.group) return {};
+    return QStringLiteral("%1 → %2 UTC").arg(utcClock(reading.group->firstMs), utcClock(reading.group->lastMs));
 }
 
 QString tickNote(State state, const TradeIdCoverage& coverage, int64_t step) {

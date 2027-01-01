@@ -487,3 +487,212 @@ TEST_F(LiveReadout, UnknownPastCannotMaskALaterKnownProblemInTheSameView) {
     EXPECT_EQ(buffer.visibleTickIssue(hundred, 11 * hundred, 14 * hundred), Issue::Partial);
     EXPECT_EQ(read(13 * hundred).bar.ticks.observed, 99);
 }
+
+// ---- The live 1 BTC series: invented groups, the real buffer, source and readout text. ----
+namespace {
+using Map = chart::LiveVolumeMap;
+using VolumeState = sentinel::marketdata::VolumeGroupState;
+using HourState = sentinel::marketdata::VolumeHourState;
+constexpr int64_t kHour = 3'600'000, kBtcSat = 100'000'000;
+constexpr int64_t kMidnight = 1'577'923'200'000; // 2020-01-02T00:00:00Z
+
+Map::Group volumeGroup(int64_t hour, uint32_t index, uint64_t firstId, uint32_t fills, int64_t satoshis,
+                       VolumeState state = VolumeState::Threshold) {
+    Map::Group g;
+    g.hourMs = hour;
+    g.index = index;
+    g.fills = fills;
+    g.firstId = firstId;
+    g.lastId = firstId + fills - 1;
+    g.firstMs = g.lastMs = hour + kHour - 500;
+    g.open = 7'000'010;
+    g.high = 7'000'025;
+    g.low = 7'000'001;
+    g.close = 7'000'020;
+    g.satoshis = satoshis;
+    g.state = state;
+    return g;
+}
+Map::Hour volumeHour(int64_t hour, HourState state, uint64_t firstId, uint64_t lastId, uint32_t groups,
+                     std::optional<uint64_t> verified = {}) {
+    Map::Hour h;
+    h.hourMs = hour;
+    h.state = state;
+    h.groups = groups;
+    h.firstId = firstId;
+    h.lastId = lastId;
+    h.firstMs = hour + 1;
+    h.verifiedThrough = verified;
+    return h;
+}
+struct VolumeReadout : testing::Test {
+    const QString& key = instrument::liveBtcVolume;
+    const int64_t before = kMidnight - kHour; // 23:00 the day before
+    CandleSeriesBuffer buffer;
+    CandleBufferSource source;
+    std::vector<CandleBar> scratch;
+    quint64 revision = 0;
+    int notices = 0;
+    void SetUp() override {
+        source.setBuffer(&buffer);
+        QObject::connect(&buffer, &CandleSeriesBuffer::candlesDirty, &buffer,
+                         [this](const QString& symbol, int64_t step, qint64, qint64) {
+            notices += symbol == key && step == Map::unit;
+        });
+    }
+    bool publish(std::initializer_list<Map::Delta> hours, bool reset = false, std::optional<uint64_t> anchor = {}) {
+        const std::vector<Map::Delta> list(hours);
+        return buffer.updateVolume({7, ++revision, "live", list.size(), 0, false}, list, reset, anchor);
+    }
+    candle_readout::Reading at(int64_t slot, double fraction = .5) {
+        return candle_readout::read(&source, key, Map::unit, (double(slot) + fraction) * Map::unit, scratch, 0);
+    }
+    int64_t slotOf(uint64_t id) const { return buffer.volumeMap()->slotOf(id).value_or(-1); }
+};
+} // namespace
+
+// volume-client-checks.md: 0.99999999 BTC forming, withdrawn by a passive hour
+// change, then returned as a witnessed short close beside a 1.00000001 BTC bar.
+TEST_F(VolumeReadout, AStateOnlyCorrectionChangesWhatAStationaryPointerReads) {
+    const std::vector<Map::Group> forming{volumeGroup(before, 0, 11, 1, 99'999'999, VolumeState::Forming)};
+    ASSERT_TRUE(publish({{volumeHour(before, HourState::Live, 11, 11, 1, 11), false, 0, 0, forming}}, true));
+    const int64_t slot = slotOf(11);
+    const auto open = at(slot);
+    ASSERT_EQ(open.state, State::Bar);
+    EXPECT_EQ(candle_readout::intervalLabel(key, Map::unit), "1 BTC"); // never "1T" or a duration
+    EXPECT_EQ(candle_readout::volumeAmount(open.group->satoshis), "0.99999999 BTC");
+    EXPECT_EQ(candle_readout::formatVolume(open.bar.volume), "1.00"); // the ordinary formatter would round it
+    EXPECT_EQ(candle_readout::volumeNote(open), "1 trade · Forming");
+    EXPECT_EQ(candle_readout::volumeTimes(open), "23:59:59.500 → 23:59:59.500 UTC");
+    EXPECT_FALSE(open.bar.isClosed);
+    EXPECT_EQ(open.bar.exchangeMs, kMidnight - 500);
+    EXPECT_EQ(open.bar.ticks.expected, 0); // no tick coverage is claimed for a group
+    EXPECT_EQ(candle_readout::format(open.bar, 0, {}, "BTC", true).close, "70,000.20");
+
+    // Straight to the final projection in one publication: same price, amount and id.
+    auto closed = forming;
+    closed[0].state = VolumeState::Short;
+    const std::vector<Map::Group> next{volumeGroup(kMidnight, 0, 12, 1, 100'000'001)};
+    const int seen = notices;
+    ASSERT_TRUE(publish({{volumeHour(before, HourState::Complete, 11, 11, 1, 11), false, 0, 0, closed},
+                         {volumeHour(kMidnight, HourState::Live, 12, 12, 1, 12), false, 0, 0, next}}));
+    EXPECT_GT(notices, seen);
+    const auto shortClose = at(slot);
+    ASSERT_EQ(shortClose.state, State::Bar);
+    EXPECT_EQ(shortClose.bar.open, open.bar.open);
+    EXPECT_EQ(shortClose.bar.close, open.bar.close);
+    EXPECT_EQ(shortClose.bar.volume, open.bar.volume);
+    EXPECT_NE(shortClose.group, open.group); // what the readout compares, beside the prices
+    EXPECT_TRUE(shortClose.bar.isClosed);
+    EXPECT_EQ(candle_readout::volumeNote(shortClose), "1 trade · Short · Hour ended");
+    EXPECT_EQ(candle_readout::volumeTimes(shortClose), candle_readout::volumeTimes(open));
+    const auto over = at(slot + 1);
+    EXPECT_EQ(candle_readout::volumeAmount(over.group->satoshis), "1.00000001 BTC");
+    EXPECT_EQ(candle_readout::volumeNote(over), "1 trade · Complete");
+    EXPECT_EQ(candle_readout::volumeTimes(over), "00:59:59.500 → 00:59:59.500 UTC");
+    EXPECT_EQ(at(slot + 2).state, State::Future);
+    EXPECT_EQ(candle_readout::volumeNote(at(slot + 2)), "");
+    EXPECT_EQ(candle_readout::volumeTimes(at(slot + 2)), "");
+    EXPECT_EQ(at(slot - 1).state, State::Unknown);
+}
+
+TEST_F(VolumeReadout, AWithdrawnGroupLeavesNoPriceAmountOrTimeAndASeparatorSaysWhy) {
+    const std::vector<Map::Group> closed{volumeGroup(before, 0, 10, 1, kBtcSat)};
+    const std::vector<Map::Group> forming{volumeGroup(before, 1, 11, 1, 99'999'999, VolumeState::Forming)};
+    const std::vector<Map::Group> both{closed[0], forming[0]};
+    ASSERT_TRUE(publish({{volumeHour(before, HourState::Live, 10, 11, 2, 11), false, 0, 0, both}}, true));
+    const int64_t slot = slotOf(11);
+    ASSERT_EQ(at(slot).state, State::Bar);
+    // The hour passes with no trade: the open group is withheld, not closed.
+    ASSERT_TRUE(publish({{volumeHour(before, HourState::Broken, 10, 11, 1, 11), false, 0, 1, {}}}));
+    const auto gone = at(slot);
+    EXPECT_EQ(gone.state, State::Unavailable);
+    EXPECT_FALSE(gone.group);
+    EXPECT_EQ(gone.bar.close, 0);
+    EXPECT_EQ(gone.bar.exchangeMs, 0);
+    EXPECT_EQ(candle_readout::volumeNote(gone), "Hour's last trades not confirmed · No candle");
+    EXPECT_EQ(candle_readout::volumeTimes(gone), ""); // no time is read over an unpriced slot
+    CandleBar newest;
+    ASSERT_TRUE(buffer.newestBar(key, Map::unit, newest));
+    EXPECT_EQ(newest.timeStartMs, (slot - 1) * Map::unit); // the newest price is the closed group, not the gap
+    EXPECT_EQ(buffer.pricedTickStep(), Map::unit);
+    // Each kind of unpriced range names its own reason. None names a count.
+    const std::vector<Map::Group> later{volumeGroup(kMidnight + kHour, 0, 40, 1, kBtcSat)};
+    ASSERT_TRUE(publish({{volumeHour(before, HourState::Broken, 10, 20, 1, 10), false, 0, 1, {}},
+                         {volumeHour(kMidnight + kHour, HourState::Live, 40, 40, 1, 40), false, 0, 0, later}}));
+    EXPECT_EQ(candle_readout::volumeNote(at(slot)), "Missing trades · No candle");
+    EXPECT_EQ(slotOf(40), slot + 1);
+    ASSERT_TRUE(publish({{volumeHour(before, HourState::Complete, 10, 10, 1, 10), false, 0, 1, {}},
+                         {volumeHour(kMidnight, HourState::Unproved, 11, 39, 0), false, 0, 0, {}}}));
+    EXPECT_EQ(candle_readout::volumeNote(at(slot)), "Hour start not verified · No candle");
+    ASSERT_TRUE(publish({{volumeHour(kMidnight, HourState::Withdrawn, 11, 39, 0), false, 0, 0, {}}}));
+    EXPECT_EQ(candle_readout::volumeNote(at(slot)), "Trades out of order across the hour · No candle");
+    for (const double fraction : {0.0, 0.5, 0.999}) EXPECT_FALSE(at(slot, fraction).group) << fraction;
+    EXPECT_EQ(at(slot - 1, 0.999).group->firstId, 10u);
+    EXPECT_EQ(at(slot + 1, 0.0).group->firstId, 40u);
+    // Retired: nothing of the series can be read, drawn or carried into another one.
+    buffer.clearVolume();
+    EXPECT_EQ(at(slot - 1).state, State::Unknown);
+    EXPECT_FALSE(buffer.newestBar(key, Map::unit, newest));
+    EXPECT_EQ(buffer.pricedTickStep(), 0);
+    EXPECT_EQ(buffer.oldestTimeMs(key, Map::unit), 0);
+    EXPECT_FALSE(publish({{volumeHour(before, HourState::Complete, 10, 10, 1, 10), false, 0, 1, {}}}));
+}
+
+TEST_F(VolumeReadout, WholeCountsExactAmountsAndIdOrderTimesAreReadAsDelivered) {
+    auto many = volumeGroup(kMidnight, 0, 4'000'000, 100'000, kBtcSat);
+    many.firstMs = kMidnight + 1000;
+    many.lastMs = kMidnight + 3'000'970;
+    auto whole = volumeGroup(kMidnight, 1, 4'100'000, 1, 240'000'000);
+    auto reversed = volumeGroup(kMidnight, 2, 4'100'001, 3, 100'000'001);
+    reversed.firstMs = kMidnight + 3'100'900;
+    reversed.lastMs = kMidnight + 3'100'200; // the last id carries the earlier stamp
+    const std::vector<Map::Group> groups{many, whole, reversed};
+    ASSERT_TRUE(publish({{volumeHour(kMidnight, HourState::Live, 4'000'000, 4'100'003, 3, 4'100'003), false, 0, 0, groups}}, true));
+    const int64_t slot = slotOf(4'050'000);
+    EXPECT_EQ(candle_readout::volumeNote(at(slot)), "100,000 trades · Complete");
+    EXPECT_EQ(candle_readout::volumeTimes(at(slot)), "00:00:01.000 → 00:50:00.970 UTC");
+    EXPECT_EQ(candle_readout::volumeAmount(at(slot).group->satoshis), "1.00 BTC");
+    EXPECT_EQ(candle_readout::volumeAmount(at(slot + 1).group->satoshis), "2.40 BTC");
+    EXPECT_EQ(candle_readout::volumeNote(at(slot + 2)), "3 trades · Complete");
+    EXPECT_EQ(candle_readout::volumeTimes(at(slot + 2)), "00:51:40.900 → 00:51:40.200 UTC");
+    EXPECT_EQ(at(slot + 1).bar.timeEndMs - at(slot + 1).bar.timeStartMs, Map::unit); // 2.4 BTC, one equal slot
+    EXPECT_EQ(at(slot + 2).bar.exchangeMs, reversed.firstMs);
+    // Pages are positions of one revision. The other live series and every clock path stay apart.
+    std::vector<CandleBar> page;
+    bool more = false;
+    qint64 next = 0;
+    ASSERT_TRUE(buffer.getBoundedSlice(key, Map::unit, slot * Map::unit, (slot + 3) * Map::unit, 2, page, more, next));
+    EXPECT_EQ(page.size(), 2u);
+    EXPECT_TRUE(more);
+    EXPECT_EQ(next, (slot + 2) * Map::unit);
+    ASSERT_TRUE(buffer.getBoundedSlice(key, Map::unit, 0, slot * Map::unit, 2, page, more, next));
+    EXPECT_TRUE(page.empty());
+    EXPECT_FALSE(buffer.getBoundedSlice(key, 10'000, 0, INT64_MAX, 2, page, more, next));
+    EXPECT_FALSE(buffer.getBoundedSlice(instrument::liveBtc, Map::unit, 0, INT64_MAX, 2, page, more, next));
+    EXPECT_FALSE(buffer.tickWindow(Map::unit));
+    buffer.applyUpdate(key, Map::unit, bar(slot * Map::unit, 1, 1, 1, 1, 1, Map::unit), 1, true);
+    buffer.applyHistory(key, Map::unit, {bar(slot * Map::unit, 2, 2, 2, 2, 1, Map::unit)}, 0, INT64_MAX / 2);
+    buffer.replaceObserved(key, Map::unit, {bar(slot * Map::unit, 3, 3, 3, 3, 1, Map::unit)},
+                           {{slot * Map::unit, (slot + 1) * Map::unit, StockSession::Kind::Premarket}});
+    EXPECT_TRUE(buffer.sessions(key, Map::unit).empty()) << "a vendor snapshot brings neither candles nor stock hours";
+    EXPECT_FALSE(buffer.extendObserved(key, Map::unit, {bar((slot + 9) * Map::unit, 3, 3, 3, 3, 1, Map::unit)}));
+    EXPECT_EQ(buffer.coverage(key, Map::unit), nullptr);
+    EXPECT_DOUBLE_EQ(at(slot).bar.close, 70'000.20);
+    EXPECT_EQ(candle_readout::read(&source, instrument::liveBtc, Map::unit, double(slot * Map::unit), scratch, 0).state,
+              State::Unknown);
+    EXPECT_EQ(candle_readout::read(&source, kBtc, Map::unit, double(slot * Map::unit), scratch, 0).state, State::Unknown);
+}
+
+// The vertical guide and the drawing magnet both take their candle from guideCandle. A slot is a
+// place, not a time, so neither may stand on a group that the legend reads.
+TEST_F(VolumeReadout, AGroupIsReadButOffersNoTimeToTheGuideOrTheMagnet) {
+    const std::vector<Map::Group> groups{volumeGroup(kMidnight, 0, 10, 1, kBtcSat)};
+    ASSERT_TRUE(publish({{volumeHour(kMidnight, HourState::Live, 10, 10, 1, 10), false, 0, 0, groups}}, true));
+    const int64_t slot = slotOf(10);
+    ASSERT_EQ(at(slot).state, State::Bar);
+    ASSERT_GT(at(slot).bar.volume, 0);
+    const double middle = (double(slot) + .5) * Map::unit;
+    EXPECT_FALSE(candle_readout::guideCandle(&source, key, Map::unit, middle, scratch));
+    EXPECT_EQ(candle_readout::guideBar(&source, key, Map::unit, middle, scratch), crosshair::Bar{});
+}

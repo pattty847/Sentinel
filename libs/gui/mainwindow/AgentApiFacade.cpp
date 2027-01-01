@@ -124,7 +124,7 @@ void AgentApiFacade::setupGuiApiServer() {
                                                     [this](const heatmap::WallQuery& query,
                                                            std::function<void(heatmap::WallsSnapshot)> complete) {
                                                         auto* renderer = m_context.renderer();
-                                                        if (!renderer || !renderer->gpuHeatmapLayer() || instrument::liveTicks(m_context.currentSymbol())) {
+                                                        if (!renderer || !renderer->gpuHeatmapLayer() || instrument::liveSeries(m_context.currentSymbol())) {
                                                             heatmap::WallsSnapshot unavailable;
                                                             unavailable.status = 503;
                                                             complete(std::move(unavailable));
@@ -300,7 +300,10 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
     if (portOk && port > 0 && port <= 65535) s.serverPort = port;
     if (m_context.serverConfigReady())
         AgentApi::applyAdvertisedServerConfig(s, GuiConfigStore::instance().serverConfig());
-    if (instrument::liveTicks(s.meta.symbol)) {
+    if (instrument::liveVolume(s.meta.symbol)) {
+        // The slot step that candle and viewport reads use. It is a position unit, never a duration.
+        s.servedTimeframesMs = QList<qint64>{instrument::unitsPerVolumeSlot};
+    } else if (instrument::liveTicks(s.meta.symbol)) {
         QList<qint64> steps;
         for (auto ticks : ChartInterval::liveSizes) steps << ticks * instrument::unitsPerTradeId;
         s.servedTimeframesMs = steps;
@@ -356,7 +359,7 @@ QJsonObject AgentApiFacade::agentApiHeatmapSnapshot() const {
         {"gpuBytes", missing}, {"liveVersion", missing}, {"liveAgeMs", missing}, {"controllerStats", missing},
         {"settings", heatmap::settingsJson(s)}};
     out["ui"] = m_context.heatmapControls()->uiState();
-    if (instrument::liveTicks(m_context.currentSymbol())) return out;
+    if (instrument::liveSeries(m_context.currentSymbol())) return out;
     if (m_context.heatmapDataService()) {
         const auto stats = m_context.heatmapDataService()->stats();
         out["service"] = QJsonObject{{"connected", m_context.heatmapDataService()->connected()},
@@ -395,12 +398,14 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
         out.status = 503; out.code = "chart_unavailable"; out.message = "Chart renderer is unavailable";
         return out;
     }
-    if (instrument::liveTicks(m_context.currentSymbol()) &&
+    if (instrument::liveSeries(m_context.currentSymbol()) &&
         (kind == "timeframe" || kind == "layers" || kind == "heatmap/settings" ||
          (kind == "viewport" && body.lockMid.value_or(false)))) {
         out.status = 422;
         out.code = "candles_only";
-        out.message = "Live tick intervals are selected in the chart. Only candle viewport controls are available.";
+        out.message = instrument::liveVolume(m_context.currentSymbol())
+            ? "The live 1 BTC interval is selected in the chart. Only candle viewport controls are available."
+            : "Live tick intervals are selected in the chart. Only candle viewport controls are available.";
         return out;
     }
     const bool unlock = kind == "layers" && body.layers.size() == 1 && body.layers.value("footprintRowMode") == "auto"
@@ -484,7 +489,7 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
 
 std::optional<AgentApi::CandleSnapshot> AgentApiFacade::agentApiCandlesSnapshot(
     const AgentApi::ValidationResult& query) const {
-    if (instrument::liveTicks(m_context.currentSymbol()))
+    if (instrument::liveSeries(m_context.currentSymbol()))
         return chartAgentPort().liveCandles(query, agentApiMetadata());
     const auto* remote = dynamic_cast<const RemoteGridDataSource*>(m_context.dataSource());
     const auto* buffer = remote ? qobject_cast<const CandleSeriesBuffer*>(remote->candleBuffer()) : nullptr;
@@ -495,7 +500,7 @@ std::optional<AgentApi::CandleSnapshot> AgentApiFacade::agentApiCandlesSnapshot(
 
 AgentApi::BookSnapshot AgentApiFacade::agentApiBookSnapshot(int levels) const {
     AgentApi::Metadata meta = agentApiMetadata();
-    if (instrument::liveTicks(meta.symbol) || !m_context.dataSource() || meta.symbol.isEmpty() || !m_bookReceivedAtMs) {
+    if (instrument::liveSeries(meta.symbol) || !m_context.dataSource() || meta.symbol.isEmpty() || !m_bookReceivedAtMs) {
         AgentApi::BookSnapshot out;
         out.meta = std::move(meta);
         return out;

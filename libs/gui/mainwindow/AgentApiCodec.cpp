@@ -670,9 +670,29 @@ QJsonObject stateJson(const StateSnapshot& s) {
     };
     return envelope(s.meta, data);
 }
+// The live 1 BTC series: every group owns one equal slot and every coalesced
+// unpriced range one empty slot. A slot is a position only. It has no trade
+// count, trade ID, rank or duration, so none of those is reported for it.
+static void markVolumeAxis(const Metadata& meta, QJsonObject& data) {
+    data["axis"] = "volumeGroups";
+    data["product"] = instrument::btc;
+    data["interval"] = "1 BTC";
+    data["satoshisPerGroup"] = qint64(ChartInterval::oneBtc);
+    data["unitsPerSlot"] = qint64(instrument::unitsPerVolumeSlot);
+    if (const auto& source = meta.volume) {
+        data["stream"] = source->stream;
+        data["generation"] = QString::number(source->generation);
+        data["revision"] = QString::number(source->revision);
+        data["groups"] = source->groups;
+        data["separators"] = source->separators;
+        data["retainedGroups"] = source->retained;
+        data["cropped"] = source->cropped;
+    }
+}
 // Replay counts executions. The live grid reserves the position of every numeric ID.
 static void markAxis(const Metadata& meta, QJsonObject& data, qint64 step) {
     if (!instrument::executionAxis(meta.symbol)) return;
+    if (instrument::liveVolume(meta.symbol)) return markVolumeAxis(meta, data);
     if (instrument::liveTicks(meta.symbol)) {
         data["axis"] = "tradeIds";
         data["product"] = instrument::btc;
@@ -723,6 +743,19 @@ static QString tickCoverage(sentinel::marketdata::TickCoverage value) {
     }
     return "unknown";
 }
+// Whole fills in satoshis and the real first and last execution in id order.
+// The last exchange time can be earlier than the first inside one hour.
+static void markGroup(const sentinel::marketdata::VolumeGroup& g, QJsonObject& bar) {
+    using enum sentinel::marketdata::VolumeGroupState;
+    bar["state"] = g.state == Forming ? "forming" : g.state == Short ? "short" : "threshold";
+    bar["satoshis"] = qint64(g.satoshis);
+    bar["trades"] = qint64(g.fills);
+    bar["firstTradeId"] = QString::number(g.firstId);
+    bar["lastTradeId"] = QString::number(g.lastId);
+    bar["firstMs"] = qint64(g.firstMs);
+    bar["lastMs"] = qint64(g.lastMs);
+    bar["hourMs"] = qint64(g.hourMs);
+}
 QJsonObject candlesJson(const CandleSnapshot& s) {
     QJsonArray bars;
     for (const auto& b : s.bars) {
@@ -739,6 +772,7 @@ QJsonObject candlesJson(const CandleSnapshot& s) {
             bar["firstPresent"] = b.ticks.firstPresent;
             bar["lastPresent"] = b.ticks.lastPresent;
         }
+        if (b.group) markGroup(*b.group, bar);
         bars.append(bar);
     }
     QJsonObject data{{"bars", bars}, {"nextStartMs", integer(s.nextStartMs)}};

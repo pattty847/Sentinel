@@ -12,7 +12,7 @@
 
 namespace mainchart {
 inline bool selectTimeframe(heatmap::HeatmapSettingsStore &store, chart::ChartViewController &view, int ms) {
-    if (instrument::liveTicks(view.session().symbol) || !store.saveTimeframe("main", ms)) return false;
+    if (instrument::liveSeries(view.session().symbol) || !store.saveTimeframe("main", ms)) return false;
     view.session().timeframeRemembered = true;
     view.setTimeframe(ms);
     return true;

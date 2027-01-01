@@ -207,10 +207,74 @@ struct CandleSeriesBuffer::TickSeries {
     }
 };
 
+struct CandleSeriesBuffer::VolumeSeries {
+    VolumeMap map;
+    VolumeWindow window;
+
+    static CandleBar bar(int64_t slot, const VolumeMap::Group& g) {
+        CandleBar out;
+        out.timeStartMs = slot * VolumeMap::unit;
+        out.timeEndMs = out.timeStartMs + VolumeMap::unit;
+        out.exchangeMs = g.firstMs; // of the first execution in id order
+        out.open = double(g.open) / 100;
+        out.high = double(g.high) / 100;
+        out.low = double(g.low) / 100;
+        out.close = double(g.close) / 100;
+        out.volume = double(g.satoshis) / 100'000'000;
+        out.isClosed = g.state != sentinel::marketdata::VolumeGroupState::Forming;
+        return out;
+    }
+    // Bars that start in [start, end) positions. A separator yields nothing.
+    void slice(qint64 start, qint64 end, size_t limit, std::vector<CandleBar>& out, bool& more, qint64& next) const {
+        const auto ceil = [](qint64 at) { return at <= 0 ? 0 : (at - 1) / VolumeMap::unit + 1; };
+        map.each(ceil(start), ceil(end), [&](int64_t slot, const VolumeMap::Group& group) {
+            if (more) return;
+            if (out.size() < limit) return out.push_back(bar(slot, group));
+            more = true;
+            next = slot * VolumeMap::unit;
+        });
+    }
+};
+
 CandleSeriesBuffer::~CandleSeriesBuffer() = default;
 
+// The step of the live series that has a price: trade IDs or 1 BTC slots.
 qlonglong CandleSeriesBuffer::pricedTickStep() const {
+    if (m_volume && m_volume->map.newest()) return VolumeMap::unit;
     return m_ticks && !m_ticks->prices.empty() ? m_ticks->step : 0;
+}
+
+bool CandleSeriesBuffer::updateVolume(VolumeWindow window, std::span<const VolumeMap::Delta> hours, bool reset,
+                                      std::optional<uint64_t> anchor, VolumeMap::Outcome* outcome) {
+    if (!reset && !m_volume) return false;
+    const auto before = pricedTickStep();
+    if (!m_volume) m_volume = std::make_unique<VolumeSeries>();
+    const auto result = m_volume->map.apply(hours, reset, anchor);
+    if (outcome) *outcome = result;
+    m_volume->window = result.applied ? std::move(window) : VolumeWindow{};
+    if (!result.applied) m_volume.reset();
+    // Even a change of facts alone refreshes the readout under a still pointer.
+    emit candlesDirty(instrument::liveBtcVolume, VolumeMap::unit, result.dirtyFrom * VolumeMap::unit,
+                      result.dirtyTo * VolumeMap::unit);
+    if (pricedTickStep() != before) emit pricedTickStepChanged();
+    return result.applied;
+}
+
+void CandleSeriesBuffer::clearVolume() {
+    if (!m_volume) return;
+    const auto from = m_volume->map.firstSlot(), to = m_volume->map.endSlot();
+    const auto before = pricedTickStep();
+    m_volume.reset();
+    emit candlesDirty(instrument::liveBtcVolume, VolumeMap::unit, from * VolumeMap::unit, to * VolumeMap::unit);
+    if (pricedTickStep() != before) emit pricedTickStepChanged();
+}
+
+const CandleSeriesBuffer::VolumeMap* CandleSeriesBuffer::volumeMap() const {
+    return m_volume ? &m_volume->map : nullptr;
+}
+
+const CandleSeriesBuffer::VolumeWindow* CandleSeriesBuffer::volumeWindow() const {
+    return m_volume ? &m_volume->window : nullptr;
 }
 
 bool CandleSeriesBuffer::updateObservedTicks(int ticks, TickWindow window, std::span<const Slot> changed,
@@ -341,7 +405,7 @@ void CandleSeriesBuffer::applyUpdate(const QString& symbol,
                                      const CandleBar& bar,
                                      int64_t seq,
                                      bool isClosed) {
-    if (symbol.isEmpty() || timeframeMs <= 0 || instrument::liveTicks(symbol)) {
+    if (symbol.isEmpty() || timeframeMs <= 0 || instrument::liveSeries(symbol)) {
         return;
     }
 
@@ -450,7 +514,7 @@ void CandleSeriesBuffer::applyHistory(const QString& symbol,
                                       const std::vector<CandleBar>& history,
                                       qint64 coverStartMs,
                                       qint64 coverEndMs) {
-    if (symbol.isEmpty() || timeframeMs <= 0 || instrument::liveTicks(symbol)) {
+    if (symbol.isEmpty() || timeframeMs <= 0 || instrument::liveSeries(symbol)) {
         return;
     }
     if (history.empty()) {
@@ -537,7 +601,7 @@ void CandleSeriesBuffer::announceSeries(const SeriesKey& key) {
 }
 
 bool CandleSeriesBuffer::extendObserved(const QString& symbol, int64_t ms, const std::vector<CandleBar>& bars) {
-    if (symbol.isEmpty() || ms <= 0 || bars.empty() || instrument::liveTicks(symbol)) return false;
+    if (symbol.isEmpty() || ms <= 0 || bars.empty() || instrument::liveSeries(symbol)) return false;
     auto& series = m_series[SeriesKey{symbol, ms}];
     // Only a linear snapshot grows: a live ring keeps its fixed capacity.
     if (series.head != 0 || series.count != series.ring.size()) return false;
@@ -569,7 +633,7 @@ void CandleSeriesBuffer::endLiveCoverage() {
 }
 
 void CandleSeriesBuffer::openLiveCoverage(const QString& symbol, int64_t timeframeMs, qint64 liveFromMs) {
-    if (symbol.isEmpty() || timeframeMs <= 0 || instrument::liveTicks(symbol)) return;
+    if (symbol.isEmpty() || timeframeMs <= 0 || instrument::liveSeries(symbol)) return;
     seriesFor(symbol, timeframeMs).coverage.openLive(liveFromMs);
     emit candlesDirty(symbol, timeframeMs, liveFromMs, liveFromMs + timeframeMs);
 }
@@ -591,6 +655,9 @@ void CandleSeriesBuffer::resetOwnership(Series& series) {
 }
 
 qint64 CandleSeriesBuffer::oldestTimeMs(const QString& symbol, int64_t timeframeMs) const {
+    if (instrument::liveVolume(symbol))
+        return m_volume && timeframeMs == VolumeMap::unit && m_volume->map.newest()
+            ? m_volume->map.firstSlot() * VolumeMap::unit : 0;
     if (instrument::liveTicks(symbol))
         return tickWindow(timeframeMs) && !m_ticks->prices.empty() ? m_ticks->prices.begin()->second.timeStartMs : 0;
     const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
@@ -598,6 +665,11 @@ qint64 CandleSeriesBuffer::oldestTimeMs(const QString& symbol, int64_t timeframe
 }
 
 bool CandleSeriesBuffer::newestBar(const QString& symbol, int64_t timeframeMs, CandleBar& out) const {
+    if (instrument::liveVolume(symbol)) {
+        const auto* newest = m_volume && timeframeMs == VolumeMap::unit ? m_volume->map.newest() : nullptr;
+        if (newest) out = VolumeSeries::bar(*m_volume->map.pricedEnd() - 1, *newest);
+        return newest;
+    }
     if (instrument::liveTicks(symbol)) {
         if (!tickWindow(timeframeMs) || m_ticks->prices.empty()) return false;
         out = m_ticks->prices.rbegin()->second;
@@ -624,12 +696,19 @@ bool CandleSeriesBuffer::getVisibleSlice(const QString& symbol,
         return false;
     }
 
+    const qint64 past = timeEndMs == INT64_MAX ? timeEndMs : timeEndMs + 1;
+    if (instrument::liveVolume(symbol)) {
+        if (!m_volume || timeframeMs != VolumeMap::unit) return false;
+        bool more = false;
+        qint64 next = 0;
+        m_volume->slice(timeStartMs, past, maxObservedBars, out, more, next);
+        return !out.empty();
+    }
     if (instrument::liveTicks(symbol)) {
         if (!tickWindow(timeframeMs)) return false;
         bool more = false;
         qint64 next = 0;
-        m_ticks->slice(timeStartMs, timeEndMs == INT64_MAX ? timeEndMs : timeEndMs + 1,
-                       maxObservedBars, out, more, next);
+        m_ticks->slice(timeStartMs, past, maxObservedBars, out, more, next);
         return !out.empty();
     }
     SeriesKey key{symbol, timeframeMs};
@@ -665,6 +744,11 @@ bool CandleSeriesBuffer::getBoundedSlice(const QString& symbol, int64_t timefram
     hasMore = false;
     nextStartMs = 0;
     if (symbol.isEmpty() || timeframeMs <= 0 || startMs >= endMs || limit == 0) return false;
+    if (instrument::liveVolume(symbol)) {
+        if (!m_volume || timeframeMs != VolumeMap::unit) return false;
+        m_volume->slice(startMs, endMs, limit, out, hasMore, nextStartMs);
+        return true;
+    }
     if (instrument::liveTicks(symbol)) {
         if (!tickWindow(timeframeMs)) return false;
         m_ticks->slice(startMs, endMs, limit, out, hasMore, nextStartMs);

@@ -21,7 +21,8 @@ Rectangle {
     property bool gridModeEnabled: true
     property bool candlesEnabled: chartModeController ? chartModeController.candlesEnabled : true
     // The axis counts executions (tick candles): nothing drawn against time belongs here.
-    readonly property bool liveTicks: symbol === "TICK:LIVE:BTC-USD"
+    // Either local view of the held BTC-USD lease: trade ID ticks or 1 BTC groups.
+    readonly property bool liveTicks: symbol === "TICK:LIVE:BTC-USD" || symbol === "TICK:VOLUME:BTC-USD"
     // A pending, empty or revoked projection has no price scale. Retain
     // the canvas geometry for placement without exposing its seed bounds.
     readonly property bool priced: !liveTicks || (!!unifiedGridRenderer.candleBuffer
