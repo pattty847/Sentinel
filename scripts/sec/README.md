@@ -85,6 +85,15 @@ Negative values extend below zero. A dash indicates an unavailable observation.
 An asterisk marks a derived value. EPS uses dollars per share and diluted
 shares are weighted averages.
 
+**R&D expense** follows gross profit when the company reports it for the chosen
+cadence. Some companies report only a narrower amount that leaves out the cost
+of in-process research bought in acquisitions. The cell detail and **Sources**
+then read "Excludes acquired in-process R&D cost". A derived fourth quarter can
+combine an annual amount of one kind with quarters of the other. It then reads
+"Some sources exclude acquired in-process R&D cost", and **Sources** marks each
+narrower filing. Treat that quarter with care, because acquired cost from the
+whole year can fall into it.
+
 Use the normal Copy shortcut on a cell for its unscaled amount. **Copy table**
 copies tab-separated raw amounts, their units, ISO dates and a second section
 identifying reported and derived values with their availability dates.
@@ -106,7 +115,11 @@ the accounting date. These comparisons are unsuitable for pricing backtests.
 
 The helper uses `client.financials.series()` with canonical basis, period-end
 alignment and provenance. It leaves accounting calculations such as fourth
-quarters and free cash flow to CopeTech-Edgar. Coverage depends on standard
+quarters and free cash flow to CopeTech-Edgar. For `rnd_expense` the provider
+prefers `ResearchAndDevelopmentExpense` for each period and falls back to
+`ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost`. It adds no
+quality flag for the fallback, so the viewer reads the concept from each
+value's sources. Coverage depends on standard
 SEC Company Facts concepts and the provider's supported units. Estimates,
 price multiples and trailing periods are outside the comparison.
 

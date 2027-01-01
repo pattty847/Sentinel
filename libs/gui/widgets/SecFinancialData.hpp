@@ -53,4 +53,8 @@ QString compact(double value);
 QString exact(double value);
 QString unitName(const QString& unit);
 QStringList strings(const QJsonValue& values);
+
+// Plain words for an R&D source, or a value's sources, that leave out acquired in-process cost.
+QString sourceScope(const QJsonObject& source);
+QString valueScope(const QJsonObject& point);
 } // namespace secFinancials

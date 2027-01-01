@@ -13,6 +13,7 @@
 #include <QSignalSpy>
 #include <QTableWidget>
 #include <QTest>
+#include <algorithm>
 #include <functional>
 #include <gtest/gtest.h>
 #include <utility>
@@ -122,6 +123,64 @@ QJsonObject onePeriodFixture() {
 
 QJsonObject quarterlyFixture() {
     return withPoints(financialFixture(), "annual", [](const QString&, const QJsonArray&) { return QJsonArray{}; });
+}
+
+const QString totalResearch = "ResearchAndDevelopmentExpense";
+const QString narrowerResearch = "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost";
+const QString excludesAcquired = "Excludes acquired in-process R&D cost";
+const QString someExcludeAcquired = "Some sources exclude acquired in-process R&D cost";
+
+// One source per concept, oldest first, as the provider lists them. A derived
+// value selects its first input (the annual amount), a reported one its last filing.
+QJsonObject researchPoint(const QString& end, int days, double value, const QStringList& concepts, bool derived = false) {
+    const auto date = QDate::fromString(end, Qt::ISODate);
+    QJsonArray sources;
+    for (int i = 0; i < concepts.size(); ++i) {
+        const auto accession = QString("0000000123-26-%1").arg(700 + i, 6, 10, QChar('0'));
+        sources.append(QJsonObject{{"concept", concepts[i]}, {"taxonomy", "us-gaap"}, {"form", "10-K"},
+            {"filed", date.addDays(30 + i).toString(Qt::ISODate)}, {"accessionNumber", accession},
+            {"sourceUrl", "https://www.sec.gov/Archives/edgar/data/123/" + QString(accession).remove('-') + "/"}});
+    }
+    return {{"periodStart", date.addDays(-days).toString(Qt::ISODate)}, {"periodEnd", end},
+        {"availableAt", date.addDays(30).toString(Qt::ISODate)}, {"unit", "USD"}, {"value", value},
+        {"derived", derived}, {"reported", !derived}, {"sources", sources},
+        {"derivation", derived ? QJsonValue("annual minus the three reported standalone quarters") : QJsonValue()},
+        {"qualityFlags", derived ? QJsonArray{"derived_q4"} : QJsonArray{}},
+        {"availabilitySource", sources.first()}, {"selectedSource", derived ? sources.first() : sources.last()}};
+}
+
+// The usual fixture with an R&D line after gross profit, where the helper puts it.
+QJsonObject researchFixture() {
+    const QJsonArray annual{
+        researchPoint("2021-09-25", 364, 5000000, {totalResearch}),
+        researchPoint("2022-09-24", 364, 6100000, {narrowerResearch}),
+        researchPoint("2023-09-30", 364, 0, {totalResearch}),
+        researchPoint("2025-09-27", 364, 8200000, {narrowerResearch}),
+        researchPoint("2026-09-26", 364, 9400000, {totalResearch})};
+    const QJsonArray quarterly{
+        researchPoint("2025-06-28", 90, 2100000, {totalResearch}),
+        researchPoint("2025-09-27", 90, 1900000,
+                      {narrowerResearch, narrowerResearch, narrowerResearch, narrowerResearch}, true),
+        researchPoint("2025-12-27", 90, 2300000, {narrowerResearch, totalResearch}),
+        researchPoint("2026-09-26", 90, 2600000,
+                      {totalResearch, narrowerResearch, narrowerResearch, narrowerResearch}, true)};
+    auto body = financialFixture();
+    QJsonArray lines;
+    for (const auto& line : body["statements"].toArray()) {
+        lines.append(line);
+        if (line.toObject()["metric"].toString() == "gross_profit")
+            lines.append(QJsonObject{{"metric", "rnd_expense"}, {"group", "income"}, {"label", "R&D expense"},
+                                     {"unit", "USD"}, {"annual", annual}, {"quarterly", quarterly}});
+    }
+    body["statements"] = lines;
+    return body;
+}
+
+// Keeps the R&D line in one cadence only.
+QJsonObject withoutResearch(const QJsonObject& body, const QString& cadence) {
+    return withPoints(body, cadence, [](const QString& id, const QJsonArray& points) {
+        return id == "rnd_expense" ? QJsonArray{} : points;
+    });
 }
 
 enum Column { Metric, Prior, Latest, Change };
@@ -551,6 +610,168 @@ TEST(Financials, RejectsWrongUnitsBeforeRendering) {
     bad.replace("\"unit\":\"USD\",\"value\":85000000", "\"unit\":\"shares\",\"value\":85000000");
     provider.reply(0, bad);
     EXPECT_TRUE(dock.findChild<QLabel*>("secStatus")->text().contains("invalid", Qt::CaseInsensitive));
+}
+
+// The comparison window, opened from the summary's R&D row, or its first row without one.
+struct ResearchComparison {
+    explicit ResearchComparison(const QJsonObject& body) : summary(body) {
+        summary.table->setCurrentCell(std::max(0, summary.row("rnd_expense")), Latest);
+        summary.dock.findChild<QPushButton*>("secComparePeriods")->click();
+        window = summary.dock.findChild<QDialog*>("secStatements");
+        table = window->findChild<QTableWidget*>("statementTable");
+        QCoreApplication::processEvents();
+    }
+    int row() const {
+        for (int row = 0; row < table->rowCount(); ++row)
+            if (table->verticalHeaderItem(row)->text() == "R&D expense") return row;
+        return -1;
+    }
+    void quarterly() {
+        window->findChild<QPushButton*>("statementQuarterly")->click();
+        QCoreApplication::processEvents();
+    }
+    // Selects an R&D cell and returns the readout above the chart.
+    QString detail(int column) {
+        table->setCurrentCell(row(), column);
+        return window->findChild<QLabel*>("statementExact")->text();
+    }
+    QString tip(int column) const { return table->item(row(), column)->toolTip(); }
+    QString sources() const { return window->findChild<QPlainTextEdit*>("statementEvidence")->toPlainText(); }
+
+    Summary summary;
+    QDialog* window = nullptr;
+    QTableWidget* table = nullptr;
+};
+
+TEST(Financials, ResearchExpenseFollowsGrossProfitInTheSummary) {
+    Summary summary(researchFixture());
+    ASSERT_TRUE(summary.table);
+    const int row = summary.row("rnd_expense");
+    ASSERT_GE(row, 0);
+    EXPECT_EQ(row, summary.row("gross_profit") + 1);
+    EXPECT_EQ(row, summary.row("operating_income") - 1);
+    EXPECT_EQ(summary.text("rnd_expense", Metric), "R&D expense");
+    EXPECT_EQ(summary.text("rnd_expense", Prior), "8.2M");
+    EXPECT_EQ(summary.text("rnd_expense", Latest), "9.4M");
+    EXPECT_EQ(summary.text("rnd_expense", Change), "+1.2M");
+    // Only the prior amount is the narrower one. The change has to name it, as it compares the two.
+    EXPECT_TRUE(summary.tip("rnd_expense", Prior).endsWith(excludesAcquired));
+    EXPECT_TRUE(summary.tip("rnd_expense", Latest).section('\n', 0, 0).endsWith("Reported"));
+    EXPECT_TRUE(summary.tip("rnd_expense", Change).contains(excludesAcquired));
+    EXPECT_FALSE(summary.tip("gross_profit", Prior).contains("acquired"));
+    expectNothingClipped(*summary.table);
+    summary.resize(340, 480);
+    expectNothingClipped(*summary.table);
+}
+
+TEST(Financials, ResearchExpenseShowsOnlyInCadencesThatReportIt) {
+    {
+        ResearchComparison both(researchFixture());
+        ASSERT_GT(both.row(), 0);
+        EXPECT_EQ(both.table->verticalHeaderItem(both.row() - 1)->text(), "Gross profit");
+        EXPECT_EQ(both.table->currentRow(), both.row());
+        both.quarterly();
+        ASSERT_GT(both.row(), 0);
+        EXPECT_EQ(both.table->verticalHeaderItem(both.row() - 1)->text(), "Gross profit");
+        EXPECT_EQ(both.table->currentRow(), both.row()) << "the metric stays selected";
+    }
+    {
+        ResearchComparison annual(withoutResearch(researchFixture(), "quarterly"));
+        EXPECT_GT(annual.row(), 0);
+        annual.quarterly();
+        EXPECT_EQ(annual.row(), -1);
+        EXPECT_EQ(annual.summary.provider.requests.size(), 1);
+    }
+    ResearchComparison quarterly(withoutResearch(researchFixture(), "annual"));
+    EXPECT_EQ(quarterly.summary.row("rnd_expense"), -1);
+    EXPECT_EQ(quarterly.row(), -1);
+    quarterly.quarterly();
+    EXPECT_GT(quarterly.row(), 0);
+}
+
+TEST(Financials, ResearchExpenseNamesTheNarrowerConceptWhereverItIsUsed) {
+    ResearchComparison view(researchFixture());
+    ASSERT_GT(view.row(), 0);
+    EXPECT_TRUE(view.detail(1).contains(excludesAcquired));
+    EXPECT_TRUE(view.tip(1).contains(excludesAcquired));
+    EXPECT_TRUE(view.sources().contains("Reported\n" + excludesAcquired));
+    EXPECT_TRUE(view.sources().contains("us-gaap." + narrowerResearch));
+    EXPECT_TRUE(view.sources().contains("https://www.sec.gov/Archives/edgar/data/123/"));
+    EXPECT_FALSE(view.detail(0).contains("acquired"));
+    EXPECT_FALSE(view.tip(0).contains("acquired"));
+    EXPECT_TRUE(view.sources().contains("us-gaap." + totalResearch));
+    EXPECT_FALSE(view.sources().contains("acquired in-process"));
+
+    view.quarterly();
+    ASSERT_GT(view.row(), 0);
+    ASSERT_EQ(view.table->columnCount(), 8);
+    // A derived quarter whose inputs are all narrower.
+    EXPECT_TRUE(view.detail(3).contains(excludesAcquired));
+    EXPECT_TRUE(view.sources().contains(excludesAcquired));
+    // The narrower filing came first, but a later one gives the same amount under the usual concept.
+    EXPECT_FALSE(view.detail(4).contains("acquired"));
+    EXPECT_FALSE(view.tip(4).contains("acquired"));
+    EXPECT_EQ(view.sources().count(excludesAcquired), 1);
+    EXPECT_GT(view.sources().indexOf(excludesAcquired), view.sources().indexOf("First available"));
+    EXPECT_LT(view.sources().indexOf(excludesAcquired), view.sources().indexOf("Selected evidence"));
+    // The usual annual amount less three narrower quarters.
+    EXPECT_TRUE(view.detail(7).contains("Derived"));
+    EXPECT_TRUE(view.detail(7).contains(someExcludeAcquired));
+    EXPECT_TRUE(view.tip(7).contains(someExcludeAcquired));
+    EXPECT_TRUE(view.sources().contains(someExcludeAcquired));
+    EXPECT_EQ(view.sources().count(excludesAcquired), 3) << "one mark per narrower filing";
+
+    // The longest readout wraps in the smallest window. The table still ends on a whole row.
+    view.window->resize(view.window->minimumSize());
+    QCoreApplication::processEvents();
+    EXPECT_EQ(view.table->viewport()->height() % view.table->rowHeight(0), 0);
+}
+
+TEST(Financials, ResearchExpenseKeepsGapsZerosChartNavigationAndRawCopy) {
+    ResearchComparison view(researchFixture());
+    const int row = view.row();
+    ASSERT_GT(row, 0);
+    EXPECT_EQ(view.table->item(row, 2)->text(), "0");
+    EXPECT_EQ(view.table->item(row, 3)->text(), "—");
+    EXPECT_TRUE(view.detail(2).contains("0 USD"));
+    EXPECT_TRUE(view.detail(2).contains("Reported"));
+    EXPECT_TRUE(view.detail(3).contains("Unavailable"));
+    EXPECT_TRUE(view.sources().contains("No observation is available for this period."));
+
+    auto* chart = view.window->findChild<QWidget*>("statementChart");
+    ASSERT_TRUE(chart);
+    EXPECT_EQ(chart->accessibleName(), "R&D expense in USD by period end");
+    const int x = view.table->viewport()->x() + view.table->columnViewportPosition(4) + view.table->columnWidth(4) / 2;
+    QTest::mouseClick(chart, Qt::LeftButton, {}, QPoint(x, chart->height() / 2));
+    EXPECT_EQ(view.table->currentRow(), row);
+    EXPECT_EQ(view.table->currentColumn(), 4);
+    EXPECT_TRUE(view.window->findChild<QLabel*>("statementExact")->text().contains("8,200,000 USD"));
+
+    if (QGuiApplication::platformName() == "offscreen") {
+        QTest::keyClick(view.table, Qt::Key_C, Qt::ControlModifier);
+        EXPECT_EQ(QApplication::clipboard()->text(), "8200000");
+        view.window->findChild<QPushButton*>("statementCopy")->click();
+        const auto text = QApplication::clipboard()->text();
+        EXPECT_TRUE(text.contains("R&D expense\tUSD\t5000000\t6100000\t0\t—\t8200000\t9400000"));
+        EXPECT_TRUE(text.contains("R&D expense\t2025-09-27\tReported\t2025-10-27"));
+    }
+    view.quarterly();
+    EXPECT_EQ(view.table->item(view.row(), 7)->text(), "2.6M*");
+    EXPECT_EQ(view.summary.provider.requests.size(), 1);
+}
+
+TEST(Financials, RejectsResearchExpenseInAnotherUnit) {
+    QString error;
+    ASSERT_TRUE(secFinancials::decode(researchFixture(), error)) << error.toStdString();
+    const auto foreign = withPoints(researchFixture(), "annual", [](const QString& id, QJsonArray points) {
+        if (id != "rnd_expense") return points;
+        auto point = points[0].toObject();
+        point["unit"] = "EUR";
+        points[0] = point;
+        return points;
+    });
+    EXPECT_FALSE(secFinancials::decode(foreign, error));
+    EXPECT_TRUE(error.contains("invalid"));
 }
 
 TEST(Financials, OffscreenComparisons) {
