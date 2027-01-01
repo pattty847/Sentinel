@@ -305,6 +305,39 @@ TEST(PriceAxisModel, ColumnHoldsTheLongestPriceInView) {
     EXPECT_EQ(ColumnAxis(0, "TICK:VOLUME:BTC-USD").chars(100'000, 100'400), 10) << "100,123.45";
 }
 
+// Far past the last price's own digits, and past the 1e-9 where a step once read as whole, the
+// labels still fit the column. Widening the view gives the room back.
+TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
+    PriceUnits::instance().clearForTest();
+    for (const QString& symbol : {QString("EQ:PENNY"), QString("FARTCOIN-USD")}) {
+        SCOPED_TRACE(symbol.toStdString());
+        ColumnAxis penny(0, symbol);
+        const int wide = penny.chars(.0715 - .032175, .0715 + .032175);
+        int previous = 0;
+        for (const double r : {7.15e-5, 7.15e-6, 7.15e-7, 7.15e-8, 7.15e-9, 7.15e-10}) {
+            SCOPED_TRACE(r);
+            const int chars = penny.chars(.0715 - r, .0715 + r);
+            std::vector<AxisModel::TickSnapshot> ticks;
+            penny.axis.copyTicks(ticks);
+            ASSERT_GE(ticks.size(), 2u);
+            for (size_t i = 0; i < ticks.size(); ++i) {
+                EXPECT_LE(ticks[i].label.size(), chars) << ticks[i].label.toStdString();
+                EXPECT_TRUE(ticks[i].label.startsWith("0.071")) << ticks[i].label.toStdString();
+                if (i > 0) EXPECT_NE(ticks[i].label, ticks[i - 1].label);
+            }
+            EXPECT_GT(chars, previous);
+            previous = chars;
+        }
+        EXPECT_EQ(penny.chars(.0715 - .032175, .0715 + .032175), wide);
+        // One decimal place of the pixel, back and forth.
+        EXPECT_EQ(penny.chars(.0715, .0715 + 9.1e-9), 13);
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(penny.chars(.0715, .0715 + 8.9e-9), 14);
+            EXPECT_EQ(penny.chars(.0715, .0715 + 9.1e-9), 14);
+        }
+    }
+}
+
 // Trades that swing the view across a digit, a sign or a decimal place must not slide the
 // candles back and forth. A view that is clearly shorter gives the room back.
 TEST(PriceAxisModel, ColumnHoldsItsWidthAcrossABoundaryAndThenContracts) {

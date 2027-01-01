@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 bool priceTickFits(const QRectF& tick, const QRectF& safe, const QRectF& label) {
@@ -162,6 +163,14 @@ void AxisTextService::bindAxisLayoutWindow(QQuickWindow *window) {
 }
 
 void AxisTextService::refreshAxisLayout() {
+    m_refreshAgain = true;
+    if (m_refreshing) return;
+    m_refreshing = true;
+    while (std::exchange(m_refreshAgain, false)) updateAxisLayout();
+    m_refreshing = false;
+}
+
+void AxisTextService::updateAxisLayout() {
     int envAxisLabelPx = 0;
     envIntValue("SENTINEL_AXIS_LABEL_PX", envAxisLabelPx);
 

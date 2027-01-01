@@ -27,6 +27,7 @@
 #include "chart/feeds/BookLadderFeed.hpp"
 #include "chart/layers/CvdLayer.hpp"
 #include "SentinelLogging.hpp"
+#include "chart/shell/PaneLayoutQml.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "models/TimeAxisModel.hpp"
 #include "lab/LabData.hpp"
@@ -82,6 +83,7 @@
 #include <QTextDocument>
 #include <QToolTip>
 #include <QQuickWindow>
+#include <QWindow>
 #include <QQuickView>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -7453,6 +7455,37 @@ TEST(ChartPaneLayout, OptionalVolumeHeightSurvivesPassiveResizingWithCvd) {
     ASSERT_TRUE(layout->setProperty("volumeHeight", 0));
     EXPECT_EQ(px("priceHeight"), 167);
     EXPECT_EQ(px("actualVolumeHeight"), 0);
+}
+
+// A pane's height can change the price column and with it the plot's width. That width moves the
+// handles only: the heights are not announced again, and a divider drag goes on.
+TEST(ChartPaneLayout, AWidthChangeLeavesTheHeightsAndADividerDragAlone) {
+    QWindow window;
+    chart::PaneLayoutQml layout;
+    layout.setAvailableWidth(600);
+    layout.setAvailableHeight(320);
+    layout.setCvdHeight(96);
+    layout.setVolumeHeight(64);
+    int heights = 0, handles = 0;
+    QObject::connect(&layout, &chart::PaneLayoutQml::changed, [&] { ++heights; });
+    QObject::connect(&layout, &chart::PaneLayoutQml::handlesChanged, [&] { ++handles; });
+    const double price = layout.priceHeight();
+    layout.setAvailableWidth(590);
+    EXPECT_EQ(heights, 0);
+    EXPECT_EQ(handles, 1);
+    EXPECT_EQ(layout.volumeHandle().width(), 590);
+    EXPECT_EQ(layout.cvdHandle().width(), 590);
+
+    const double y = layout.volumeHandle().center().y();
+    ASSERT_TRUE(layout.beginResize(y, &window));
+    layout.resizeTo(y - 10);
+    EXPECT_EQ(layout.priceHeight(), price - 10);
+    layout.setAvailableWidth(600);
+    EXPECT_EQ(layout.priceHeight(), price - 10) << "the drag keeps its preview";
+    layout.resizeTo(y - 20);
+    EXPECT_EQ(layout.priceHeight(), price - 20) << "and its grab";
+    layout.cancelResize();
+    EXPECT_EQ(layout.priceHeight(), price);
 }
 
 TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {

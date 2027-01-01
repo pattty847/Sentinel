@@ -6,7 +6,6 @@
 #include "PriceUnits.hpp"
 #include "ChartInstrument.hpp"
 #include "chart/core/CandleReadout.hpp"
-#include "chart/core/Crosshair.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -23,6 +22,20 @@ double priceScaleForTick(double tick) {
         scale *= 10.0;
     }
     return scale;
+}
+
+// The decimals that write `step` in full, also below the 1e-9 where displayDecimals reads a
+// step as whole.
+int decimalsOf(double step) {
+    return step > 0 ? int(std::lround(std::log10(priceScaleForTick(step)))) : 0;
+}
+
+QString groupedPrice(double shown, int decimals) {
+    QString text = QString::number(shown, 'f', decimals);
+    const qsizetype dot = text.indexOf('.');
+    const qsizetype end = dot < 0 ? text.size() : dot;
+    for (qsizetype i = end - 3; i > 0 && text[i - 1] != '-'; i -= 3) text.insert(i, ',');
+    return text;
 }
 
 bool isTickMultiple(double step, double tick) {
@@ -43,9 +56,7 @@ double resolutionWithoutTick(double ordinary, double range, double spacing) {
 PriceAxisModel::PriceAxisModel(QObject* parent)
     : AxisModel(parent) {
     connect(&PriceUnits::instance(), &PriceUnits::unitChanged, this, [this](const QString& symbol) {
-        if (symbol != m_symbol) return;
-        emit unitChanged();
-        recalculateTicks();
+        if (symbol == m_symbol) applyUnit();
     });
 }
 
@@ -60,8 +71,16 @@ void PriceAxisModel::setSymbol(const QString& symbol) {
     if (symbol == m_symbol) return;
     m_symbol = symbol;
     m_lastNiceSpacing = 0.0;
-    emit unitChanged();
+    applyUnit();
+}
+
+// The unit tag reserves a column of its own. Ask for it before the labels shorten and release it
+// after they lengthen, so a switch takes one step and never passes through a narrower column.
+void PriceAxisModel::applyUnit() {
+    const bool tagged = !unitLabel().isEmpty();
+    if (tagged) emit unitChanged();
     recalculateTicks();
+    if (!tagged) emit unitChanged();
 }
 
 QString PriceAxisModel::unitLabel() const { return PriceUnits::instance().label(m_symbol); }
@@ -110,31 +129,35 @@ void PriceAxisModel::recalculateTicks() {
     if (m_columnChars != before) emit columnCharsChanged();
 }
 
-// The longest text at either end of the view, formatted as the badges format it. Whether the
-// pointer or the last price is shown does not matter, so neither moves the plot.
+// The longest text at either end of the view, as the badges write it. Whether the pointer or the
+// last price is shown does not matter, so neither moves the plot.
 int PriceAxisModel::priceLength(double lo, double hi, double resolution) const {
     const auto unit = PriceUnits::instance().unitFor(m_symbol);
-    const auto length = [&unit](double price, double step) {
-        char text[chart::crosshair::kTextCap];
-        return chart::crosshair::formatPrice(price, step, unit, text);
+    const auto length = [&unit](double price, int decimals) {
+        return int(groupedPrice(unit.toDisplay(price), decimals).size());
     };
     // Without a tick the pointer reads to the decimal place one pixel resolves.
     const double step = m_tickSize > 0 ? m_tickSize : std::pow(10.0, std::floor(std::log10(resolution)));
+    const int decimals = decimalsOf(unit.toDisplay(step));
     if (std::abs(lo) < step * 1e-6) lo = 0; // no sign for a rounding error
-    int longest = std::max(length(lo, step), length(hi, step));
+    int longest = std::max(length(lo, decimals), length(hi, decimals));
     const bool ownPrecision = instrument::calendarBars(m_symbol) || instrument::liveSeries(m_symbol);
     if (m_tickSize > 0 || !ownPrecision || hi <= 0) return longest;
     // LastPriceLabel's precision there: significant digits, so a lower price can be the longer one.
-    for (const double price : {std::clamp(hi / 10, lo, hi), hi})
-        longest = std::max(longest, length(price, chart::candle_readout::priceStep(0.01, price, unit)));
+    for (const double price : {std::clamp(hi / 10, lo, hi), hi}) {
+        const double own = chart::candle_readout::priceStep(0.01, price, unit);
+        longest = std::max(longest, length(price, sentinel::displayDecimals(unit.toDisplay(own))));
+    }
     return longest;
 }
 
 // Grow at once, and shrink only when a view with some room around it is shorter too. Trades that
 // swing the view across a digit, a sign or a decimal place then leave the plot's width alone.
+// The labels in view always fit, whatever the badges need.
 void PriceAxisModel::updateColumnChars(double lo, double hi, double resolution) {
     const double room = 0.1 * std::max({std::abs(lo), std::abs(hi), hi - lo});
-    const int needed = priceLength(lo, hi, resolution);
+    int needed = priceLength(lo, hi, resolution);
+    for (const auto& tick : m_ticks) needed = std::max(needed, int(tick.label.size()));
     const int roomy = std::max(needed, priceLength(lo - room, hi + room, resolution / 1.5));
     m_columnChars = std::clamp(m_columnChars, needed, roomy);
 }
@@ -154,7 +177,6 @@ void PriceAxisModel::calculateTicks() {
     }
 
     const double viewportPx = std::max(1.0, m_effectiveSpanPx);
-    updateColumnChars(priceMin, priceMax, m_raster.valid ? m_raster.tick : priceRange / viewportPx);
     constexpr double kMinLabelGapPx = 60.0;
     int maxLabelCount = static_cast<int>(std::floor(viewportPx / kMinLabelGapPx));
     maxLabelCount = std::max(2, maxLabelCount);
@@ -207,19 +229,14 @@ void PriceAxisModel::calculateTicks() {
             break;
         }
     }
-    
+    updateColumnChars(priceMin, priceMax, m_raster.valid ? m_raster.tick : priceRange / viewportPx);
 }
 
 QString PriceAxisModel::formatLabel(double value) const {
     const auto unit = PriceUnits::instance().unitFor(m_symbol);
     value = unit.toDisplay(value);
     const double step = unit.toDisplay(m_lastNiceSpacing > 0 ? m_lastNiceSpacing : m_tickSize);
-    const int decimals = sentinel::displayDecimals(step);
-    QString label = QString::number(value, 'f', decimals);
-    const qsizetype dot = label.indexOf('.');
-    const qsizetype end = dot < 0 ? label.size() : dot;
-    for (qsizetype i = end - 3; i > 0 && label[i - 1] != '-'; i -= 3) label.insert(i, ',');
-    return label;
+    return groupedPrice(value, decimalsOf(step));
 }
 
 double PriceAxisModel::getViewportStart() const {

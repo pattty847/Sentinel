@@ -3,17 +3,25 @@ import "header"
 
 // A stock chart's feed at a glance, beside the legend's title: a dot for its quote stream, named
 // LIVE or OFFLINE only when that is known, and a triangle when its candles have a problem. The
-// two are independent: loaded candles say nothing about the stream. `warning` is the short text
-// the chart shows, `detail` the same for a hover. A part this file does not know is shown as it
-// came, so a new problem is never silent. Nothing here accepts input.
+// two are independent: loaded candles say nothing about the stream. With candles on the chart the
+// triangle stands for the problem and `detail` names it on hover. Without them `warning` is the
+// text the chart shows instead. A part this file does not know is passed on as it came, so a new
+// problem is never silent. Nothing here accepts input.
 Item {
     id: root
     required property string status
     readonly property var reading: read(status)
     readonly property bool marked: reading.stock
-    readonly property string warning: reading.warnings.join(" · ")
-    readonly property string detail: caution ? reading.warnings.join("\n") : ""
+    readonly property string warning: marked && loaded ? "" : reading.warnings.join(" · ")
+    readonly property string detail: caution && loaded ? reading.warnings.join("\n") : ""
     readonly property bool caution: marked && !reading.loading && reading.warnings.length > 0
+
+    // Candles are on the chart once a status names their snapshot. A feed that ends says nothing
+    // about them, and they stay.
+    property bool loaded: false
+    function track() { if (!reading.ended) loaded = reading.snapshot }
+    onReadingChanged: track()
+    Component.onCompleted: track()
 
     // The status names a quote's own time to the minute. LIVE ends this long after that minute
     // began, so the quote is between one and two minutes old by then.
@@ -72,6 +80,8 @@ Item {
                        : parts.slice(1).map(shortened).filter(part => part !== "")
         return {
             stock: stock,
+            ended: ended,
+            snapshot: stock && parts.some(part => / snapshot$/.test(part)),
             offline: ended || (stock && parts.includes("Quotes offline")),
             quotedAt: stock && !ended ? quoteTime(parts) : 0,
             loading: warnings.length === 1 && warnings[0] === "Loading…",
@@ -83,7 +93,7 @@ Item {
     height: 18
     Accessible.role: Accessible.StaticText
     Accessible.name: (stream === "LIVE" ? "Quotes live" : stream === "OFFLINE" ? "Quotes offline"
-                      : "No recent quote") + (warning ? ". " + reading.warnings.join(". ") : "")
+                      : "No recent quote") + (reading.warnings.length ? ". " + reading.warnings.join(". ") : "")
     Accessible.ignored: !marked
 
     Row {

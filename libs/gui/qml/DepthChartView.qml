@@ -38,8 +38,9 @@ Rectangle {
     property real currentActiveTimeframe: 100
     // The price axis column: the width the renderer measured for its prices.
     readonly property real priceAxisColumnPx: unifiedGridRenderer.priceAxisWidthPx
-    // The corner's P/L/M buttons can need more. They take it from the time row alone.
-    readonly property real cornerOverlapPx: axisCorner.width - priceAxisColumnPx
+    // The corner's P/L/M buttons can need more. They take it from the time row alone,
+    // with a 3 px inset each side.
+    readonly property real cornerOverlapPx: Math.max(0, axisCornerButtons.implicitWidth + 6 - priceAxisColumnPx)
 
     // Asset-specific volume ranges (BTC/ETH/DOGE differ by orders of magnitude)
     // TODO: Make dynamic
@@ -186,10 +187,8 @@ Rectangle {
             readonly property real mouseX: plotHover.point.position.x
             readonly property real mouseY: plotHover.point.position.y
             readonly property bool over: feedMarks.marked && plotHover.hovered
-                && (holds(feedMarks, feedMarks.width) || (feedText.visible && holds(feedText, feedText.contentWidth)))
-            function holds(item, width) {
-                return mouseX >= item.x && mouseX < item.x + width && mouseY >= item.y && mouseY < item.y + item.height
-            }
+                && mouseX >= feedMarks.x && mouseX < feedMarks.x + feedMarks.width
+                && mouseY >= feedMarks.y && mouseY < feedMarks.y + feedMarks.height
         }
         ChartToolTip {
             objectName: "chartDetailToolTip"
@@ -1408,8 +1407,7 @@ Rectangle {
             objectName: "axisCorner"
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            // The buttons with a 3 px inset each side, or the whole column where it is wider.
-            width: Math.max(root.priceAxisColumnPx, axisCornerButtons.implicitWidth + 6)
+            width: root.priceAxisColumnPx + root.cornerOverlapPx
             height: unifiedGridRenderer.timeAxisHeightPx
             color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
             border.color: Qt.rgba(1, 1, 1, 0.3)

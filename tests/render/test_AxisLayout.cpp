@@ -5,6 +5,7 @@
 #include "render/AxisTextService.hpp"
 #include "render/GridViewState.hpp"
 #include "models/PriceAxisModel.hpp"
+#include "models/PriceUnits.hpp"
 #include "render/ChartTextLayout.hpp"
 #include <algorithm>
 
@@ -42,7 +43,8 @@ TEST(AxisLayout, PriceColumnFitsTheLongestPriceAndKeepsItsWidthWithoutASource) {
     struct Case { double min, range, tick; };
     int shortest = 1000, longest = 0;
     for (const Case& c : {Case{83000, 1600, 0.01}, Case{84080, 20, 0.01}, Case{1'234'000, 2000, 1},
-                          Case{0.01234, .0005, .000001}, Case{.0265, .0892, .0002}, Case{-5300, 4000, 100}}) {
+                          Case{0.01234, .0005, .000001}, Case{.0265, .0892, .0002}, Case{-5300, 4000, 100},
+                          Case{.0715 - 7.15e-9, 1.43e-8, 0}}) {
         SCOPED_TRACE(c.min);
         GridViewState view;
         PriceAxisModel axis;
@@ -107,6 +109,66 @@ TEST(AxisLayout, PriceColumnFollowsATickThatChangesNoLabel) {
     axis.setProperty("tickSize", .0002);
     EXPECT_EQ(axes.priceAxisWidthPx(), coarse) << "and gives the room back";
     EXPECT_EQ(labelChanges, 0);
+}
+
+// The plot resizes while a new width is announced and can need another one. The second is
+// announced after the first, never inside it: nested, QML reports a binding loop.
+TEST(AxisLayout, AWidthThatChangesAnotherWidthIsAnnouncedAfterIt) {
+    const ChartTextAtlas atlas = buildAtlas();
+    GridViewState view;
+    PriceAxisModel axis;
+    axis.setViewportSize(1200.0, 900.0);
+    axis.setGridViewState(&view);
+    axis.setProperty("tickSize", .01);
+    view.setViewport(1, 2, 50, 60);
+    AxisTextService axes(atlas);
+    axes.setPriceAxisSource(&axis);
+    int depth = 0, deepest = 0, announced = 0;
+    QObject::connect(&axes, &AxisTextService::layoutChanged, [&] {
+        deepest = std::max(deepest, ++depth);
+        if (++announced == 1) view.setViewport(1, 2, 1'000'000, 1'000'010);
+        --depth;
+    });
+    view.setViewport(1, 2, 10'000, 10'010);
+    EXPECT_EQ(announced, 2);
+    EXPECT_EQ(deepest, 1);
+    const float scale = float(axes.effectiveAxisLabelPx()) / float(atlas.fontPx());
+    EXPECT_EQ(axes.priceAxisWidthPx(),
+              AxisLayout::measurePriceAxisWidthPx(atlas, scale, {QString(axis.columnChars(), u'0')}));
+    EXPECT_EQ(axis.columnChars(), 12) << "1,000,010.00";
+}
+
+// The unit tag asks for its own column as QML does. A switch to or from a scaled symbol is one
+// change of width, not a passage through a narrower column.
+TEST(AxisLayout, AScaledSymbolTradesItsTagForLabelsInOneStep) {
+    const ChartTextAtlas atlas = buildAtlas();
+    auto& units = PriceUnits::instance();
+    units.clearForTest();
+    units.observe("PEPE-USD", .00000504);
+    GridViewState view;
+    PriceAxisModel axis;
+    axis.setProperty("symbol", "PEPE-USD");
+    axis.setViewportSize(1200.0, 900.0);
+    axis.setGridViewState(&view);
+    axis.setProperty("tickSize", 1e-8);
+    view.setViewport(1, 2, .000003, .000007);
+    constexpr int tag = 70;
+    axis.setProperty("minimumColumnWidth", tag);
+    QObject::connect(&axis, &PriceAxisModel::unitChanged, [&] {
+        axis.setProperty("minimumColumnWidth", axis.property("unitLabel").toString().isEmpty() ? 0 : tag);
+    });
+    AxisTextService axes(atlas);
+    axes.setPriceAxisSource(&axis);
+    ASSERT_EQ(axes.priceAxisWidthPx(), tag);
+    std::vector<int> widths;
+    QObject::connect(&axes, &AxisTextService::layoutChanged, [&] { widths.push_back(axes.priceAxisWidthPx()); });
+    axis.setProperty("symbol", "BTC-USD");
+    ASSERT_EQ(widths.size(), 1u);
+    EXPECT_GT(widths.front(), tag);
+    axis.setProperty("symbol", "PEPE-USD");
+    ASSERT_EQ(widths.size(), 2u);
+    EXPECT_EQ(widths.back(), tag);
+    units.clearForTest();
 }
 
 TEST(AxisLayout, MeasurePriceAxisWidthPx_TracksLabelMagnitudeWithHysteresis) {

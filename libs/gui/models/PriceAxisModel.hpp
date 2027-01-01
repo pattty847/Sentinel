@@ -51,6 +51,7 @@ private:
     void setTickSize(double size);
     double calculateNicePriceStep(double range, int targetTicks) const;
     int getDecimalPlaces(double step) const;
+    void applyUnit();
     int priceLength(double lo, double hi, double resolution) const;
     void updateColumnChars(double lo, double hi, double resolution);
 

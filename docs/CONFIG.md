@@ -376,8 +376,9 @@ title to see since when it counts.
 **Stock feed.** A dot before a stock's symbol shows its quote stream. **LIVE** means the last
 quote is less than about two minutes old. **OFFLINE** means the stream is disconnected or the
 feed has stopped. A plain grey dot means neither is known, as before the first quote or while
-the market is closed. Candle problems are separate: a triangle and short text name them, such
-as stale or missing candles, and appear with either state.
+the market is closed. Candle problems, such as stale or missing candles, are separate and can
+appear with either state: a triangle marks them, and pointing at it names them. When there are
+no candles to show, the chart says why in text.
 
 **Price column.** The price axis is as wide as the longest price it can show: its labels, the
 last price and the price at the pointer, at the chart's tick and label size. It narrows again

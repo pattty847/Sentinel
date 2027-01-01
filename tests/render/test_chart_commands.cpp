@@ -912,7 +912,8 @@ TEST_F(ChartKeys, TheLegendIsQuietInTheFutureAndStillNamesAGap) {
 }
 
 // The dot names the quote stream and the caution the candles: neither stands in for the other.
-TEST_F(ChartKeys, AStocksFeedShowsItsStreamAndOnlyProblemsInText) {
+// A problem with loaded candles is the triangle and its hover. Without candles the chart says why.
+TEST_F(ChartKeys, AStocksFeedShowsItsStreamAndNamesProblemsOnHover) {
     auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
     auto* marks = root->findChild<QQuickItem*>("feedMarks");
     auto* line = root->findChild<QQuickItem*>("equityFeedStatus");
@@ -938,28 +939,32 @@ TEST_F(ChartKeys, AStocksFeedShowsItsStreamAndOnlyProblemsInText) {
     const QString notes = " · 60d · close and volume may differ from daily · extended volume may be missing or zero";
     const QString extended = "Yahoo · 15m extended snapshot · " + when;
     const QString waiting = " · Waiting for first quote", offline = " · Quotes offline";
-    struct Case { QString status; bool marked; QString stream, shown; };
+    struct Case { QString status; bool marked; QString stream, hover, shown; };
     const std::vector<Case> cases{
-        {regular + quote(0), true, "LIVE", ""},
-        {regular + quote(600), true, "", ""},   // an old quote
-        {regular + quote(-600), true, "", ""},  // a time that cannot be
-        {regular + " · Last 0 · " + utc(0), true, "", ""},
-        {regular + waiting, true, "", ""},
-        {"Yahoo · Regular snapshot · source " + utc(0) + " · checked " + utc(0) + waiting, true, "", ""}, // only history is new
-        {regular + offline, true, "OFFLINE", ""},
-        {"Yahoo · Loading…" + waiting, true, "", "Loading…"},
-        {"Yahoo · Cached snapshot · " + when + " · limited history" + quote(0), true, "LIVE", "Cached · Limited history"},
+        {regular + quote(0), true, "LIVE", "", ""},
+        {regular + quote(600), true, "", "", ""},   // an old quote
+        {regular + quote(-600), true, "", "", ""},  // a time that cannot be
+        {regular + " · Last 0 · " + utc(0), true, "", "", ""},
+        {regular + waiting, true, "", "", ""},
+        {"Yahoo · Regular snapshot · source " + utc(0) + " · checked " + utc(0) + waiting, true, "", "", ""}, // only history is new
+        {regular + offline, true, "OFFLINE", "", ""},
+        {"Yahoo · Loading…" + waiting, true, "", "", "Loading…"},
+        {"Yahoo · Cached snapshot · " + when + " · limited history" + quote(0), true, "LIVE", "Cached\nLimited history", ""},
         {extended + " · gaps / unknown hours" + notes + " · stale / refresh failed" + offline, true, "OFFLINE",
-         "Gaps or unknown hours · Stale, refresh failed"},
+         "Gaps or unknown hours\nStale, refresh failed", ""},
         {"Yahoo · Waiting for Yahoo’s 09:30 ET candle. Check again in a bit." + quote(0) + " · 15m extended snapshot · "
-             + when + notes, true, "LIVE", "09:30 ET candle missing"},
-        {"Yahoo · No supported history · stale / refresh failed" + waiting, true, "",
+             + when + notes, true, "LIVE", "09:30 ET candle missing", ""},
+        {"Yahoo · No supported history · stale / refresh failed" + waiting, true, "", "",
          "No supported history · Stale, refresh failed"},
-        {regular + " · a new kind of problem" + quote(0), true, "LIVE", "a new kind of problem"},
-        {"Equity feed stopped. Check the GUI log", true, "OFFLINE", "Equity feed stopped. Check the GUI log"},
+        {"Yahoo · No supported history" + quote(0), true, "LIVE", "", "No supported history"},
+        {"Equity feed stopped. Check the GUI log", true, "OFFLINE", "", "Equity feed stopped. Check the GUI log"},
+        {regular + " · a new kind of problem" + quote(0), true, "LIVE", "a new kind of problem", ""},
+        // The candles stay when their feed ends.
+        {"Equity feed stopped. Check the GUI log", true, "OFFLINE", "Equity feed stopped. Check the GUI log", ""},
         // Not a stock feed's format: shown whole, as an execution notice is.
-        {"Offline replay · GAP: executions 4 to 9 are missing", false, "", "Offline replay · GAP: executions 4 to 9 are missing"},
-        {"", false, "", ""},
+        {"Offline replay · GAP: executions 4 to 9 are missing", false, "", "", "Offline replay · GAP: executions 4 to 9 are missing"},
+        {"Cached · stale · Last 103", false, "", "", "Cached · stale · Last 103"},
+        {"", false, "", "", ""},
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(c.status.toStdString());
@@ -967,9 +972,9 @@ TEST_F(ChartKeys, AStocksFeedShowsItsStreamAndOnlyProblemsInText) {
         EXPECT_EQ(mark("feedDot"), c.marked);
         EXPECT_EQ(stream(), c.stream);
         EXPECT_EQ(text(), c.shown);
-        const bool problem = c.marked && !c.shown.isEmpty() && c.shown != "Loading…";
-        EXPECT_EQ(mark("feedCaution"), problem);
-        EXPECT_EQ(marks->property("detail").toString(), problem ? QString(c.shown).replace(" · ", "\n") : QString());
+        EXPECT_EQ(marks->property("detail").toString(), c.hover);
+        const auto problem = c.hover + c.shown;
+        EXPECT_EQ(mark("feedCaution"), c.marked && !problem.isEmpty() && problem != "Loading…");
         if (!c.marked) EXPECT_EQ(legend->x(), plain);
         else EXPECT_GE(legend->x(), marks->x() + marks->width()) << "the marks sit before the title";
     }
@@ -1038,12 +1043,10 @@ TEST_F(ChartKeys, AStocksFeedShowsItsStreamAndOnlyProblemsInText) {
     EXPECT_TRUE(follows(away));
     EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
 
-    // A warning's own text opens the same detail. A pair has neither.
-    const auto warning = line->mapToScene({20, line->height() / 2}).toPoint();
-    QTest::mouseMove(view, warning);
+    // Nothing repeats the problem under the legend. A pair has neither.
+    EXPECT_EQ(text(), "");
+    QTest::mouseMove(view, at);
     ASSERT_TRUE(QTest::qWaitFor(shown));
-    EXPECT_TRUE(follows(warning));
-    EXPECT_EQ(tip->property("text").toString(), "Gaps or unknown hours\nStale, refresh failed");
     capture("stock-feed-warning", view->grabWindow());
     root->setProperty("symbol", "BTC-USD");
     model->setEquityStatus({});

@@ -15,7 +15,7 @@ namespace chart {
 class PaneLayoutQml : public QObject {
     Q_OBJECT
     QML_ELEMENT
-    Q_PROPERTY(double availableWidth READ availableWidth WRITE setAvailableWidth NOTIFY changed)
+    Q_PROPERTY(double availableWidth READ availableWidth WRITE setAvailableWidth NOTIFY handlesChanged)
     Q_PROPERTY(double availableHeight READ availableHeight WRITE setAvailableHeight NOTIFY changed)
     Q_PROPERTY(double volumeHeight READ volumeHeight WRITE setVolumeHeight NOTIFY changed)
     Q_PROPERTY(double volumeTop READ volumeTop NOTIFY changed)
@@ -31,9 +31,9 @@ class PaneLayoutQml : public QObject {
     Q_PROPERTY(double actualCvdHeight READ actualCvdHeight NOTIFY changed)
     Q_PROPERTY(double footerTop READ footerTop NOTIFY changed)
     Q_PROPERTY(double footerHeight READ footerHeight NOTIFY changed)
-    Q_PROPERTY(QRectF volumeHandle READ volumeHandle NOTIFY changed)
-    Q_PROPERTY(QRectF cvdHandle READ cvdHandle NOTIFY changed)
-    Q_PROPERTY(QRectF rsiHandle READ rsiHandle NOTIFY changed)
+    Q_PROPERTY(QRectF volumeHandle READ volumeHandle NOTIFY handlesChanged)
+    Q_PROPERTY(QRectF cvdHandle READ cvdHandle NOTIFY handlesChanged)
+    Q_PROPERTY(QRectF rsiHandle READ rsiHandle NOTIFY handlesChanged)
     Q_PROPERTY(QString order READ order WRITE setOrder NOTIFY changed)
     Q_PROPERTY(int maximized READ maximized NOTIFY changed)
 public:
@@ -65,7 +65,14 @@ public:
         maximized_ = 0;
         rebuild();
     }
-    void setAvailableWidth(double value) { assign(width_, value); }
+    // Only the handles are as wide as the plot. The price column can change that width because a
+    // pane's height did, so a width must not announce the heights again or end a divider drag.
+    void setAvailableWidth(double value) {
+        if (!std::isfinite(value) || width_ == std::max(0.0, value)) return;
+        if (width_ == 0 || value <= 0) return assign(width_, value);
+        width_ = value;
+        emit handlesChanged();
+    }
     void setAvailableHeight(double value) { assign(height_, value); }
     void setVolumeHeight(double value) { assign(volume_, value); }
     void setCvdHeight(double value) { assign(cvd_, value); }
@@ -130,6 +137,7 @@ public:
     Q_INVOKABLE void openMenu(ChartPaneItem* pane, QPointF global, bool keyboard);
 signals:
     void changed();
+    void handlesChanged();
     void patchRequested(const QJsonObject& patch);
     void settingsRequested(ChartPaneItem* pane, bool keyboard);
 private:
@@ -189,6 +197,7 @@ private:
     void publish() {
         extents_ = layout_.layout(height_);
         emit changed();
+        emit handlesChanged();
     }
     PaneLayout layout_;
     PaneArrangement arrangement_;

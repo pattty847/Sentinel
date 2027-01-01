@@ -40,6 +40,8 @@ public:
     void setTimeAxisSource(QObject* source);
 
     void setAxisLabelPxOverride(int px);
+    // A new width resizes the plot, which can ask again before layoutChanged returns. That
+    // request runs afterwards, so a layout is never announced inside another.
     void refreshAxisLayout();
     void bindAxisLayoutWindow(QQuickWindow* window);
 
@@ -68,6 +70,7 @@ signals:
     void needsUpdate();
 
 private:
+    void updateAxisLayout();
     void syncAxisTicks(AxisModel* currentModel,
                        std::vector<QMetaObject::Connection>& connections,
                        std::vector<AxisTickSnapshot>& storage,
@@ -93,6 +96,7 @@ private:
     int m_minimumPriceWidth = 0;
     int m_timeAxisHeightPx = 30;
     int m_axisLabelPxOverride = 0;
+    bool m_refreshing = false, m_refreshAgain = false;
     QPointer<QScreen> m_axisLayoutWindowScreen;
     QMetaObject::Connection m_axisLayoutWindowConnection;
     QMetaObject::Connection m_axisLayoutScreenConnection;
