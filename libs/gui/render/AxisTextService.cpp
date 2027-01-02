@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 bool priceTickFits(const QRectF& tick, const QRectF& safe, const QRectF& label) {
@@ -44,11 +45,14 @@ AxisTextService::AxisTextService(const ChartTextAtlas& atlas, QObject* parent, s
 {
 }
 
+PriceAxisModel *AxisTextService::priceColumn() const { return m_priceColumn; }
+
 QColor AxisTextService::textColor() { return theme::text2(); }
 
 void AxisTextService::setPriceAxisSource(QObject *source) {
     if (source == m_priceAxisSource) return;
     auto *price = qobject_cast<PriceAxisModel *>(source);
+    m_priceColumn = price;
     m_minimumPriceWidth = price ? price->minimumColumnWidth() : 0;
     syncAxisTicks(m_priceAxisSource, m_priceAxisConnections, m_priceAxisTicks,
                   m_priceAxisSource, source);
@@ -58,6 +62,9 @@ void AxisTextService::setPriceAxisSource(QObject *source) {
             m_minimumPriceWidth = width;
             refreshAxisLayout();
         }));
+        m_priceAxisConnections.push_back(connect(price, &PriceAxisModel::columnCharsChanged,
+                                                  this, &AxisTextService::refreshAxisLayout));
+        refreshAxisLayout(); // axisSourcesChanged may have given it a last price already
     }
 }
 
@@ -160,6 +167,14 @@ void AxisTextService::bindAxisLayoutWindow(QQuickWindow *window) {
 }
 
 void AxisTextService::refreshAxisLayout() {
+    m_refreshAgain = true;
+    if (m_refreshing) return;
+    m_refreshing = true;
+    while (std::exchange(m_refreshAgain, false)) updateAxisLayout();
+    m_refreshing = false;
+}
+
+void AxisTextService::updateAxisLayout() {
     int envAxisLabelPx = 0;
     envIntValue("SENTINEL_AXIS_LABEL_PX", envAxisLabelPx);
 
@@ -185,7 +200,10 @@ void AxisTextService::refreshAxisLayout() {
             : 1.0f;
 
     std::vector<QString> priceLabels;
-    {
+    if (const auto *price = priceColumn()) {
+        // The font is monospaced: equal digits give one width per length, whatever the price.
+        if (price->columnChars() > 0) priceLabels.emplace_back(price->columnChars(), u'0');
+    } else {
         std::lock_guard<std::mutex> lock(m_axisSnapshotMutex);
         priceLabels.reserve(m_priceAxisTicks.size());
         for (const auto &tick : m_priceAxisTicks) {

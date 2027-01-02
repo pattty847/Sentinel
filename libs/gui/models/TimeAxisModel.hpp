@@ -41,13 +41,20 @@ namespace chart { class ChartViewController; }
  */
 class TimeAxisModel : public AxisModel {
     Q_OBJECT
+    // Logical px at the plot's right end where the axis draws no label (the corner buttons).
+    Q_PROPERTY(double coveredRightPx READ coveredRightPx WRITE setCoveredRightPx NOTIFY coveredRightPxChanged)
 
 public:
     explicit TimeAxisModel(QObject* parent = nullptr);
 
     // AxisModel interface
     void recalculateTicks() override;
-    
+    double coveredRightPx() const { return m_coveredRightPx; }
+    void setCoveredRightPx(double px);
+
+signals:
+    void coveredRightPxChanged();
+
 protected:
     void calculateTicks() override;
     QString formatLabel(double value) const override;
@@ -84,6 +91,7 @@ private:
     void bindChart();
     int targetTicks() const;
     const chart::WeekdayAxis* weekdays() const; // null: elapsed time
+    bool labelDrawn(double x, const QString& label) const;
     void addExecutionTicks();
     void addWeekdayTicks(const chart::WeekdayAxis& axis);
     // Calls draw(date, x) for the step's ticks on screen, left to right.
@@ -100,6 +108,7 @@ private:
     double m_effectiveSpanPx = 0.0;
     bool m_effectiveViewportValid = false;
     qint64 m_lastNiceStepMs = 0;
+    double m_coveredRightPx = 0.0;
     QPointer<chart::ChartViewController> m_chart; // null without a chart (tests, detached)
     chart::ExecutionClock m_executions;
 };

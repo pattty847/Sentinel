@@ -12,6 +12,7 @@
 #include "ChartTextAtlas.hpp"
 #include "ChartTextRenderer.hpp"
 #include "models/AxisModel.hpp"
+class PriceAxisModel;
 class QQuickWindow;
 class QScreen;
 
@@ -28,7 +29,7 @@ public:
     struct AxisLayoutSnapshot {
         float axisLabelPx = static_cast<float>(AxisLayout::kAutoAxisLabelBasePx);
         float axisScale = 1.0f;
-        int priceAxisWidthPx = 90;
+        int priceAxisWidthPx = AxisLayout::kPriceAxisEmptyWidthPx;
         int timeAxisHeightPx = 30;
     };
 
@@ -40,6 +41,8 @@ public:
     void setTimeAxisSource(QObject* source);
 
     void setAxisLabelPxOverride(int px);
+    // A new width resizes the plot, which can ask again before layoutChanged returns. That
+    // request runs afterwards, so a layout is never announced inside another.
     void refreshAxisLayout();
     void bindAxisLayoutWindow(QQuickWindow* window);
 
@@ -61,6 +64,8 @@ public:
 
     AxisModel* priceAxisModel() const { return m_priceAxisSource; }
     AxisModel* timeAxisModel() const { return m_timeAxisSource; }
+    // The price source when it is the chart's own axis; null once QML has destroyed it.
+    PriceAxisModel* priceColumn() const;
 
 signals:
     void axisSourcesChanged();
@@ -68,6 +73,7 @@ signals:
     void needsUpdate();
 
 private:
+    void updateAxisLayout();
     void syncAxisTicks(AxisModel* currentModel,
                        std::vector<QMetaObject::Connection>& connections,
                        std::vector<AxisTickSnapshot>& storage,
@@ -80,6 +86,7 @@ private:
     const ChartTextAtlas& m_atlas;
 
     AxisModel* m_priceAxisSource = nullptr;
+    QPointer<PriceAxisModel> m_priceColumn;
     AxisModel* m_timeAxisSource = nullptr;
     std::vector<QMetaObject::Connection> m_priceAxisConnections;
     std::vector<QMetaObject::Connection> m_timeAxisConnections;
@@ -89,10 +96,11 @@ private:
     mutable std::mutex m_axisLayoutMutex;
     AxisLayoutSnapshot m_axisLayoutSnapshot;
     double m_effectiveAxisLabelPx = AxisLayout::kAutoAxisLabelBasePx;
-    int m_priceAxisWidthPx = 90;
+    int m_priceAxisWidthPx = AxisLayout::kPriceAxisEmptyWidthPx;
     int m_minimumPriceWidth = 0;
     int m_timeAxisHeightPx = 30;
     int m_axisLabelPxOverride = 0;
+    bool m_refreshing = false, m_refreshAgain = false;
     QPointer<QScreen> m_axisLayoutWindowScreen;
     QMetaObject::Connection m_axisLayoutWindowConnection;
     QMetaObject::Connection m_axisLayoutScreenConnection;

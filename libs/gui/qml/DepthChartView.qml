@@ -16,6 +16,9 @@ Rectangle {
         chartHeader.cancelInterval()
         cvdPane.resetValueScale() // another market's volumes
     }
+    // The plot's own width also follows the price column, which a divider drag can change. Only a
+    // resized chart ends the drag.
+    onWidthChanged: paneLayout.cancelResize()
     property bool stressTestMode: false
     property var chartModeController: null
     property bool gridModeEnabled: true
@@ -36,10 +39,11 @@ Rectangle {
     readonly property string followLiveAliasLabel: String.fromCharCode(followLiveAliasKey)
 
     property real currentActiveTimeframe: 100
-    // The price axis column (axis and corner): the renderer's measured label width, but
-    // never narrower than the corner's P/L/M buttons with the corner's 3 px inset each side.
-    readonly property real priceAxisColumnPx: Math.max(unifiedGridRenderer.priceAxisWidthPx,
-                                                       axisCornerButtons.implicitWidth + 6)
+    // The price axis column: the width the renderer measured for its prices.
+    readonly property real priceAxisColumnPx: unifiedGridRenderer.priceAxisWidthPx
+    // The corner's P/L/M buttons can need more. They take it from the time row alone,
+    // with a 3 px inset each side.
+    readonly property real cornerOverlapPx: Math.max(0, axisCornerButtons.implicitWidth + 6 - priceAxisColumnPx)
 
     // Asset-specific volume ranges (BTC/ETH/DOGE differ by orders of magnitude)
     // TODO: Make dynamic
@@ -105,7 +109,8 @@ Rectangle {
             objectName: "candleReadout"
             z: 31
             plotWidth: unifiedGridRenderer.width
-            leadPx: feedMarks.marked ? feedMarks.width + 2 : 0
+            leadPx: feedMarks.marked ? feedMarks.width + 4 : 0
+            keyPx: layerReadout.visible ? layerReadout.width + layerReadout.pad : 0
             height: Math.min(implicitHeight, unifiedGridRenderer.height)
             visible: root.headerModel !== null
             color: Qt.rgba(root.color.r, root.color.g, root.color.b, 1)
@@ -123,6 +128,7 @@ Rectangle {
             status: root.candlesOnly && root.headerModel ? root.headerModel.equityStatus : ""
         }
         LayerReadout {
+            id: layerReadout
             objectName: "layerReadout"
             z: 31
             model: root.headerModel
@@ -184,10 +190,8 @@ Rectangle {
             readonly property real mouseX: plotHover.point.position.x
             readonly property real mouseY: plotHover.point.position.y
             readonly property bool over: feedMarks.marked && plotHover.hovered
-                && (holds(feedMarks, feedMarks.width) || (feedText.visible && holds(feedText, feedText.contentWidth)))
-            function holds(item, width) {
-                return mouseX >= item.x && mouseX < item.x + width && mouseY >= item.y && mouseY < item.y + item.height
-            }
+                && mouseX >= feedMarks.x && mouseX < feedMarks.x + feedMarks.width
+                && mouseY >= feedMarks.y && mouseY < feedMarks.y + feedMarks.height
         }
         ChartToolTip {
             objectName: "chartDetailToolTip"
@@ -561,6 +565,7 @@ Rectangle {
             x: unifiedGridRenderer.x
             y: timeAxisChrome.y
             width: unifiedGridRenderer.width
+            gutterWidth: root.cornerOverlapPx
             height: timeAxisChrome.height
             z: 1
         }
@@ -1216,13 +1221,17 @@ Rectangle {
             PriceAxisModel {
                 id: priceAxisModel
                 target: unifiedGridRenderer
-                minimumColumnWidth: axisCornerButtons.implicitWidth + 6
+                // Only for what is shown: the unit tag, and the values of a Volume, CVD ("-81.7k") or RSI pane.
+                minimumColumnWidth: Math.max(unitLabel !== "" ? Math.ceil(priceUnitTag.width) + 2 : 0,
+                                             paneLayout.actualVolumeHeight > 0 || paneLayout.actualCvdHeight > 0
+                                             || paneLayout.actualRsiHeight > 0 ? 56 : 0)
                 tickSize: unifiedGridRenderer.view.heatmapTickSize
                 symbol: root.symbol
             }
 
             // The scaled display unit of a tiny-priced symbol: "PEPE x1M" (5.04 = 0.00000504).
             Rectangle {
+                id: priceUnitTag
                 objectName: "priceUnitTag"
                 visible: priceAxisModel.unitLabel !== ""
                 anchors.bottom: parent.bottom
@@ -1347,6 +1356,7 @@ Rectangle {
             TimeAxisModel {
                 id: timeAxisModel
                 target: unifiedGridRenderer
+                coveredRightPx: root.cornerOverlapPx
             }
 
             MouseArea {
@@ -1403,7 +1413,7 @@ Rectangle {
             objectName: "axisCorner"
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            width: root.priceAxisColumnPx
+            width: root.priceAxisColumnPx + root.cornerOverlapPx
             height: unifiedGridRenderer.timeAxisHeightPx
             color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
             border.color: Qt.rgba(1, 1, 1, 0.3)

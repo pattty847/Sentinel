@@ -502,6 +502,23 @@ TEST_F(TimeAxisModelZone, ClippedJanuaryDoesNotCountAsTheYear) {
     EXPECT_EQ(drawnWithYear, 1);
 }
 
+// Nor does one under the corner buttons, which cover the row's end without moving any time.
+TEST_F(TimeAxisModelZone, AYearUnderTheCornerMovesToALabelThatIsDrawn) {
+    width = 1200;
+    const auto open = ticks(utcMs(2026, 2, 20, 0), utcMs(2027, 1, 20, 0));
+    ASSERT_GE(open.size(), 3u);
+    ASSERT_EQ(labels(open).filter("2027").size(), 1) << labels(open).join(' ').toStdString();
+    ASSERT_TRUE(labels(open).filter("2026").isEmpty());
+    const double january = open[size_t(labels(open).indexOf("2027"))].position;
+    axis.setCoveredRightPx(1200 - january);
+    const auto covered = current();
+    EXPECT_EQ(labels(covered).filter("2026").size(), 1) << labels(covered).join(' ').toStdString();
+    ASSERT_EQ(covered.size(), open.size());
+    for (size_t i = 0; i < open.size(); ++i) EXPECT_DOUBLE_EQ(covered[i].position, open[i].position);
+    axis.setCoveredRightPx(0);
+    EXPECT_EQ(labels(current()), labels(open));
+}
+
 // Past the 100-year step the series continues (200, 500, 1000 ... years) on
 // anchored years, so even 4,000 years fit without the leftmost-32 cut.
 TEST_F(TimeAxisModelZone, MillenniaStayWithinCapacityAndAnchored) {

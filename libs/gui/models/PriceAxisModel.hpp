@@ -21,6 +21,13 @@ public:
     explicit PriceAxisModel(QObject* parent = nullptr);
     int minimumColumnWidth() const { return m_minimumColumnWidth; }
     void setMinimumColumnWidth(int width);
+    // Characters of the longest price the column shows: a label, the pointer's price or the last
+    // price. 0 until the axis has a view.
+    int columnChars() const { return m_columnChars; }
+    // The price the last-price badge shows; 0: none.
+    void setLastPrice(double price);
+    // The room an enabled bar countdown needs, in label characters; 0: off.
+    void setCountdownChars(int chars);
     
     // AxisModel interface
     void recalculateTicks() override;
@@ -39,6 +46,7 @@ protected:
 
 signals:
     void minimumColumnWidthChanged(int width);
+    void columnCharsChanged();
     void tickSizeChanged();
     void unitChanged();
 
@@ -47,9 +55,16 @@ private:
     void setTickSize(double size);
     double calculateNicePriceStep(double range, int targetTicks) const;
     int getDecimalPlaces(double step) const;
+    void applyUnit();
+    int badgeChars(double slack) const;
+    void updateColumnChars();
+    void resizeColumn();
 
     double m_tickSize = 0.0; // 0: none supplied, the visible range decides
+    double m_lastPrice = 0.0;
     int m_minimumColumnWidth = 0;
+    int m_columnChars = 0;
+    int m_countdownChars = 0;
     QString m_symbol;
     double m_effectiveMinPrice = 0.0;
     double m_effectiveMaxPrice = 0.0;

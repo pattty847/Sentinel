@@ -27,6 +27,7 @@
 #include "chart/feeds/BookLadderFeed.hpp"
 #include "chart/layers/CvdLayer.hpp"
 #include "SentinelLogging.hpp"
+#include "chart/shell/PaneLayoutQml.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "models/TimeAxisModel.hpp"
 #include "lab/LabData.hpp"
@@ -82,6 +83,7 @@
 #include <QTextDocument>
 #include <QToolTip>
 #include <QQuickWindow>
+#include <QWindow>
 #include <QQuickView>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -3927,30 +3929,35 @@ TEST_F(LadderShellGpu, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan) {
         << "the ladder toggle keeps the vertical span";
 }
 
-// When whole dollars fit inside the corner buttons' minimum, the renderer and
-// the shell must still agree on the right edge used to place price labels.
-TEST_F(LadderShellGpu, TheCornerButtonsFitInsideTheAxisColumnAtANarrowAxis) {
+// Short prices take a narrower column than the corner's buttons. The buttons keep their size and
+// cover the end of the time row only, and the renderer and the shell agree on the plot's edge.
+TEST_F(LadderShellGpu, ANarrowPriceColumnLeavesTheCornerButtonsTheirRoom) {
     heatmap::HeatmapChartSettings settings;
     settings.showLabels = false;
     ugr->setHeatmapChartSettings(settings, true); // Manual floor: a wide span is allowed
     const int64_t viewLo = epoch + 2 * kHourMs;
     ugr->view()->setViewport(viewLo, viewLo + 10 * minute, 60'000, 140'000);
-    auto *buttons = shell->findChild<QQuickItem *>("axisCornerButtons");
-    auto *axis = shell->findChild<QQuickItem *>("priceAxisControl");
-    ASSERT_TRUE(buttons && axis);
+    const auto item = [&](const char* name) { return shell->findChild<QQuickItem *>(name); };
+    auto *buttons = item("axisCornerButtons"), *corner = item("axisCorner"), *axis = item("priceAxisControl");
+    auto *time = item("timeAxisControl"), *timeText = item("timeAxisText");
+    ASSERT_TRUE(buttons && corner && axis && time && timeText);
+    const double row = buttons->implicitWidth() + 6;
     QElapsedTimer timer;
     timer.start();
-    while (timer.elapsed() < 5000 && ugr->priceAxisWidthPx() != buttons->implicitWidth() + 6) render(1);
-    ASSERT_EQ(ugr->priceAxisWidthPx(), buttons->implicitWidth() + 6);
+    while (timer.elapsed() < 5000 && ugr->priceAxisWidthPx() >= row) render(1);
+    ASSERT_LT(ugr->priceAxisWidthPx(), row);
     render(1);
-    const QRectF row = buttons->mapRectToItem(shell.get(), QRectF(0, 0, buttons->width(), buttons->height()));
-    const QRectF column = axis->mapRectToItem(shell.get(), QRectF(0, 0, axis->width(), axis->height()));
-    EXPECT_DOUBLE_EQ(column.width(), buttons->implicitWidth() + 6);
+    const auto place = [&](QQuickItem *it) { return it->mapRectToItem(shell.get(), {0, 0, it->width(), it->height()}); };
+    const QRectF column = place(axis);
     EXPECT_EQ(column.width(), ugr->priceAxisWidthPx());
     EXPECT_DOUBLE_EQ(column.right(), shell->width());
-    EXPECT_DOUBLE_EQ(row.left(), column.left() + 3) << "inside the corner, under the axis";
-    EXPECT_DOUBLE_EQ(row.right(), column.right() - 3);
-    EXPECT_DOUBLE_EQ(ugr->x() + ugr->width(), column.left()) << "the plot gives up the extra width";
+    EXPECT_DOUBLE_EQ(ugr->x() + ugr->width(), column.left()) << "the plot takes the rest";
+    EXPECT_DOUBLE_EQ(place(corner).width(), row);
+    EXPECT_DOUBLE_EQ(place(buttons).left(), place(corner).left() + 3);
+    EXPECT_DOUBLE_EQ(place(buttons).right(), shell->width() - 3);
+    EXPECT_DOUBLE_EQ(place(time).right(), place(corner).left()) << "the time axis ends at the corner";
+    EXPECT_DOUBLE_EQ(timeText->width(), ugr->width()) << "its text keeps the plot's mapping";
+    EXPECT_DOUBLE_EQ(timeText->property("gutterWidth").toDouble(), row - column.width());
 }
 
 // The replica as production feeds it (RemoteGridDataSource, MainWindowGPU's forwarding):
@@ -4176,7 +4183,8 @@ TEST(ChartHealth, DensityPauseDoesNotClaimPartialHistory) {
     MainWindowGPU window;
     auto *dock = window.findChild<ChartDock *>();
     ASSERT_TRUE(dock && dock->qquickView() && dock->qquickView()->rootObject());
-    auto *renderer = dock->qquickView()->rootObject()->findChild<UnifiedGridRenderer *>();
+    auto *root = dock->qquickView()->rootObject();
+    auto *renderer = root->findChild<UnifiedGridRenderer *>();
     auto *source = dynamic_cast<RemoteGridDataSource *>(ServiceLocator::dataSource());
     ASSERT_TRUE(renderer && source);
     auto *layer = renderer->gpuHeatmapLayer();
@@ -4187,7 +4195,12 @@ TEST(ChartHealth, DensityPauseDoesNotClaimPartialHistory) {
     constexpr int64_t tf = 60'000, t0 = 1'800'000'000'000;
     layer->setSymbol("BTC-USD");
     layer->setTimeframeMs(tf);
-    layer->setSurface(640, 400, 1);
+    // Lay the chart out as its dock would. The first tick narrows the price column, and that
+    // resize hands the layer the chart's own size.
+    root->setSize({800, 480});
+    ASSERT_GE(renderer->width(), 480);
+    ASSERT_GE(renderer->height(), 240);
+    layer->setSurface(renderer->width(), renderer->height(), 1);
     auto settings = layer->settings();
     settings.manualTick = 100;
     layer->setSettings(settings, true);
@@ -7450,6 +7463,37 @@ TEST(ChartPaneLayout, OptionalVolumeHeightSurvivesPassiveResizingWithCvd) {
     EXPECT_EQ(px("actualVolumeHeight"), 0);
 }
 
+// A pane's height can change the price column and with it the plot's width. That width moves the
+// handles only: the heights are not announced again, and a divider drag goes on.
+TEST(ChartPaneLayout, AWidthChangeLeavesTheHeightsAndADividerDragAlone) {
+    QWindow window;
+    chart::PaneLayoutQml layout;
+    layout.setAvailableWidth(600);
+    layout.setAvailableHeight(320);
+    layout.setCvdHeight(96);
+    layout.setVolumeHeight(64);
+    int heights = 0, handles = 0;
+    QObject::connect(&layout, &chart::PaneLayoutQml::changed, [&] { ++heights; });
+    QObject::connect(&layout, &chart::PaneLayoutQml::handlesChanged, [&] { ++handles; });
+    const double price = layout.priceHeight();
+    layout.setAvailableWidth(590);
+    EXPECT_EQ(heights, 0);
+    EXPECT_EQ(handles, 1);
+    EXPECT_EQ(layout.volumeHandle().width(), 590);
+    EXPECT_EQ(layout.cvdHandle().width(), 590);
+
+    const double y = layout.volumeHandle().center().y();
+    ASSERT_TRUE(layout.beginResize(y, &window));
+    layout.resizeTo(y - 10);
+    EXPECT_EQ(layout.priceHeight(), price - 10);
+    layout.setAvailableWidth(600);
+    EXPECT_EQ(layout.priceHeight(), price - 10) << "the drag keeps its preview";
+    layout.resizeTo(y - 20);
+    EXPECT_EQ(layout.priceHeight(), price - 20) << "and its grab";
+    layout.cancelResize();
+    EXPECT_EQ(layout.priceHeight(), price);
+}
+
 TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     QQmlEngine engine;
     engine.addImportPath("qrc:/qt/qml");
@@ -8174,6 +8218,25 @@ TEST(ChartPaneLayout, ResizeHostChangeSymbolOrHideAnIndicatorCancelsTheGesture) 
         EXPECT_EQ(s.cvd->height(), 96);
         EXPECT_FALSE(s.renderer->getViewState()->isDragging());
     }
+}
+
+TEST(ChartPaneLayout, APriceColumnThatWidensDuringTheGestureLeavesItRunning) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    const auto at = s.point(s.upper, 3), to = at + QPoint(87, 20);
+    s.press(at);
+    s.move(to);
+    ASSERT_EQ(s.volume->height(), 44);
+    auto* axis = s.renderer->priceAxisSource();
+    ASSERT_TRUE(axis);
+    const double width = s.renderer->width();
+    ASSERT_TRUE(axis->setProperty("minimumColumnWidth", s.renderer->priceAxisWidthPx() + 20));
+    ASSERT_EQ(s.renderer->width(), width - 20);
+    EXPECT_EQ(s.volume->height(), 44);
+    s.move(to + QPoint(0, 5));
+    EXPECT_EQ(s.volume->height(), 39);
+    s.release(to + QPoint(0, 5));
+    EXPECT_EQ(s.store.reload().volumePanePx, 39);
 }
 
 TEST(ChartPaneLayout, AChartAround110PixelsKeepsPriceAboveTheTimeGutter) {

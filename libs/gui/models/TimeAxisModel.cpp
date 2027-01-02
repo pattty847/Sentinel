@@ -149,7 +149,7 @@ void TimeAxisModel::addExecutionTicks() {
         else previous = label;
         if (at.date() != day) label.prepend(at.toString("d MMM "));
         // A label the axis would clip is not drawn, so it cannot carry the date.
-        if (!AxisLabelFit::centredFits(x, int(label.size()), 0.0, getViewportWidth())) continue;
+        if (!labelDrawn(x, label)) continue;
         day = at.date();
         addTick(double(candle.start), x, label, true);
     }
@@ -198,9 +198,7 @@ TimeAxisModel::CalendarStep TimeAxisModel::weekdayStep(double dayPx, int targetT
 void TimeAxisModel::addWeekdayTicks(const chart::WeekdayAxis& axis) {
     const double dayPx = m_effectiveSpanPx * kDayMs / (m_effectiveEnd - m_effectiveStart);
     const auto step = weekdayStep(dayPx, targetTicks());
-    const auto drawn = [this](double x, const QString& label) {
-        return AxisLabelFit::centredFits(x, int(label.size()), 0.0, getViewportWidth());
-    };
+    const auto drawn = [this](double x, const QString& label) { return labelDrawn(x, label); };
     // The year stands on the first label that is drawn with it, unless another drawn label has it.
     bool yearShown = false;
     QDate previous;
@@ -226,6 +224,18 @@ void TimeAxisModel::addWeekdayTicks(const chart::WeekdayAxis& axis) {
 
 void TimeAxisModel::recalculateTicks() {
     updateTicksAndNotify();
+}
+
+void TimeAxisModel::setCoveredRightPx(double px) {
+    px = std::max(0.0, px);
+    if (m_coveredRightPx == px) return;
+    m_coveredRightPx = px;
+    emit coveredRightPxChanged();
+    recalculateTicks();
+}
+
+bool TimeAxisModel::labelDrawn(double x, const QString& label) const {
+    return AxisLabelFit::centredFits(x, int(label.size()), 0.0, getViewportWidth() - m_coveredRightPx);
 }
 
 bool TimeAxisModel::updateEffectiveViewport() {
@@ -315,7 +325,7 @@ void TimeAxisModel::calculateTicks() {
             QString label = calendar ? formatCalendarLabel(dateAt(timestamp), previous, *calendar, false, &hasYear)
                                      : formatTimeLabel(timestamp, step);
             // Only a label the axis draws counts (AxisTextService skips a clipped one).
-            yearShown = yearShown || (hasYear && AxisLabelFit::centredFits(screenX, int(label.size()), 0.0, getViewportWidth()));
+            yearShown = yearShown || (hasYear && labelDrawn(screenX, label));
             addTick(static_cast<double>(timestamp), screenX, label, true);
             if (calendar) previous = dateAt(timestamp);
             ++generated;
@@ -326,7 +336,7 @@ void TimeAxisModel::calculateTicks() {
     for (int i = 0; calendar && !yearShown && i < m_tickWriteIndex; ++i) {
         auto& tick = m_ticks[size_t(i)];
         const QString withYear = formatCalendarLabel(dateAt(qint64(tick.value)), {}, *calendar, true, nullptr);
-        if (!AxisLabelFit::centredFits(tick.position, int(withYear.size()), 0.0, getViewportWidth())) continue;
+        if (!labelDrawn(tick.position, withYear)) continue;
         tick.label = withYear;
         yearShown = true;
     }

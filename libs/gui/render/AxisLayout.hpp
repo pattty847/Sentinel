@@ -12,8 +12,9 @@ namespace AxisLayout {
 constexpr int kAutoAxisLabelBasePx = 13;
 constexpr int kAutoAxisLabelMinPx = 12;
 constexpr int kAutoAxisLabelMaxPx = 15;
-constexpr int kPriceAxisMinWidthPx = 56;
-constexpr int kPriceAxisMaxWidthPx = 140;
+constexpr int kPriceAxisEmptyWidthPx = 56; // before the first price
+// Room for the closest zoom a price allows (17 characters) at the largest label size.
+constexpr int kPriceAxisMaxWidthPx = 180;
 constexpr int kTimeAxisMinHeightPx = 24;
 constexpr int kTimeAxisMaxHeightPx = 40;
 constexpr int kAxisDimensionHysteresisPx = 4;
@@ -29,6 +30,7 @@ int resolveEffectiveAxisLabelPx(double logicalDpiY,
 int applyDimensionHysteresis(int currentPx,
                              int targetPx,
                              int thresholdPx = kAxisDimensionHysteresisPx);
+// The column for the widest of `labels`; without any it keeps currentPx.
 int measurePriceAxisWidthPx(const ChartTextAtlas& atlas,
                             float axisScale,
                             const std::vector<QString>& labels,

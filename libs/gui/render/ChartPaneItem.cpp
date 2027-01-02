@@ -157,7 +157,8 @@ private:
             if (footer_) footer_->submitLabels(frame, context);
         } else {
             drawCrosshairTime(frame, source); // first: the labels make room for a candle's badge
-            source.timeText->submit(text_, source.atlas, bounds_,
+            // The gutter is the part of the row under the corner buttons: no label reaches it.
+            source.timeText->submit(text_, source.atlas, bounds_.adjusted(0, 0, -gutter_, 0),
                                     source.crosshairTime.onBar ? time_.pill() : QRectF());
         }
         text_.endFrame();

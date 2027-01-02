@@ -85,10 +85,11 @@ std::optional<int> CrosshairLayer::wickColumn(const ChartFrame& frame) const {
     return candle_pixels::wickColumn(body, candles_.wickWidth, dpr, snap);
 }
 
-// Tick candles and equities have no heatmap to supply a price tick. The rows are then one
-// pixel of the span, an arbitrary fraction: read the price to the decimal place it resolves.
+// A stock, an execution chart and a pair whose heatmap has not loaded have no price tick. The
+// rows are then one pixel of the span, an arbitrary fraction: read the price to the decimal
+// place it resolves.
 double CrosshairLayer::badgeTick(const chart_raster::RasterCamera& cam) const {
-    if (!(executions_.active || format_.equity) || cam.tickSupplied || !(cam.tick > 0)) return cam.tick;
+    if (cam.tickSupplied || !(cam.tick > 0)) return cam.tick;
     return std::pow(10.0, std::floor(std::log10(cam.tick)));
 }
 

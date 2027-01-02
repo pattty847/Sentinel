@@ -36,6 +36,7 @@
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimeZone>
 #include <QWheelEvent>
 #include <gtest/gtest.h>
 #include <cmath>
@@ -910,7 +911,9 @@ TEST_F(ChartKeys, TheLegendIsQuietInTheFutureAndStillNamesAGap) {
     }
 }
 
-TEST_F(ChartKeys, AStocksFeedIsTwoMarksWithItsDetailOnHoverAndOnlyProblemsInText) {
+// The dot names the quote stream and the caution the candles: neither stands in for the other.
+// A problem with loaded candles is the triangle and its hover. Without candles the chart says why.
+TEST_F(ChartKeys, AStocksFeedShowsItsStreamAndNamesProblemsOnHover) {
     auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
     auto* marks = root->findChild<QQuickItem*>("feedMarks");
     auto* line = root->findChild<QQuickItem*>("equityFeedStatus");
@@ -919,47 +922,78 @@ TEST_F(ChartKeys, AStocksFeedIsTwoMarksWithItsDetailOnHoverAndOnlyProblemsInText
     ASSERT_TRUE(canvas && marks && line && legend && tip);
     const double plain = legend->x();
     root->setProperty("symbol", "EQ:AAPL");
-    const auto icon = [&](const char* name) {
-        auto* mark = marks->findChild<QQuickItem*>(name);
-        return mark && mark->isVisible() ? mark->property("name").toString() : QString();
+    const auto mark = [&](const char* name) {
+        auto* item = marks->findChild<QQuickItem*>(name);
+        return item && item->isVisible();
+    };
+    const auto stream = [&] {
+        return mark("feedStream") ? marks->findChild<QQuickItem*>("feedStream")->property("text").toString() : QString();
     };
     const auto text = [&] { return line->isVisible() ? line->property("text").toString() : QString(); };
+    const auto utc = [](int secondsAgo) {
+        return QDateTime::currentDateTimeUtc().addSecs(-secondsAgo).toString("yyyy-MM-dd HH:mm 'UTC'");
+    };
+    const auto quote = [&](int secondsAgo) { return " · Last 271.34 · " + utc(secondsAgo); };
     const QString when = "source 2026-12-31 21:00 UTC · checked 2026-12-31 21:16 UTC";
-    const QString extended = " · 60d · close and volume may differ from daily · extended volume may be missing or zero";
-    const QString quote = "Yahoo · Last 271.34 · 2026-12-31 20:59 UTC";
-    struct Case { QString status, hours, feed, shown; };
+    const QString regular = "Yahoo · Regular snapshot · " + when + " · available since 1970 or listing";
+    const QString notes = " · 60d · close and volume may differ from daily · extended volume may be missing or zero";
+    const QString extended = "Yahoo · 15m extended snapshot · " + when;
+    const QString waiting = " · Waiting for first quote", offline = " · Quotes offline";
+    struct Case { QString status; bool marked; QString stream, hover, shown; };
     const std::vector<Case> cases{
-        {"Yahoo · Regular snapshot · " + when + " · available since 1970 or listing · Last 271.34 · 2026-12-31 20:59 UTC",
-         "hoursRegular", "feedQuoted", ""},
-        {"Yahoo · 15m extended snapshot · " + when + extended + " · Waiting for first quote", "hoursExtended", "feedWaiting", ""},
-        {"Yahoo · Loading… · Waiting for first quote", "", "feedWaiting", "Loading…"},
-        {"Yahoo · Cached snapshot · " + when + " · limited history · Waiting for first quote",
-         "hoursRegular", "feedWarn", "Cached · Limited history"},
-        {"Yahoo · 15m extended snapshot · " + when + " · gaps / unknown hours" + extended + " · stale / refresh failed · Quotes offline",
-         "hoursExtended", "feedWarn", "Gaps or unknown hours · Stale, refresh failed · Quotes offline"},
-        {quote.left(5) + " · Waiting for Yahoo’s 09:30 ET candle. Check again in a bit." + quote.mid(5) + " · 15m extended snapshot · "
-             + when + extended, "hoursExtended", "feedWarn", "09:30 ET candle missing"},
-        {"Yahoo · No supported history · stale / refresh failed · Waiting for first quote", "", "feedWarn",
+        {regular + quote(0), true, "LIVE", "", ""},
+        {regular + quote(600), true, "", "", ""},   // an old quote
+        {regular + quote(-600), true, "", "", ""},  // a time that cannot be
+        {regular + " · Last 0 · " + utc(0), true, "", "", ""},
+        {regular + waiting, true, "", "", ""},
+        {"Yahoo · Regular snapshot · source " + utc(0) + " · checked " + utc(0) + waiting, true, "", "", ""}, // only history is new
+        {regular + offline, true, "OFFLINE", "", ""},
+        {"Yahoo · Loading…" + waiting, true, "", "", "Loading…"},
+        {"Yahoo · Cached snapshot · " + when + " · limited history" + quote(0), true, "LIVE", "Cached\nLimited history", ""},
+        {extended + " · gaps / unknown hours" + notes + " · stale / refresh failed" + offline, true, "OFFLINE",
+         "Gaps or unknown hours\nStale, refresh failed", ""},
+        {"Yahoo · Waiting for Yahoo’s 09:30 ET candle. Check again in a bit." + quote(0) + " · 15m extended snapshot · "
+             + when + notes, true, "LIVE", "09:30 ET candle missing", ""},
+        {"Yahoo · No supported history · stale / refresh failed" + waiting, true, "", "",
          "No supported history · Stale, refresh failed"},
-        {"Yahoo · Regular snapshot · " + when + " · a new kind of problem", "hoursRegular", "feedWarn", "a new kind of problem"},
-        // Not Yahoo's format: shown whole, as an execution notice is.
-        {"Equity feed stopped. Check the GUI log", "", "", "Equity feed stopped. Check the GUI log"},
-        {"Offline replay · GAP: executions 4 to 9 are missing", "", "", "Offline replay · GAP: executions 4 to 9 are missing"},
-        {"", "", "", ""},
+        {"Yahoo · No supported history" + quote(0), true, "LIVE", "", "No supported history"},
+        {"Equity feed stopped. Check the GUI log", true, "OFFLINE", "", "Equity feed stopped. Check the GUI log"},
+        {regular + " · a new kind of problem" + quote(0), true, "LIVE", "a new kind of problem", ""},
+        // The candles stay when their feed ends.
+        {"Equity feed stopped. Check the GUI log", true, "OFFLINE", "Equity feed stopped. Check the GUI log", ""},
+        // Not a stock feed's format: shown whole, as an execution notice is.
+        {"Offline replay · GAP: executions 4 to 9 are missing", false, "", "", "Offline replay · GAP: executions 4 to 9 are missing"},
+        {"Cached · stale · Last 103", false, "", "", "Cached · stale · Last 103"},
+        {"", false, "", "", ""},
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(c.status.toStdString());
         model->setEquityStatus(c.status);
-        EXPECT_EQ(icon("feedHoursMark"), c.hours);
-        EXPECT_EQ(icon("feedStateMark"), c.feed);
+        EXPECT_EQ(mark("feedDot"), c.marked);
+        EXPECT_EQ(stream(), c.stream);
         EXPECT_EQ(text(), c.shown);
-        EXPECT_TRUE(marks->property("detail").toString().endsWith(c.status)) << "nothing is lost";
-        if (c.feed.isEmpty()) EXPECT_EQ(legend->x(), plain);
+        EXPECT_EQ(marks->property("detail").toString(), c.hover);
+        const auto problem = c.hover + c.shown;
+        EXPECT_EQ(mark("feedCaution"), c.marked && !problem.isEmpty() && problem != "Loading…");
+        if (!c.marked) EXPECT_EQ(legend->x(), plain);
         else EXPECT_GE(legend->x(), marks->x() + marks->width()) << "the marks sit before the title";
     }
 
-    // Healthy: the detail on hover, with the plot below still in charge of the pointer.
-    model->setEquityStatus(cases.front().status);
+    // Silence alone ends LIVE: no new status arrives.
+    const auto minute = QDateTime::currentMSecsSinceEpoch() / 60'000 * 60'000;
+    model->setEquityStatus(regular + " · Last 271.34 · " +
+                           QDateTime::fromMSecsSinceEpoch(minute, QTimeZone::UTC).toString("yyyy-MM-dd HH:mm 'UTC'"));
+    ASSERT_EQ(stream(), "LIVE");
+    const auto fresh = marks->property("freshMs");
+    marks->setProperty("freshMs", int(QDateTime::currentMSecsSinceEpoch() - minute + 1500));
+    EXPECT_TRUE(QTest::qWaitFor([&] { return stream().isEmpty(); }, 20'000));
+    EXPECT_TRUE(mark("feedDot")) << "a quiet dot, not an outage";
+    marks->setProperty("freshMs", fresh);
+
+    const QString healthy = regular + quote(0), problem = cases[9].status;
+    // A problem's text on hover, with the plot below still in charge of the pointer. A healthy
+    // feed has nothing to add.
+    model->setEquityStatus(problem);
     canvas->view()->setTimeframe(86'400'000);
     canvas->view()->setViewport(1'700'000'000'000, 1'710'000'000'000, 90, 110);
     ASSERT_TRUE(QTest::qWaitFor([&] { return canvas->currentTimeAxisMapping().valid; }));
@@ -986,11 +1020,11 @@ TEST_F(ChartKeys, AStocksFeedIsTwoMarksWithItsDetailOnHoverAndOnlyProblemsInText
         EXPECT_TRUE(follows(at)) << "the plot keeps its hover under the marks";
         ASSERT_TRUE(QTest::qWaitFor(shown));
         EXPECT_TRUE(follows(at)) << "and while the detail is open";
-        EXPECT_TRUE(tip->property("text").toString().contains("checked 2026-12-31 21:16 UTC"));
-        EXPECT_TRUE(tip->property("text").toString().startsWith("Regular hours candles"));
-        model->setEquityStatus(cases[4].status); // the feed goes stale under a still pointer
-        EXPECT_TRUE(tip->property("text").toString().contains("stale / refresh failed"));
-        model->setEquityStatus(cases.front().status);
+        EXPECT_EQ(tip->property("text").toString(), "Gaps or unknown hours\nStale, refresh failed");
+        model->setEquityStatus(healthy); // under a still pointer
+        EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
+        model->setEquityStatus(problem);
+        EXPECT_TRUE(QTest::qWaitFor(shown));
         QTest::mouseMove(view, at + QPoint(0, -40)); // out of the plot, over the header
         EXPECT_FALSE(readout.pointedPosition());
         EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); })) << "no detail stays behind";
@@ -1009,18 +1043,15 @@ TEST_F(ChartKeys, AStocksFeedIsTwoMarksWithItsDetailOnHoverAndOnlyProblemsInText
     EXPECT_TRUE(follows(away));
     EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); }));
 
-    // A warning's own text opens the same detail. A pair has neither.
-    model->setEquityStatus(cases[4].status);
-    const auto warning = line->mapToScene({20, line->height() / 2}).toPoint();
-    QTest::mouseMove(view, warning);
+    // Nothing repeats the problem under the legend. A pair has neither.
+    EXPECT_EQ(text(), "");
+    QTest::mouseMove(view, at);
     ASSERT_TRUE(QTest::qWaitFor(shown));
-    EXPECT_TRUE(follows(warning));
-    EXPECT_TRUE(tip->property("text").toString().contains("extended volume may be missing or zero"));
     capture("stock-feed-warning", view->grabWindow());
     root->setProperty("symbol", "BTC-USD");
     model->setEquityStatus({});
     EXPECT_TRUE(QTest::qWaitFor([&] { return !shown(); })) << "nor under a pointer that did not move";
-    EXPECT_EQ(icon("feedStateMark"), "");
+    EXPECT_FALSE(mark("feedDot"));
     EXPECT_EQ(legend->x(), plain);
 }
 
@@ -1116,6 +1147,69 @@ TEST_F(ChartKeys, ScaleShowsOnlyEnabledDepthAndLeavesThePlotInteractive) {
     QTest::mouseRelease(view, Qt::LeftButton, {}, point);
     model->setChartAttached(false);
     EXPECT_FALSE(scale->isVisible());
+}
+
+// The candle values wrap to stay beside the key. The key drops below them only where two rows
+// are too wide as well, and the two never overlap.
+TEST_F(ChartKeys, TheLegendWrapsBesideTheKeyBeforeTheKeyDropsBelow) {
+    auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+    auto* key = root->findChild<QQuickItem*>("layerReadout");
+    auto* legend = root->findChild<QQuickItem*>("candleReadout");
+    auto* second = root->findChild<QQuickItem*>("candleReadoutSecond");
+    ASSERT_TRUE(canvas && key && legend && second);
+    constexpr qint64 start = 1'700'000'040'000, minute = 60'000;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (int i = 0; i < 150; ++i) {
+        const auto t = start + i * minute;
+        bars.push_back({t, t + minute, 100, 105, 95, 101, 123'456.78});
+    }
+    CandleSeriesBuffer buffer;
+    buffer.applyHistory("BTC-USD", minute, bars);
+    canvas->setActiveSymbol("BTC-USD");
+    canvas->view()->setTimeframe(minute);
+    canvas->setCandleBuffer(&buffer);
+    const auto detach = qScopeGuard([&] { canvas->setCandleBuffer(nullptr); });
+    canvas->view()->enableAutoScroll(false);
+    canvas->view()->setAutoPriceScale(false);
+    model->setLayerToggleStates(true, false);
+    auto& readout = canvas->view()->readout();
+    const double pad = key->property("pad").toDouble();
+    double oneRow = 0, twoRows = 0;
+    int beside = 0;
+    const auto look = [&](double width) {
+        SCOPED_TRACE(width);
+        root->setWidth(width);
+        canvas->view()->setViewport(start + 25 * minute, start + 125 * minute, 90, 110);
+        ASSERT_TRUE(QTest::qWaitFor([&] {
+            readout.pointAt(canvas->width() / 2, 200);
+            return canvas->currentTimeAxisMapping().valid && readout.hasBar() && key->isVisible();
+        }));
+        const QRectF left(legend->x(), legend->y(), legend->width(), legend->height());
+        const QRectF right(key->x(), key->y(), key->width(), key->height());
+        EXPECT_FALSE(left.intersects(right));
+        EXPECT_LE(right.right(), canvas->width());
+        const double room = canvas->width() - key->width() - pad;
+        if (!second->isVisible()) {
+            oneRow = legend->width();
+            if (key->y() > 0 && twoRows > 0) EXPECT_GT(twoRows + 6, room) << "two rows would have fitted";
+        } else if (key->y() == 0) {
+            ++beside;
+            twoRows = legend->width();
+            EXPECT_GT(oneRow + 6, room) << "one row still fitted";
+            EXPECT_FALSE(root->findChild<QQuickItem*>("candleReadoutFirst")->property("truncated").toBool());
+            EXPECT_FALSE(second->property("truncated").toBool());
+        }
+    };
+    ASSERT_NO_FATAL_FAILURE(look(1800));
+    EXPECT_FALSE(second->isVisible());
+    EXPECT_EQ(key->y(), 0);
+    for (double width = 1500; width >= 450; width -= 50) ASSERT_NO_FATAL_FAILURE(look(width));
+    EXPECT_GT(beside, 0);
+    EXPECT_TRUE(second->isVisible());
+    EXPECT_GE(key->y(), legend->height()) << "stacked where nothing else fits";
+    ASSERT_NO_FATAL_FAILURE(look(1800));
+    EXPECT_FALSE(second->isVisible()) << "one row again";
+    EXPECT_EQ(key->y(), 0);
 }
 
 TEST_F(ChartKeys, PriceAxisOwnsTheLabelMenuAndTogglesEachRowIndependently) {

@@ -4,6 +4,8 @@
 #include "SentinelLogging.hpp"
 #include "servermodel/PriceLadder.hpp"
 #include "PriceUnits.hpp"
+#include "chart/core/CandleReadout.hpp"
+#include "chart/core/Crosshair.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -40,9 +42,7 @@ double resolutionWithoutTick(double ordinary, double range, double spacing) {
 PriceAxisModel::PriceAxisModel(QObject* parent)
     : AxisModel(parent) {
     connect(&PriceUnits::instance(), &PriceUnits::unitChanged, this, [this](const QString& symbol) {
-        if (symbol != m_symbol) return;
-        emit unitChanged();
-        recalculateTicks();
+        if (symbol == m_symbol) applyUnit();
     });
 }
 
@@ -57,8 +57,16 @@ void PriceAxisModel::setSymbol(const QString& symbol) {
     if (symbol == m_symbol) return;
     m_symbol = symbol;
     m_lastNiceSpacing = 0.0;
-    emit unitChanged();
+    applyUnit();
+}
+
+// The unit tag reserves a column of its own. Ask for it before the labels shorten and release it
+// after they lengthen, so a switch takes one step and never passes through a narrower column.
+void PriceAxisModel::applyUnit() {
+    const bool tagged = !unitLabel().isEmpty();
+    if (tagged) emit unitChanged();
     recalculateTicks();
+    if (!tagged) emit unitChanged();
 }
 
 QString PriceAxisModel::unitLabel() const { return PriceUnits::instance().label(m_symbol); }
@@ -71,6 +79,25 @@ void PriceAxisModel::setTickSize(double size) {
     m_tickSize = size;
     emit tickSizeChanged();
     recalculateTicks();
+}
+
+void PriceAxisModel::setLastPrice(double price) {
+    if (price == m_lastPrice) return;
+    m_lastPrice = price;
+    if (m_tickSize <= 0) resizeColumn(); // a tick writes it no longer than the view's ends
+}
+
+void PriceAxisModel::setCountdownChars(int chars) {
+    if (chars == m_countdownChars) return;
+    m_countdownChars = chars;
+    resizeColumn();
+}
+
+void PriceAxisModel::resizeColumn() {
+    if (!m_effectiveViewportValid) return;
+    const int before = m_columnChars;
+    updateColumnChars();
+    if (m_columnChars != before) emit columnCharsChanged();
 }
 
 bool PriceAxisModel::updateEffectiveViewport() {
@@ -101,7 +128,40 @@ bool PriceAxisModel::updateEffectiveViewport() {
 }
 
 void PriceAxisModel::recalculateTicks() {
+    const int before = m_columnChars;
     updateTicksAndNotify();
+    // A finer tick can lengthen the pointer's price and leave every label as it was.
+    if (m_columnChars != before) emit columnCharsChanged();
+}
+
+// The longest badge text: the pointer's at either end of the view, and the last price. Both are
+// written as their layers write them (CrosshairLayer, LastPriceLabel), shown or not, so neither
+// moves the plot. `slack` widens every input by that share.
+int PriceAxisModel::badgeChars(double slack) const {
+    const auto unit = PriceUnits::instance().unitFor(m_symbol);
+    const auto length = [&unit](double price, double step) {
+        char text[chart::crosshair::kTextCap];
+        return chart::crosshair::formatPrice(price, step, unit, text);
+    };
+    const double lo = m_effectiveMinPrice, hi = m_effectiveMaxPrice;
+    const double room = slack * std::max({std::abs(lo), std::abs(hi), hi - lo});
+    const double pixel = m_raster.valid ? m_raster.tick : (hi - lo) / std::max(1.0, m_effectiveSpanPx);
+    const double step = m_tickSize > 0 ? m_tickSize : std::pow(10.0, std::floor(std::log10(pixel * (1 - slack))));
+    const double bottom = std::abs(lo) < step * 1e-6 ? 0 : lo; // no sign for a rounding error
+    int longest = std::max(length(bottom - room, step), length(hi + room, step));
+    if (m_tickSize > 0 || !(m_lastPrice > 0)) return longest;
+    for (const double price : {m_lastPrice * (1 - slack), m_lastPrice * (1 + slack)})
+        longest = std::max(longest, length(price, chart::candle_readout::priceStep(0.01, price, unit)));
+    return longest;
+}
+
+// Grow at once, and shrink only when the same view and price with some slack are shorter too.
+// Trades that swing either across a digit, a sign or a decimal place then leave the plot alone.
+void PriceAxisModel::updateColumnChars() {
+    int needed = std::max(badgeChars(0), m_countdownChars);
+    for (const auto& tick : m_ticks) needed = std::max(needed, int(tick.label.size()));
+    if (m_columnChars > needed) needed = std::max(needed, std::min(m_columnChars, badgeChars(0.1)));
+    m_columnChars = needed;
 }
 
 // Choose label density from pixel spacing with hysteresis, not one label per data tick.
@@ -171,19 +231,12 @@ void PriceAxisModel::calculateTicks() {
             break;
         }
     }
-    
+    updateColumnChars();
 }
 
 QString PriceAxisModel::formatLabel(double value) const {
-    const auto unit = PriceUnits::instance().unitFor(m_symbol);
-    value = unit.toDisplay(value);
-    const double step = unit.toDisplay(m_lastNiceSpacing > 0 ? m_lastNiceSpacing : m_tickSize);
-    const int decimals = sentinel::displayDecimals(step);
-    QString label = QString::number(value, 'f', decimals);
-    const qsizetype dot = label.indexOf('.');
-    const qsizetype end = dot < 0 ? label.size() : dot;
-    for (qsizetype i = end - 3; i > 0 && label[i - 1] != '-'; i -= 3) label.insert(i, ',');
-    return label;
+    return chart::candle_readout::formatPrice(value, m_lastNiceSpacing > 0 ? m_lastNiceSpacing : m_tickSize,
+                                              PriceUnits::instance().unitFor(m_symbol));
 }
 
 double PriceAxisModel::getViewportStart() const {

@@ -188,6 +188,16 @@ private:
     LiveOrderBook book_;
 };
 
+// The price column, and so the plot, follows the label size: 13 px until the guard ends.
+[[nodiscard]] auto pinAxisLabelPx() {
+    const auto before = qgetenv("SENTINEL_AXIS_LABEL_PX");
+    qputenv("SENTINEL_AXIS_LABEL_PX", "13");
+    return qScopeGuard([before] {
+        if (before.isNull()) qunsetenv("SENTINEL_AXIS_LABEL_PX");
+        else qputenv("SENTINEL_AXIS_LABEL_PX", before);
+    });
+}
+
 TEST_F(MainWindowCandleViewport, WindowAndQmlPassUnroundedMilliseconds) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
@@ -241,12 +251,7 @@ TEST_F(ChartAgentPin, StartupTimeframeNotificationOrder) {
 }
 
 TEST_F(ChartAgentPin, ControlledStartupHistoryAndViewport) {
-    const auto labelPx = qgetenv("SENTINEL_AXIS_LABEL_PX");
-    const auto restoreLabelPx = qScopeGuard([&] {
-        if (labelPx.isNull()) qunsetenv("SENTINEL_AXIS_LABEL_PX");
-        else qputenv("SENTINEL_AXIS_LABEL_PX", labelPx);
-    });
-    qputenv("SENTINEL_AXIS_LABEL_PX", "13");
+    const auto restoreLabelPx = pinAxisLabelPx();
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
@@ -283,21 +288,27 @@ TEST_F(ChartAgentPin, ControlledStartupHistoryAndViewport) {
             {oldest, oldest + 60000, 84000, 84100, 83900, 84000, 1, true},
             {request->endMs - 60000, request->endMs, 84000, 84100, 83900, 84000, 1, true}});
     };
+    EXPECT_EQ(renderer->width(), 504 - 56) << "the column before its first price";
     renderer->setLiveBook(bookWithTop(84088.2, 84088.4));
+    // The seed commits 56 columns of 8 px. Its prices ("84,088.3") then widen the column to
+    // 78 px, and the untouched view keeps its column width on the narrower plot: one more commit.
+    EXPECT_EQ(renderer->width(), 504 - 78);
+    EXPECT_EQ(state->getVisibleTimeEnd() - state->getVisibleTimeStart(), 53 * 60000);
+    EXPECT_EQ(commits.count(), 2);
     page();
     root->setSize({1150, 931});
     page();
     page();
     renderer->view()->setViewport(1791769440000, 1791777600000, 83000, 84600);
     page();
-    // The measured price axis stays under the corner buttons' width, so the axis column
-    // keeps that width and the axis measurement commits no resize.
-    EXPECT_EQ(commits.count(), 4);
-    EXPECT_EQ(state->getViewportVersion() - initialVersion, 4U) << "one revision per commit; resizes are not camera changes";
+    // The seed, its measured column, the first page's price fit, the wider chart and the request.
+    EXPECT_EQ(commits.count(), 5);
+    EXPECT_EQ(state->getViewportVersion() - initialVersion, 5U) << "one revision per commit";
     EXPECT_EQ(requests, (std::vector<std::pair<qint64, int>>{{1791782280, 102}, {1791776160, 162}, {1791766440, 86}}));
 }
 
 TEST_F(ChartAgentPin, FixedSceneViewportBytes) {
+    const auto restoreLabelPx = pinAxisLabelPx();
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
@@ -310,10 +321,12 @@ TEST_F(ChartAgentPin, FixedSceneViewportBytes) {
     renderer->view()->setAutoPriceScale(false);
     renderer->view()->enableAutoScroll(false);
     renderer->view()->setViewport(120000, 6120000, 100, 200);
+    // The price column fits "200.0" at 13 px: 43 px of text and the 12 px inset.
+    EXPECT_EQ(renderer->width(), 1000 - 55);
     auto snapshot = MainWindowSymbolLifecyclePeer::viewport(window);
     snapshot.meta = {"fixed", "BTC-USD", 7, 123456, false, "unknown", false};
     const auto bytes = QJsonDocument(AgentApi::viewportJson(snapshot)).toJson(QJsonDocument::Compact);
-    EXPECT_EQ(bytes, QByteArray(R"PIN({"data":{"autoScale":false,"candleTimeframeMs":60000,"drawn":null,"endMs":6120000,"followLive":false,"heatmapTimeframeMs":60000,"heightPx":570,"lockMid":false,"priceMax":200,"priceMin":100,"startMs":120000,"viewportVersion":"2","widthPx":925,"zoom":{"msPerPx":6486.486486486487,"pricePerPx":0.17543859649122806}},"meta":{"coverage":"unknown","observedAtMs":123456,"selectionEpoch":"7","sessionId":"fixed","source":"gui-cache","stale":false,"symbol":"BTC-USD","truncated":false},"ok":true})PIN")) << bytes.constData();
+    EXPECT_EQ(bytes, QByteArray(R"PIN({"data":{"autoScale":false,"candleTimeframeMs":60000,"drawn":null,"endMs":6120000,"followLive":false,"heatmapTimeframeMs":60000,"heightPx":570,"lockMid":false,"priceMax":200,"priceMin":100,"startMs":120000,"viewportVersion":"2","widthPx":945,"zoom":{"msPerPx":6349.206349206349,"pricePerPx":0.17543859649122806}},"meta":{"coverage":"unknown","observedAtMs":123456,"selectionEpoch":"7","sessionId":"fixed","source":"gui-cache","stale":false,"symbol":"BTC-USD","truncated":false},"ok":true})PIN")) << bytes.constData();
 }
 
 TEST_F(ChartAgentPin, StoredDrawnAndCompletedRevisionStaySeparate) {
@@ -2185,6 +2198,7 @@ TEST_F(MainWindowLayers, FootprintVariantsApplyThroughChartPort) {
 }
 
 TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnchor) {
+    const auto restoreLabelPx = pinAxisLabelPx();
     const auto before = DisplayTime::instance().zoneId();
     const auto cleanup = qScopeGuard([&] { DisplayTime::instance().setZone(before); });
     MainWindowGPU window;
@@ -2202,18 +2216,28 @@ TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAn
     renderer->view()->setViewport(day + 14 * hour, day + 17 * hour, 100, 200);
     ASSERT_FALSE(captured->flowRequests.empty());
     EXPECT_EQ(captured->flowRequests.back().anchor, -1);
-    const auto originalWindow = captured->flowRequests.back();
+    // Flow covers the drawn window: whole pixels about 15:30, 12 s each (5 px per 1m column).
+    const auto expectDrawnWindow = [&](int plotPx) {
+        EXPECT_EQ(renderer->width(), plotPx);
+        ASSERT_FALSE(captured->flowRequests.empty());
+        const auto& request = captured->flowRequests.back();
+        EXPECT_EQ(request.start, day + 15 * hour + hour / 2 - plotPx / 2 * 12000);
+        EXPECT_EQ(request.end, request.start + plotPx * 12000);
+    };
     renderer->layers()->setFootprintEnabled(true); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_TRUE(captured->flowRequests.back().rows);
+    captured->flowRequests.clear();
     renderer->layers()->setFootprintEnabled(false); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
-    EXPECT_FALSE(captured->flowRequests.back().rows);
+    ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_FALSE(captured->flowRequests.back().rows);
+    // The view's own request came before its prices had fitted the column (56 to 55 px).
+    expectDrawnWindow(945);
+    const auto originalWindow = captured->flowRequests.back();
     DisplayTime::instance().setZone("UTC");
     renderer->layers()->setCvdReset("visible");
     captured->flowRequests.clear();
     renderer->layers()->setCvdStripPx(96); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_EQ(captured->flowRequests.back().anchor, -1);
-    EXPECT_EQ(captured->flowRequests.back().start, originalWindow.start);
-    EXPECT_EQ(captured->flowRequests.back().end, originalWindow.end);
+    expectDrawnWindow(944); // the CVD values' 56 px column
     renderer->layers()->setCvdReset("day"); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     EXPECT_EQ(captured->flowRequests.back().anchor, day);
     // Session follows the market profile session: day (default), week from Monday, month.
@@ -2227,6 +2251,7 @@ TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAn
     ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_EQ(captured->flowRequests.back().anchor, day - 14 * 24 * hour);
     renderer->layers()->setCvdStripPx(0); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     EXPECT_EQ(captured->flowRequests.back().anchor, -1);
+    expectDrawnWindow(945); // the pane's room is given back, and the window with it
     EXPECT_EQ(captured->flowRequests.back().start, originalWindow.start);
     EXPECT_EQ(captured->flowRequests.back().end, originalWindow.end);
 }

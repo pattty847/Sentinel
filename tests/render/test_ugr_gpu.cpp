@@ -7274,6 +7274,11 @@ TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialB
     buffer.applyHistory("BTC-USD", minute, bars);
     const QVariantMap source{{"candleBuffer", QVariant::fromValue<QObject*>(&buffer)}};
     QQmlEngine engine;
+    // The panes below change the plot's height, and the price column can follow with its width.
+    QObject::connect(&engine, &QQmlEngine::warnings, &engine, [](const QList<QQmlError>& errors) {
+        for (const auto& warning : errors)
+            EXPECT_FALSE(warning.description().contains("Binding loop")) << warning.toString().toStdString();
+    });
     engine.addImportPath("qrc:/qt/qml");
     engine.rootContext()->setContextProperty("uiTheme", nullptr);
     engine.rootContext()->setContextProperty("dataSource", source);

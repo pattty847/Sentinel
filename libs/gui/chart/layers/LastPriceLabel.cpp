@@ -17,8 +17,7 @@
 namespace chart {
 namespace {
 constexpr double kPadX = 3, kPadY = 2;      // logical px around the text
-constexpr float kCountdownScale = 0.88f;    // of the axis label size
-constexpr double kCent = 0.01;              // the coarsest step of an equity without a tick
+constexpr double kCent = 0.01;              // the coarsest step without a tick
 }
 
 LastPriceLabel::LastPriceLabel(PaneRenderSource& panes) : panes_(panes) {
@@ -49,10 +48,11 @@ void LastPriceLabel::sync(const ChartFrame& frame) {
     price_ = frame.linePrice;
 }
 
-// An equity without a supplied tick reads to the candle readout's precision, whatever the
-// zoom: its text is written again only when the price changes.
+// Without a supplied tick the camera's is one pixel of the span, never a price's precision. The
+// price then reads to the candle readout's, whatever the zoom: its text is written again only
+// when the price changes.
 void LastPriceLabel::formatPrice(double price, const chart_raster::RasterCamera& cam) {
-    const double tick = format_.equity && !cam.tickSupplied ? 0 : cam.tick;
+    const double tick = cam.tickSupplied ? cam.tick : 0;
     if (!priceText_.isEmpty() && price_ == price && tick_ == tick && formattedUnit_ == format_) return;
     tick_ = tick;
     formattedUnit_ = format_;

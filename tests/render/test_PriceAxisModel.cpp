@@ -267,3 +267,149 @@ TEST(PriceAxisModel, TickOnlyChangeKeepsExactCurrentCameraPositions) {
     EXPECT_TRUE(roundingChanged) << "exercise the tick-dependent rounding of a free camera";
     EXPECT_EQ(notifications, 0) << "subpixel rounding does not churn QML bindings";
 }
+
+namespace {
+struct ColumnAxis {
+    GridViewState view;
+    PriceAxisModel axis;
+    explicit ColumnAxis(double tick, const QString& symbol = {}) {
+        axis.setProperty("symbol", symbol);
+        axis.setViewportSize(1200.0, 900.0);
+        axis.setGridViewState(&view);
+        axis.setProperty("tickSize", tick);
+    }
+    int chars(double lo, double hi, double close = 0) {
+        if (close > 0) axis.setLastPrice(close);
+        view.setViewport(1, 2, lo, hi);
+        return axis.columnChars();
+    }
+};
+} // namespace
+
+// The column is sized for the prices it can show, at the precision its badges read them.
+TEST(PriceAxisModel, ColumnHoldsTheLongestPriceInView) {
+    auto& units = PriceUnits::instance();
+    units.clearForTest();
+    EXPECT_EQ(ColumnAxis(.0002).chars(.0265, .1157), 6) << "0.0265";
+    EXPECT_EQ(ColumnAxis(.2).chars(100'061, 100'190), 9) << "100,190.0";
+    EXPECT_EQ(ColumnAxis(.001).chars(-.145, .705), 6) << "-0.145";
+    EXPECT_EQ(ColumnAxis(100).chars(-5300, -1300), 6) << "-5,300";
+    EXPECT_EQ(ColumnAxis(1e-8, "PEPE-USD").chars(.000003, .000007), 10) << "0.00000300";
+    units.observe("PEPE-USD", .00000504);
+    EXPECT_EQ(ColumnAxis(1e-8, "PEPE-USD").chars(.000003, .000007), 4) << "3.00";
+    units.clearForTest();
+    // Without a tick: the drawn close's own digits, or the pointer's where a close zoom reads finer.
+    EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(30, 36, 34.064), 6) << "34.064";
+    EXPECT_EQ(ColumnAxis(0, "EQ:BRK-A").chars(4985, 5884, 5432.1), 8) << "5,432.10";
+    EXPECT_EQ(ColumnAxis(0, "EQ:LOW").chars(.113, .134, .12345), 7) << "0.12345";
+    EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(345, 345.1, 345.07), 8) << "345.0667";
+    for (const char* btc : {"TICK:VOLUME:BTC-USD", "TICK:LIVE:BTC-USD", "TICK:BTC-USD", "BTC-USD"})
+        EXPECT_EQ(ColumnAxis(0, btc).chars(100'000, 100'400, 100'123.45), 10) << btc << " 100,123.45";
+    EXPECT_EQ(ColumnAxis(0, "FARTCOIN-USD").chars(.0265, .1157, .0715), 8) << "0.071500";
+    EXPECT_EQ(ColumnAxis(0, "PEPE-USD").chars(.000003, .000007, .00000504), 12) << "0.0000050400";
+}
+
+// Far past the last price's own digits, and past the 1e-9 where a step once read as whole, the
+// labels still fit the column. Widening the view gives the room back.
+TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
+    PriceUnits::instance().clearForTest();
+    for (const QString& symbol : {QString("EQ:PENNY"), QString("FARTCOIN-USD")}) {
+        SCOPED_TRACE(symbol.toStdString());
+        ColumnAxis penny(0, symbol);
+        const int wide = penny.chars(.0715 - .032175, .0715 + .032175, .0715);
+        EXPECT_EQ(wide, 8) << "0.071500";
+        int previous = 0;
+        for (const double r : {7.15e-5, 7.15e-6, 7.15e-7, 7.15e-8, 7.15e-9, 7.15e-10}) {
+            SCOPED_TRACE(r);
+            const int chars = penny.chars(.0715 - r, .0715 + r);
+            std::vector<AxisModel::TickSnapshot> ticks;
+            penny.axis.copyTicks(ticks);
+            ASSERT_GE(ticks.size(), 2u);
+            for (size_t i = 0; i < ticks.size(); ++i) {
+                EXPECT_LE(ticks[i].label.size(), chars) << ticks[i].label.toStdString();
+                EXPECT_TRUE(ticks[i].label.startsWith("0.071")) << ticks[i].label.toStdString();
+                if (i > 0) EXPECT_NE(ticks[i].label, ticks[i - 1].label);
+            }
+            EXPECT_GT(chars, previous);
+            previous = chars;
+        }
+        EXPECT_EQ(penny.chars(.0715 - .032175, .0715 + .032175), wide);
+        // One decimal place of the pixel, back and forth.
+        EXPECT_EQ(penny.chars(.0715, .0715 + 9.1e-9), 13);
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(penny.chars(.0715, .0715 + 8.9e-9), 14);
+            EXPECT_EQ(penny.chars(.0715, .0715 + 9.1e-9), 14);
+        }
+    }
+}
+
+// Before its tick arrives a pair's column holds its last price's own digits, not the fraction a
+// pixel covers. Pans and refits keep that width, and the tick narrows it at once.
+TEST(PriceAxisModel, ColumnIsSnugAndSteadyBeforeAPairsTickArrives) {
+    PriceUnits::instance().clearForTest();
+    ColumnAxis pair(0, "FARTCOIN-USD");
+    EXPECT_EQ(pair.chars(.0265, .1157, .0715), 8) << "0.071500";
+    for (const double shift : {.0003, .0041, -.0072}) EXPECT_EQ(pair.chars(.0265 + shift, .1157 + shift), 8);
+    for (const double hi : {.11, .1134, .1171}) EXPECT_EQ(pair.chars(.02, hi), 8) << "a refit";
+    EXPECT_EQ(pair.chars(.0265, .1157), 8);
+    pair.axis.setProperty("tickSize", .0002);
+    EXPECT_EQ(pair.axis.columnChars(), 6) << "0.1157";
+    pair.axis.setProperty("tickSize", 0.0);
+    EXPECT_EQ(pair.axis.columnChars(), 8);
+
+    ColumnAxis replay(0, "TICK:BTC-USD");
+    for (const double shift : {0., 3.3, 17.9, -41.7})
+        EXPECT_EQ(replay.chars(100'980.1 + shift, 101'492.4 + shift, 101'234.56), 10) << "101,234.56";
+}
+
+// Without a tick the last price itself counts, wherever it lies in the view.
+TEST(PriceAxisModel, ColumnFollowsTheLastPricesLengthUntilATickDecides) {
+    PriceUnits::instance().clearForTest();
+    ColumnAxis penny(0, "EQ:PENNY");
+    int changes = 0;
+    QObject::connect(&penny.axis, &PriceAxisModel::columnCharsChanged, [&] { ++changes; });
+    EXPECT_EQ(penny.chars(-2, 23), 5) << "23.00";
+    penny.axis.setLastPrice(.0715);
+    EXPECT_EQ(penny.axis.columnChars(), 8) << "0.071500";
+    EXPECT_EQ(changes, 1);
+    for (const double price : {.0716, .0999, .1001, .0998, .1002}) penny.axis.setLastPrice(price);
+    EXPECT_EQ(penny.axis.columnChars(), 8);
+    EXPECT_EQ(changes, 1) << "trades across a digit keep the width";
+    EXPECT_EQ(penny.chars(-2.3, 22.7), 8) << "a pan";
+    penny.axis.setLastPrice(.00645);
+    EXPECT_EQ(penny.axis.columnChars(), 9) << "0.0064500";
+    penny.axis.setLastPrice(12.34);
+    EXPECT_EQ(penny.axis.columnChars(), 6) << "12.340";
+    penny.axis.setProperty("tickSize", .01);
+    EXPECT_EQ(penny.axis.columnChars(), 5) << "22.70";
+    changes = 0;
+    penny.axis.setLastPrice(.00645);
+    EXPECT_EQ(penny.axis.columnChars(), 5) << "a supplied tick writes it as 0.01";
+    EXPECT_EQ(changes, 0);
+}
+
+// Trades that swing the view across a digit, a sign or a decimal place must not slide the
+// candles back and forth. A view that is clearly shorter gives the room back.
+TEST(PriceAxisModel, ColumnHoldsItsWidthAcrossABoundaryAndThenContracts) {
+    PriceUnits::instance().clearForTest();
+    ColumnAxis digits(.01);
+    EXPECT_EQ(digits.chars(95, 99.5), 5);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(digits.chars(95, 100.5), 6);
+        EXPECT_EQ(digits.chars(95, 99.5), 6);
+    }
+    EXPECT_EQ(digits.chars(50, 60), 5);
+
+    ColumnAxis sign(.001);
+    EXPECT_EQ(sign.chars(-.01, .1), 6);
+    EXPECT_EQ(sign.chars(.001, .111), 6);
+    EXPECT_EQ(sign.chars(.05, .15), 5);
+
+    ColumnAxis decimals(0, "EQ:SCHG");
+    EXPECT_EQ(decimals.chars(100, 109.1), 6);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(decimals.chars(100, 108.9), 7);
+        EXPECT_EQ(decimals.chars(100, 109.1), 7);
+    }
+    EXPECT_EQ(decimals.chars(100, 130), 6);
+}

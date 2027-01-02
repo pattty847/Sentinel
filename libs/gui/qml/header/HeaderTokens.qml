@@ -21,6 +21,7 @@ QtObject {
     readonly property color markOff: "#2A2F36"       // the liquidity range's track outside the range (Heatmap menu)
     readonly property color accent: "#00AAFF"
     readonly property color warn: "#E6C07B"
+    readonly property color live: "#2EBD85"          // a stock's quotes are arriving
 
     readonly property string family: "Roboto Mono"
     readonly property int symbolPx: 15
@@ -55,12 +56,7 @@ QtObject {
         "settings": "M1.5 4.5 H14.5 M1.5 11.5 H14.5 M10.5 2.5 V6.5 M5.5 9.5 V13.5",
         // A horseshoe magnet, poles up; the bars are the pole tips.
         "magnet": "M2.5 2.5 V8 A5.5 5.5 0 0 0 13.5 8 V2.5 H10.5 V8 A2.5 2.5 0 0 1 5.5 8 V2.5 Z M2.5 5.5 H5.5 M10.5 5.5 H13.5",
-        // A stock chart's candle hours (the session, alone or with the hours around it), and its
-        // feed: a quote has arrived, none yet, or something to read.
-        "hoursRegular": "M5.5 4.5 H10.5 V11.5 H5.5 Z",
-        "hoursExtended": "M5.5 4.5 H10.5 V11.5 H5.5 Z M2.5 6.5 V9.5 M13.5 6.5 V9.5",
-        "feedQuoted": "M3.5 8 A4.5 4.5 0 1 1 12.5 8 A4.5 4.5 0 1 1 3.5 8 M7 8 A1 1 0 1 1 9 8 A1 1 0 1 1 7 8",
-        "feedWaiting": "M3.5 8 A4.5 4.5 0 1 1 12.5 8 A4.5 4.5 0 1 1 3.5 8",
+        // A stock chart's candles have a problem to read.
         "feedWarn": "M8 2.5 L14 13.5 H2 Z M8 6.5 V9.5 M8 11.4 V11.6",
         "more": "M4.5 4.5 L8.5 8.5 L4.5 12.5 M8.5 4.5 L12.5 8.5 L8.5 12.5"
     })

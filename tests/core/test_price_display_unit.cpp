@@ -59,7 +59,25 @@ TEST(PriceDisplayUnit, DecimalsFollowTheShownStep) {
     EXPECT_EQ(displayDecimals(2.5), 1);
     EXPECT_EQ(displayDecimals(10), 0);
     EXPECT_EQ(displayDecimals(1e-8 * 1e6), 2); // float error from the scaling is not a digit
-    EXPECT_EQ(displayDecimals(0), 0);
+    EXPECT_EQ(displayDecimals(20000), 0);
+    EXPECT_EQ(displayDecimals(1 - 1e-10), 0);
+    for (const double invalid : {0.0, -0.01, std::numeric_limits<double>::quiet_NaN(),
+                                 std::numeric_limits<double>::infinity()})
+        EXPECT_EQ(displayDecimals(invalid), 0);
     // A plain unit keeps the raw decimals: BTC at a $0.1 tick.
     EXPECT_EQ(formatDisplayPrice(101234.5, 0.1, {}), "101234.5");
+}
+
+// Steps this small are within the float tolerance of zero. Read as whole, they printed a real
+// price as 0.
+TEST(PriceDisplayUnit, AFineStepKeepsItsDecimalsUpToTheBound) {
+    EXPECT_EQ(displayDecimals(1e-8), 8);
+    EXPECT_EQ(displayDecimals(1e-9), 9);
+    EXPECT_EQ(displayDecimals(2.5e-10), 11);
+    EXPECT_EQ(displayDecimals(1e-11), 11);
+    EXPECT_EQ(displayDecimals(1e-12), 12);
+    EXPECT_EQ(displayDecimals(1e-15), 12);
+    EXPECT_EQ(displayDecimals(1e-15 * 1e6), 9);
+    EXPECT_EQ(formatDisplayPrice(0.0715, 1e-11, {}), "0.07150000000");
+    EXPECT_EQ(formatDisplayPrice(0.00000504, 1e-15, choosePriceDisplayUnit(0.00000504)), "5.040000000");
 }

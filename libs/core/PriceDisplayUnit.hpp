@@ -57,12 +57,13 @@ inline PriceDisplayUnit choosePriceDisplayUnit(double referencePrice) {
 }
 
 // Decimals that show a step of `displayStep` without rounding it (0..12); 0 for a
-// whole or invalid step. 0.01 -> 2, 0.5 -> 1, 2.5 -> 1, 10 -> 0.
+// whole or invalid step. 0.01 -> 2, 0.5 -> 1, 2.5 -> 1, 10 -> 0. A step within the float
+// tolerance of zero is a fine step, not a whole one: 1e-11 -> 11.
 inline int displayDecimals(double displayStep) {
     if (!std::isfinite(displayStep) || !(displayStep > 0)) return 0;
     int decimals = 0;
     double scaled = displayStep;
-    while (decimals < 12 && std::abs(scaled - std::round(scaled)) > 1e-9 * std::max(1.0, scaled)) {
+    while (decimals < 12 && (scaled < 0.5 || std::abs(scaled - std::round(scaled)) > 1e-9 * std::max(1.0, scaled))) {
         scaled *= 10;
         ++decimals;
     }
