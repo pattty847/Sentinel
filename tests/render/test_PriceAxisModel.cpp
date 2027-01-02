@@ -278,7 +278,8 @@ struct ColumnAxis {
         axis.setGridViewState(&view);
         axis.setProperty("tickSize", tick);
     }
-    int chars(double lo, double hi) {
+    int chars(double lo, double hi, double close = 0) {
+        if (close > 0) axis.setLastPrice(close);
         view.setViewport(1, 2, lo, hi);
         return axis.columnChars();
     }
@@ -297,15 +298,15 @@ TEST(PriceAxisModel, ColumnHoldsTheLongestPriceInView) {
     units.observe("PEPE-USD", .00000504);
     EXPECT_EQ(ColumnAxis(1e-8, "PEPE-USD").chars(.000003, .000007), 4) << "3.00";
     units.clearForTest();
-    // Without a tick: the last price's own digits, or the pointer's where a close zoom reads finer.
-    EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(30, 36), 6) << "34.064";
-    EXPECT_EQ(ColumnAxis(0, "EQ:BRK-A").chars(4985, 5884), 8) << "5,432.10";
-    EXPECT_EQ(ColumnAxis(0, "EQ:LOW").chars(.113, .134), 7) << "0.12345";
-    EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(345, 345.1), 8) << "345.0667";
+    // Without a tick: the drawn close's own digits, or the pointer's where a close zoom reads finer.
+    EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(30, 36, 34.064), 6) << "34.064";
+    EXPECT_EQ(ColumnAxis(0, "EQ:BRK-A").chars(4985, 5884, 5432.1), 8) << "5,432.10";
+    EXPECT_EQ(ColumnAxis(0, "EQ:LOW").chars(.113, .134, .12345), 7) << "0.12345";
+    EXPECT_EQ(ColumnAxis(0, "EQ:SCHG").chars(345, 345.1, 345.07), 8) << "345.0667";
     for (const char* btc : {"TICK:VOLUME:BTC-USD", "TICK:LIVE:BTC-USD", "TICK:BTC-USD", "BTC-USD"})
-        EXPECT_EQ(ColumnAxis(0, btc).chars(100'000, 100'400), 10) << btc << " 100,123.45";
-    EXPECT_EQ(ColumnAxis(0, "FARTCOIN-USD").chars(.0265, .1157), 8) << "0.071500";
-    EXPECT_EQ(ColumnAxis(0, "PEPE-USD").chars(.000003, .000007), 12) << "0.0000050400";
+        EXPECT_EQ(ColumnAxis(0, btc).chars(100'000, 100'400, 100'123.45), 10) << btc << " 100,123.45";
+    EXPECT_EQ(ColumnAxis(0, "FARTCOIN-USD").chars(.0265, .1157, .0715), 8) << "0.071500";
+    EXPECT_EQ(ColumnAxis(0, "PEPE-USD").chars(.000003, .000007, .00000504), 12) << "0.0000050400";
 }
 
 // Far past the last price's own digits, and past the 1e-9 where a step once read as whole, the
@@ -315,7 +316,8 @@ TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
     for (const QString& symbol : {QString("EQ:PENNY"), QString("FARTCOIN-USD")}) {
         SCOPED_TRACE(symbol.toStdString());
         ColumnAxis penny(0, symbol);
-        const int wide = penny.chars(.0715 - .032175, .0715 + .032175);
+        const int wide = penny.chars(.0715 - .032175, .0715 + .032175, .0715);
+        EXPECT_EQ(wide, 8) << "0.071500";
         int previous = 0;
         for (const double r : {7.15e-5, 7.15e-6, 7.15e-7, 7.15e-8, 7.15e-9, 7.15e-10}) {
             SCOPED_TRACE(r);
@@ -346,7 +348,7 @@ TEST(PriceAxisModel, ColumnHoldsTheLabelsOfTheClosestZoom) {
 TEST(PriceAxisModel, ColumnIsSnugAndSteadyBeforeAPairsTickArrives) {
     PriceUnits::instance().clearForTest();
     ColumnAxis pair(0, "FARTCOIN-USD");
-    EXPECT_EQ(pair.chars(.0265, .1157), 8) << "0.071500";
+    EXPECT_EQ(pair.chars(.0265, .1157, .0715), 8) << "0.071500";
     for (const double shift : {.0003, .0041, -.0072}) EXPECT_EQ(pair.chars(.0265 + shift, .1157 + shift), 8);
     for (const double hi : {.11, .1134, .1171}) EXPECT_EQ(pair.chars(.02, hi), 8) << "a refit";
     EXPECT_EQ(pair.chars(.0265, .1157), 8);
@@ -357,7 +359,7 @@ TEST(PriceAxisModel, ColumnIsSnugAndSteadyBeforeAPairsTickArrives) {
 
     ColumnAxis replay(0, "TICK:BTC-USD");
     for (const double shift : {0., 3.3, 17.9, -41.7})
-        EXPECT_EQ(replay.chars(100'980.1 + shift, 101'492.4 + shift), 10) << "101,234.56";
+        EXPECT_EQ(replay.chars(100'980.1 + shift, 101'492.4 + shift, 101'234.56), 10) << "101,234.56";
 }
 
 // Without a tick the last price itself counts, wherever it lies in the view.
@@ -366,7 +368,7 @@ TEST(PriceAxisModel, ColumnFollowsTheLastPricesLengthUntilATickDecides) {
     ColumnAxis penny(0, "EQ:PENNY");
     int changes = 0;
     QObject::connect(&penny.axis, &PriceAxisModel::columnCharsChanged, [&] { ++changes; });
-    EXPECT_EQ(penny.chars(-2, 23), 6) << "23.000";
+    EXPECT_EQ(penny.chars(-2, 23), 5) << "23.00";
     penny.axis.setLastPrice(.0715);
     EXPECT_EQ(penny.axis.columnChars(), 8) << "0.071500";
     EXPECT_EQ(changes, 1);

@@ -54,8 +54,7 @@ private:
     double calculateNicePriceStep(double range, int targetTicks) const;
     int getDecimalPlaces(double step) const;
     void applyUnit();
-    int priceLength(double lo, double hi, double resolution) const;
-    int lastPriceLength(double price) const;
+    int badgeChars(double slack) const;
     void updateColumnChars();
 
     double m_tickSize = 0.0; // 0: none supplied, the visible range decides
