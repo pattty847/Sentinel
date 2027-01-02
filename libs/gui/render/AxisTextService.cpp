@@ -202,8 +202,7 @@ void AxisTextService::updateAxisLayout() {
     std::vector<QString> priceLabels;
     if (const auto *price = priceColumn()) {
         // The font is monospaced: equal digits give one width per length, whatever the price.
-        if (price->columnChars() > 0)
-            priceLabels.emplace_back(std::max(price->columnChars(), AxisLayout::kPriceAxisMinChars), u'0');
+        if (price->columnChars() > 0) priceLabels.emplace_back(price->columnChars(), u'0');
     } else {
         std::lock_guard<std::mutex> lock(m_axisSnapshotMutex);
         priceLabels.reserve(m_priceAxisTicks.size());

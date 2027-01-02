@@ -17,7 +17,6 @@
 namespace chart {
 namespace {
 constexpr double kPadX = 3, kPadY = 2;      // logical px around the text
-constexpr float kCountdownScale = 0.88f;    // of the axis label size
 constexpr double kCent = 0.01;              // the coarsest step without a tick
 }
 

@@ -29,7 +29,7 @@ public:
     struct AxisLayoutSnapshot {
         float axisLabelPx = static_cast<float>(AxisLayout::kAutoAxisLabelBasePx);
         float axisScale = 1.0f;
-        int priceAxisWidthPx = AxisLayout::kPriceAxisMinWidthPx;
+        int priceAxisWidthPx = AxisLayout::kPriceAxisEmptyWidthPx;
         int timeAxisHeightPx = 30;
     };
 
@@ -96,7 +96,7 @@ private:
     mutable std::mutex m_axisLayoutMutex;
     AxisLayoutSnapshot m_axisLayoutSnapshot;
     double m_effectiveAxisLabelPx = AxisLayout::kAutoAxisLabelBasePx;
-    int m_priceAxisWidthPx = AxisLayout::kPriceAxisMinWidthPx;
+    int m_priceAxisWidthPx = AxisLayout::kPriceAxisEmptyWidthPx;
     int m_minimumPriceWidth = 0;
     int m_timeAxisHeightPx = 30;
     int m_axisLabelPxOverride = 0;

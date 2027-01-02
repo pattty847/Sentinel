@@ -44,20 +44,29 @@ void ChartLayers::bindFlowFeeds(ChartViewController& view, const PublishedFrame&
     bindAxisLabels(view, visibility, item);
 }
 
+// The price column fits both badges. The last price counts whether it is shown or not.
+static void fitLastPrice(const ChartTextLayer& text, double price) {
+    if (auto* axis = text.axes ? text.axes->priceColumn() : nullptr) axis->setLastPrice(price);
+}
+
+// An enabled countdown keeps its room while it has nothing to count.
+static void fitCountdown(const ChartTextLayer& text, const BarCountdown& countdown) {
+    if (countdown.enabled() && countdown.text().isEmpty()) return;
+    if (auto* axis = text.axes ? text.axes->priceColumn() : nullptr)
+        axis->setCountdownChars(int(LastPriceLabel::kCountdownScale * countdown.text().size()));
+}
+
 void ChartLayers::bindAxisLabels(ChartViewController& view, LayerVisibility& visibility, QQuickItem& item) {
     const auto redraw = [this, &view, &item] {
         lastPriceLabel.setCountdown(barCountdown.text());
+        fitCountdown(text, barCountdown);
         const auto& symbol = view.session().symbol;
         lastPriceLabel.setFormat({PriceUnits::instance().unitFor(symbol)});
         item.update();
     };
     barCountdown.bind(view, redraw);
-    // The price column fits the badge whether it is shown or not.
-    const auto sizeColumn = [this](double price) {
-        if (auto* axis = text.axes ? text.axes->priceColumn() : nullptr) axis->setLastPrice(price);
-    };
-    const auto apply = [this, &view, &visibility, redraw, sizeColumn] {
-        sizeColumn(view.linePrice());
+    const auto apply = [this, &view, &visibility, redraw] {
+        fitLastPrice(text, view.linePrice());
         // Standalone plot surfaces can have text metrics but no price axis.
         const bool hasAxis = text.axes && text.axes->priceAxisSource();
         lastPriceLabel.setShowPrice(hasAxis && visibility.lastPrice());
@@ -68,9 +77,9 @@ void ChartLayers::bindAxisLabels(ChartViewController& view, LayerVisibility& vis
     QObject::connect(&visibility, &LayerVisibility::axisLabelsChanged, &item, apply);
     apply();
     // The line requests its own frame when on. A hidden label requests none.
-    QObject::connect(&view.livePlacement(), &LivePlacement::lineMayMove, &item, [this, &view, &item, sizeColumn] {
+    QObject::connect(&view.livePlacement(), &LivePlacement::lineMayMove, &item, [this, &view, &item] {
         const double price = view.linePrice();
-        sizeColumn(price);
+        fitLastPrice(text, price);
         if (barCountdown.enabled()) barCountdown.refresh();
         if (!priceLine.enabled() && lastPriceLabel.enabled() && lastPriceLabel.needsFrame(price)) item.update();
     });

@@ -382,7 +382,8 @@ no candles to show, the chart says why in text.
 
 **Price column.** The price axis is as wide as the longest price it can show: its labels, the
 last price and the price at the pointer, at the chart's tick and label size. It narrows again
-with a coarser tick or shorter prices. It holds its width while prices move back and forth
+with a coarser tick or shorter prices. A scaled unit, an enabled countdown and the values of a Volume
+or CVD pane get the room they need while they are on. It holds its width while prices move back and forth
 across a digit. The P, L and M buttons keep their size and can cover the end of the time row.
 Time labels there are left out.
 

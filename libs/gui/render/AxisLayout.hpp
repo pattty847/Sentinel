@@ -12,9 +12,7 @@ namespace AxisLayout {
 constexpr int kAutoAxisLabelBasePx = 13;
 constexpr int kAutoAxisLabelMinPx = 12;
 constexpr int kAutoAxisLabelMaxPx = 15;
-constexpr int kPriceAxisMinWidthPx = 56;
-// The bar countdown ("12:34:56") keeps its size in a column this many digits wide.
-constexpr int kPriceAxisMinChars = 6;
+constexpr int kPriceAxisEmptyWidthPx = 56; // before the first price
 // Room for the closest zoom a price allows (17 characters) at the largest label size.
 constexpr int kPriceAxisMaxWidthPx = 180;
 constexpr int kTimeAxisMinHeightPx = 24;

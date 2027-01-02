@@ -15,6 +15,7 @@ struct PaneRenderSource;
 namespace chart {
 class LastPriceLabel final : public IChartLayer {
 public:
+    static constexpr float kCountdownScale = 0.88f; // of the axis label size
     explicit LastPriceLabel(PaneRenderSource& panes);
     std::string_view name() const override { return "lastPriceLabel"; }
     void onRootRebuilt() override;

@@ -56,7 +56,7 @@ int measurePriceAxisWidthPx(const ChartTextAtlas& atlas,
                             const std::vector<QString>& labels,
                             int currentPx) {
     if (!atlas.isBuilt() || axisScale <= 0.0f) {
-        return currentPx > 0 ? currentPx : kPriceAxisMinWidthPx;
+        return currentPx > 0 ? currentPx : kPriceAxisEmptyWidthPx;
     }
 
     float maxWidth = 0.0f;
@@ -78,10 +78,9 @@ int measurePriceAxisWidthPx(const ChartTextAtlas& atlas,
         maxWidth = std::max(maxWidth, static_cast<float>(rect.width()));
     }
 
-    if (maxWidth <= 0.0f) return currentPx > 0 ? currentPx : kPriceAxisMinWidthPx;
+    if (maxWidth <= 0.0f) return currentPx > 0 ? currentPx : kPriceAxisEmptyWidthPx;
     // The inset holds the pointer badge's padding and the labels' pixel snap.
-    return clampDimension(static_cast<int>(std::ceil(maxWidth)) + 12,
-                          kPriceAxisMinWidthPx, kPriceAxisMaxWidthPx);
+    return std::min(static_cast<int>(std::ceil(maxWidth)) + 12, kPriceAxisMaxWidthPx);
 }
 
 int measureTimeAxisHeightPx(const ChartTextAtlas& atlas,

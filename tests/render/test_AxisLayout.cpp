@@ -64,8 +64,7 @@ TEST(AxisLayout, PriceColumnFitsTheLongestPriceAndKeepsItsWidthWithoutASource) {
         axes.setPriceAxisSource(&axis);
         const float scale = float(axes.effectiveAxisLabelPx()) / float(atlas.fontPx());
         const int column = axes.priceAxisWidthPx();
-        const int chars = std::max(axis.columnChars(), AxisLayout::kPriceAxisMinChars);
-        EXPECT_EQ(column, AxisLayout::measurePriceAxisWidthPx(atlas, scale, {QString(chars, u'0')}));
+        EXPECT_EQ(column, AxisLayout::measurePriceAxisWidthPx(atlas, scale, {QString(axis.columnChars(), u'0')}));
         EXPECT_EQ(axes.renderPriceAxisWidth(), column);
         const QRectF safe = AxisLayout::priceLabelRect(400, 900, 0, column);
         for (const auto& tick : ticks) {
@@ -92,6 +91,41 @@ TEST(AxisLayout, PriceColumnFitsTheLongestPriceAndKeepsItsWidthWithoutASource) {
     }
     EXPECT_LT(shortest, 69) << "narrower than the P/L/M buttons";
     EXPECT_GT(longest, shortest + 15);
+}
+
+// A short price costs its own text and the inset, nothing held for marks that are off.
+TEST(AxisLayout, ShortPricesTakeOnlyTheirOwnWidth) {
+    const ChartTextAtlas atlas = buildAtlas();
+    std::vector<int> widths;
+    struct Case { double min, range, tick; const char* text; };
+    for (const Case& c : {Case{110, 50, 1, "000"}, Case{11, 5, .1, "00.0"}, Case{1200, 500, 1, "0,000"},
+                          Case{.0265, .0892, .0002, "0.0000"}}) {
+        SCOPED_TRACE(c.text);
+        GridViewState view;
+        PriceAxisModel axis;
+        axis.setViewportSize(1200.0, 900.0);
+        axis.setGridViewState(&view);
+        axis.setProperty("tickSize", c.tick);
+        view.setViewport(1, 2, c.min, c.min + c.range);
+        AxisTextService axes(atlas);
+        axes.setPriceAxisSource(&axis);
+        ChartTextRun run;
+        run.text = c.text;
+        run.scale = float(axes.effectiveAxisLabelPx()) / float(atlas.fontPx());
+        run.useStableMetrics = true;
+        QRectF text;
+        ASSERT_TRUE(ChartTextLayout::measureRunRect(atlas, run, text));
+        const int column = axes.priceAxisWidthPx();
+        EXPECT_NEAR(column, text.width() + 12, 1.01);
+        if (!widths.empty()) EXPECT_GT(column, widths.back());
+        widths.push_back(column);
+
+        axis.setCountdownChars(7); // "12:34:56" at its smaller size
+        EXPECT_GE(axes.priceAxisWidthPx(), widths.front() + 24);
+        axis.setCountdownChars(0);
+        EXPECT_EQ(axes.priceAxisWidthPx(), column);
+    }
+    EXPECT_LT(widths.front(), 45) << "three digits";
 }
 
 // A finer tick can leave every label as it was. The pointer's price still grows by a digit.
@@ -216,7 +250,7 @@ TEST(AxisLayout, MeasurePriceAxisWidthPx_TracksLabelMagnitudeWithHysteresis) {
     const int largeWidth = AxisLayout::measurePriceAxisWidthPx(
         atlas, axisScale, {QStringLiteral("$70750.0"), QStringLiteral("$70660.0")});
 
-    EXPECT_GE(smallWidth, AxisLayout::kPriceAxisMinWidthPx);
+    EXPECT_GT(smallWidth, 12) << "more than the inset";
     EXPECT_LT(smallWidth, largeWidth);
     EXPECT_EQ(AxisLayout::applyDimensionHysteresis(largeWidth, largeWidth - 3),
               largeWidth);

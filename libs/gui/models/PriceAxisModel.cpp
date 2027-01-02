@@ -84,7 +84,17 @@ void PriceAxisModel::setTickSize(double size) {
 void PriceAxisModel::setLastPrice(double price) {
     if (price == m_lastPrice) return;
     m_lastPrice = price;
-    if (m_tickSize > 0 || !m_effectiveViewportValid) return; // a tick writes it no longer than the view's ends
+    if (m_tickSize <= 0) resizeColumn(); // a tick writes it no longer than the view's ends
+}
+
+void PriceAxisModel::setCountdownChars(int chars) {
+    if (chars == m_countdownChars) return;
+    m_countdownChars = chars;
+    resizeColumn();
+}
+
+void PriceAxisModel::resizeColumn() {
+    if (!m_effectiveViewportValid) return;
     const int before = m_columnChars;
     updateColumnChars();
     if (m_columnChars != before) emit columnCharsChanged();
@@ -148,7 +158,7 @@ int PriceAxisModel::badgeChars(double slack) const {
 // Grow at once, and shrink only when the same view and price with some slack are shorter too.
 // Trades that swing either across a digit, a sign or a decimal place then leave the plot alone.
 void PriceAxisModel::updateColumnChars() {
-    int needed = badgeChars(0);
+    int needed = std::max(badgeChars(0), m_countdownChars);
     for (const auto& tick : m_ticks) needed = std::max(needed, int(tick.label.size()));
     if (m_columnChars > needed) needed = std::max(needed, std::min(m_columnChars, badgeChars(0.1)));
     m_columnChars = needed;

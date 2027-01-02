@@ -1221,7 +1221,9 @@ Rectangle {
             PriceAxisModel {
                 id: priceAxisModel
                 target: unifiedGridRenderer
-                minimumColumnWidth: unitLabel !== "" ? Math.ceil(priceUnitTag.width) + 2 : 0
+                // Only for what is shown: the unit tag, and the values of a Volume or CVD pane ("-81.7k").
+                minimumColumnWidth: Math.max(unitLabel !== "" ? Math.ceil(priceUnitTag.width) + 2 : 0,
+                                             paneLayout.actualVolumeHeight > 0 || paneLayout.actualCvdHeight > 0 ? 56 : 0)
                 tickSize: unifiedGridRenderer.view.heatmapTickSize
                 symbol: root.symbol
             }
