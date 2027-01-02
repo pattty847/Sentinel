@@ -188,6 +188,16 @@ private:
     LiveOrderBook book_;
 };
 
+// The price column, and so the plot, follows the label size: 13 px until the guard ends.
+[[nodiscard]] auto pinAxisLabelPx() {
+    const auto before = qgetenv("SENTINEL_AXIS_LABEL_PX");
+    qputenv("SENTINEL_AXIS_LABEL_PX", "13");
+    return qScopeGuard([before] {
+        if (before.isNull()) qunsetenv("SENTINEL_AXIS_LABEL_PX");
+        else qputenv("SENTINEL_AXIS_LABEL_PX", before);
+    });
+}
+
 TEST_F(MainWindowCandleViewport, WindowAndQmlPassUnroundedMilliseconds) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
@@ -241,12 +251,7 @@ TEST_F(ChartAgentPin, StartupTimeframeNotificationOrder) {
 }
 
 TEST_F(ChartAgentPin, ControlledStartupHistoryAndViewport) {
-    const auto labelPx = qgetenv("SENTINEL_AXIS_LABEL_PX");
-    const auto restoreLabelPx = qScopeGuard([&] {
-        if (labelPx.isNull()) qunsetenv("SENTINEL_AXIS_LABEL_PX");
-        else qputenv("SENTINEL_AXIS_LABEL_PX", labelPx);
-    });
-    qputenv("SENTINEL_AXIS_LABEL_PX", "13");
+    const auto restoreLabelPx = pinAxisLabelPx();
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
@@ -303,6 +308,7 @@ TEST_F(ChartAgentPin, ControlledStartupHistoryAndViewport) {
 }
 
 TEST_F(ChartAgentPin, FixedSceneViewportBytes) {
+    const auto restoreLabelPx = pinAxisLabelPx();
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
@@ -2192,6 +2198,7 @@ TEST_F(MainWindowLayers, FootprintVariantsApplyThroughChartPort) {
 }
 
 TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnchor) {
+    const auto restoreLabelPx = pinAxisLabelPx();
     const auto before = DisplayTime::instance().zoneId();
     const auto cleanup = qScopeGuard([&] { DisplayTime::instance().setZone(before); });
     MainWindowGPU window;
@@ -2207,6 +2214,8 @@ TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAn
     renderer->view()->setTimeframe(60000);
     constexpr int64_t hour = 3600000, day = 1800000000000LL / 86400000 * 86400000;
     renderer->view()->setViewport(day + 14 * hour, day + 17 * hour, 100, 200);
+    ASSERT_FALSE(captured->flowRequests.empty());
+    EXPECT_EQ(captured->flowRequests.back().anchor, -1);
     // Flow covers the drawn window: whole pixels about 15:30, 12 s each (5 px per 1m column).
     const auto expectDrawnWindow = [&](int plotPx) {
         EXPECT_EQ(renderer->width(), plotPx);
@@ -2215,18 +2224,14 @@ TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAn
         EXPECT_EQ(request.start, day + 15 * hour + hour / 2 - plotPx / 2 * 12000);
         EXPECT_EQ(request.end, request.start + plotPx * 12000);
     };
-    // The first prices fit the column (56 to 55 px) after the view's own request. The first frame
-    // on the new plot announces it (prepareSyncFrame); no frame is drawn here.
-    captured->flowRequests.clear();
-    emit renderer->view()->viewportChanged();
-    expectDrawnWindow(945);
-    ASSERT_FALSE(captured->flowRequests.empty());
-    EXPECT_EQ(captured->flowRequests.back().anchor, -1);
-    const auto originalWindow = captured->flowRequests.back();
     renderer->layers()->setFootprintEnabled(true); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_TRUE(captured->flowRequests.back().rows);
+    captured->flowRequests.clear();
     renderer->layers()->setFootprintEnabled(false); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
-    EXPECT_FALSE(captured->flowRequests.back().rows);
+    ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_FALSE(captured->flowRequests.back().rows);
+    // The view's own request came before its prices had fitted the column (56 to 55 px).
+    expectDrawnWindow(945);
+    const auto originalWindow = captured->flowRequests.back();
     DisplayTime::instance().setZone("UTC");
     renderer->layers()->setCvdReset("visible");
     captured->flowRequests.clear();
