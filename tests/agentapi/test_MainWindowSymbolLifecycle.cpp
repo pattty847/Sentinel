@@ -283,17 +283,22 @@ TEST_F(ChartAgentPin, ControlledStartupHistoryAndViewport) {
             {oldest, oldest + 60000, 84000, 84100, 83900, 84000, 1, true},
             {request->endMs - 60000, request->endMs, 84000, 84100, 83900, 84000, 1, true}});
     };
+    EXPECT_EQ(renderer->width(), 504 - 56) << "the column before its first price";
     renderer->setLiveBook(bookWithTop(84088.2, 84088.4));
+    // The seed commits 56 columns of 8 px. Its prices ("84,088.3") then widen the column to
+    // 78 px, and the untouched view keeps its column width on the narrower plot: one more commit.
+    EXPECT_EQ(renderer->width(), 504 - 78);
+    EXPECT_EQ(state->getVisibleTimeEnd() - state->getVisibleTimeStart(), 53 * 60000);
+    EXPECT_EQ(commits.count(), 2);
     page();
     root->setSize({1150, 931});
     page();
     page();
     renderer->view()->setViewport(1791769440000, 1791777600000, 83000, 84600);
     page();
-    // The measured price axis stays under the corner buttons' width, so the axis column
-    // keeps that width and the axis measurement commits no resize.
-    EXPECT_EQ(commits.count(), 4);
-    EXPECT_EQ(state->getViewportVersion() - initialVersion, 4U) << "one revision per commit; resizes are not camera changes";
+    // The seed, its measured column, the first page's price fit, the wider chart and the request.
+    EXPECT_EQ(commits.count(), 5);
+    EXPECT_EQ(state->getViewportVersion() - initialVersion, 5U) << "one revision per commit";
     EXPECT_EQ(requests, (std::vector<std::pair<qint64, int>>{{1791782280, 102}, {1791776160, 162}, {1791766440, 86}}));
 }
 
@@ -310,10 +315,12 @@ TEST_F(ChartAgentPin, FixedSceneViewportBytes) {
     renderer->view()->setAutoPriceScale(false);
     renderer->view()->enableAutoScroll(false);
     renderer->view()->setViewport(120000, 6120000, 100, 200);
+    // The price column fits "200.0" at 13 px: 43 px of text and the 12 px inset.
+    EXPECT_EQ(renderer->width(), 1000 - 55);
     auto snapshot = MainWindowSymbolLifecyclePeer::viewport(window);
     snapshot.meta = {"fixed", "BTC-USD", 7, 123456, false, "unknown", false};
     const auto bytes = QJsonDocument(AgentApi::viewportJson(snapshot)).toJson(QJsonDocument::Compact);
-    EXPECT_EQ(bytes, QByteArray(R"PIN({"data":{"autoScale":false,"candleTimeframeMs":60000,"drawn":null,"endMs":6120000,"followLive":false,"heatmapTimeframeMs":60000,"heightPx":570,"lockMid":false,"priceMax":200,"priceMin":100,"startMs":120000,"viewportVersion":"2","widthPx":925,"zoom":{"msPerPx":6486.486486486487,"pricePerPx":0.17543859649122806}},"meta":{"coverage":"unknown","observedAtMs":123456,"selectionEpoch":"7","sessionId":"fixed","source":"gui-cache","stale":false,"symbol":"BTC-USD","truncated":false},"ok":true})PIN")) << bytes.constData();
+    EXPECT_EQ(bytes, QByteArray(R"PIN({"data":{"autoScale":false,"candleTimeframeMs":60000,"drawn":null,"endMs":6120000,"followLive":false,"heatmapTimeframeMs":60000,"heightPx":570,"lockMid":false,"priceMax":200,"priceMin":100,"startMs":120000,"viewportVersion":"2","widthPx":945,"zoom":{"msPerPx":6349.206349206349,"pricePerPx":0.17543859649122806}},"meta":{"coverage":"unknown","observedAtMs":123456,"selectionEpoch":"7","sessionId":"fixed","source":"gui-cache","stale":false,"symbol":"BTC-USD","truncated":false},"ok":true})PIN")) << bytes.constData();
 }
 
 TEST_F(ChartAgentPin, StoredDrawnAndCompletedRevisionStaySeparate) {
@@ -2200,6 +2207,19 @@ TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAn
     renderer->view()->setTimeframe(60000);
     constexpr int64_t hour = 3600000, day = 1800000000000LL / 86400000 * 86400000;
     renderer->view()->setViewport(day + 14 * hour, day + 17 * hour, 100, 200);
+    // Flow covers the drawn window: whole pixels about 15:30, 12 s each (5 px per 1m column).
+    const auto expectDrawnWindow = [&](int plotPx) {
+        EXPECT_EQ(renderer->width(), plotPx);
+        ASSERT_FALSE(captured->flowRequests.empty());
+        const auto& request = captured->flowRequests.back();
+        EXPECT_EQ(request.start, day + 15 * hour + hour / 2 - plotPx / 2 * 12000);
+        EXPECT_EQ(request.end, request.start + plotPx * 12000);
+    };
+    // The first prices fit the column (56 to 55 px) after the view's own request. The first frame
+    // on the new plot announces it (prepareSyncFrame); no frame is drawn here.
+    captured->flowRequests.clear();
+    emit renderer->view()->viewportChanged();
+    expectDrawnWindow(945);
     ASSERT_FALSE(captured->flowRequests.empty());
     EXPECT_EQ(captured->flowRequests.back().anchor, -1);
     const auto originalWindow = captured->flowRequests.back();
@@ -2212,8 +2232,7 @@ TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAn
     captured->flowRequests.clear();
     renderer->layers()->setCvdStripPx(96); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_EQ(captured->flowRequests.back().anchor, -1);
-    EXPECT_EQ(captured->flowRequests.back().start, originalWindow.start);
-    EXPECT_EQ(captured->flowRequests.back().end, originalWindow.end);
+    expectDrawnWindow(944); // the CVD values' 56 px column
     renderer->layers()->setCvdReset("day"); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     EXPECT_EQ(captured->flowRequests.back().anchor, day);
     // Session follows the market profile session: day (default), week from Monday, month.
@@ -2227,6 +2246,7 @@ TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAn
     ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_EQ(captured->flowRequests.back().anchor, day - 14 * 24 * hour);
     renderer->layers()->setCvdStripPx(0); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     EXPECT_EQ(captured->flowRequests.back().anchor, -1);
+    expectDrawnWindow(945); // the pane's room is given back, and the window with it
     EXPECT_EQ(captured->flowRequests.back().start, originalWindow.start);
     EXPECT_EQ(captured->flowRequests.back().end, originalWindow.end);
 }
