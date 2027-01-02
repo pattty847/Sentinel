@@ -113,7 +113,6 @@ void UnifiedGridRenderer::bindLivePlacement() {
   connect(&live, &chart::LivePlacement::liveRenderTick, this, &UnifiedGridRenderer::liveRenderTick, Qt::DirectConnection);
   connect(&live, &chart::LivePlacement::autoScrollEnabledChanged, view(), &chart::ChartViewQml::autoScrollEnabledChanged, Qt::DirectConnection);
   connect(&live, &chart::LivePlacement::updateRequested, this, &QQuickItem::update, Qt::DirectConnection);
-  connect(&live, &chart::LivePlacement::lineMayMove, this, [this] { if (m_layers.priceLine.needsFrame(m_view->linePrice())) update(); });
 }
 
 void UnifiedGridRenderer::bindTimeframeSwitch() {

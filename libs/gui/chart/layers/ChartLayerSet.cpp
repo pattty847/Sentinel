@@ -76,12 +76,13 @@ void ChartLayers::bindAxisLabels(ChartViewController& view, LayerVisibility& vis
     if (text.axes) QObject::connect(text.axes.get(), &AxisTextService::axisSourcesChanged, &item, apply);
     QObject::connect(&visibility, &LayerVisibility::axisLabelsChanged, &item, apply);
     apply();
-    // The line requests its own frame when on. A hidden label requests none.
+    // The line decides the frame when on, else the label. Neither requests one while hidden.
     QObject::connect(&view.livePlacement(), &LivePlacement::lineMayMove, &item, [this, &view, &item] {
         const double price = view.linePrice();
         fitLastPrice(text, price);
         if (barCountdown.enabled()) barCountdown.refresh();
-        if (!priceLine.enabled() && lastPriceLabel.enabled() && lastPriceLabel.needsFrame(price)) item.update();
+        if (priceLine.enabled() ? priceLine.needsFrame(price)
+                                : lastPriceLabel.enabled() && lastPriceLabel.needsFrame(price)) item.update();
     });
     QObject::connect(&view, &ChartViewController::symbolChanged, &item, [this, redraw] {
         if (lastPriceLabel.enabled()) redraw();
